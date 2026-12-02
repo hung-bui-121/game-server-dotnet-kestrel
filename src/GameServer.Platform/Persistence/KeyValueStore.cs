@@ -20,6 +20,9 @@ public interface IKeyValueStore
 
     /// <summary>Removes the document if it exists.</summary>
     Task RemoveAsync(DocumentKey key, CancellationToken cancellationToken);
+
+    /// <summary>Removes when the document is unchanged since <paramref name="existing"/> was read (CAS). False on mismatch or missing.</summary>
+    Task<bool> RemoveAsync(StoredDocument existing, CancellationToken cancellationToken);
 }
 
 public static class KeyValueCollections

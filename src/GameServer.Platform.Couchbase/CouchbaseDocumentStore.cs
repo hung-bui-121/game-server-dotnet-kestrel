@@ -311,6 +311,23 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         }
     }
 
+    async Task<bool> IKeyValueStore.RemoveAsync(StoredDocument existing, CancellationToken cancellationToken)
+    {
+        KeyValueCollections.EnsureWritable(existing.Key, _transactionOnly);
+        var collection = await connection.GetCollectionAsync(existing.Key.Collection);
+        try
+        {
+            await collection.RemoveAsync(
+                existing.Key.Key,
+                new RemoveOptions().Cas((ulong)existing.Handle!).Durability(DurabilityLevel.Majority).CancellationToken(cancellationToken));
+            return true;
+        }
+        catch (Exception ex) when (ex is CbCasMismatch or CbDocumentNotFound)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Sub-document update of a committed receipt guarded by the CAS of a fresh read (review M2): a receipt still being
     /// unstaged is invisible (not found) and left to the sweeper; a concurrent change retries.

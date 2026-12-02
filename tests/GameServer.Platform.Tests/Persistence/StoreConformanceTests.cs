@@ -197,6 +197,24 @@ public abstract class StoreConformanceTests
     }
 
     [Fact]
+    public async Task Key_value_cas_remove_removes_only_the_document_that_was_read()
+    {
+        var kv = (IKeyValueStore)Store;
+        var key = NewKey();
+        await kv.InsertAsync(key, Doc(1), TimeSpan.FromHours(1), CancellationToken.None);
+        var stale = (await kv.GetAsync(key, CancellationToken.None))!;
+        (await kv.ReplaceAsync(stale, Doc(2), TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeTrue();
+
+        (await kv.RemoveAsync(stale, CancellationToken.None)).ShouldBeFalse();
+        (await kv.GetAsync(key, CancellationToken.None))!.Content["value"]!.GetValue<int>().ShouldBe(2);
+
+        var current = (await kv.GetAsync(key, CancellationToken.None))!;
+        (await kv.RemoveAsync(current, CancellationToken.None)).ShouldBeTrue();
+        (await kv.GetAsync(key, CancellationToken.None)).ShouldBeNull();
+        (await kv.RemoveAsync(current, CancellationToken.None)).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task Key_value_writes_to_runner_owned_collections_are_refused()
     {
         var kv = (IKeyValueStore)Store;

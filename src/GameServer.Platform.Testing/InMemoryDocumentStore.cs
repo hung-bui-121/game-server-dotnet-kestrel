@@ -262,6 +262,24 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
+    Task<bool> IKeyValueStore.RemoveAsync(StoredDocument existing, CancellationToken cancellationToken)
+    {
+        EnsureOpen();
+        KeyValueCollections.EnsureWritable(existing.Key, _transactionOnly);
+        lock (_lock)
+        {
+            var current = Live(existing.Key);
+            if (current is null || current.Version != (long)existing.Handle!)
+            {
+                return Task.FromResult(false);
+            }
+
+            PersistOne(existing.Key, null, null);
+            _documents.Remove(existing.Key);
+            return Task.FromResult(true);
+        }
+    }
+
     public Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys, CancellationToken cancellationToken)
     {
         EnsureOpen();
