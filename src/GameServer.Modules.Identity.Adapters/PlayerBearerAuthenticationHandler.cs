@@ -12,7 +12,8 @@ namespace GameServer.Modules.Identity;
 
 /// <summary>
 /// Player scheme <c>PlayerBearer</c> (SEC-02, IDN-09, IDN-10): <c>Authorization: Bearer</c> → session → profile checks in
-/// the order deleted → suspended → replaced; unknown or expired token → UNAUTHENTICATED. A session whose profile document
+/// the order deleted → suspended → replaced (epoch); unknown, malformed (every pre-019 token) or expired token →
+/// UNAUTHENTICATED; a token whose player session holds another token → SESSION_REPLACED (FR-041). A session whose profile document
 /// is missing belongs to a purged account: ACCOUNT_DELETED without details (research R9, D9). A profile that cannot be read fails
 /// with its typed code (<c>AGGREGATE_VERSION_AHEAD</c> / <c>AGGREGATE_UNREADABLE</c>, details <c>aggregate</c>; FG-029).
 /// </summary>
@@ -44,8 +45,16 @@ public sealed class PlayerBearerAuthenticationHandler(
             return Fail(CoreErrorCodes.Unauthenticated);
         }
 
-        var session = await sessions.ValidateAsync(token, Context.RequestAborted);
-        if (session is null)
+        var validation = await sessions.ValidateAsync(token, Context.RequestAborted);
+        if (validation.Status == SessionStatus.Replaced)
+        {
+            // A later login overwrote the player's session (FR-041). Answered before the profile checks: the token's secret did
+            // not match, so nothing about the account (ban details, deletion date) is disclosed to its holder.
+            metrics.SessionReplaced();
+            return Fail(CoreErrorCodes.SessionReplaced);
+        }
+
+        if (validation.Session is not { } session)
         {
             return Fail(CoreErrorCodes.Unauthenticated);
         }
@@ -87,7 +96,7 @@ public sealed class PlayerBearerAuthenticationHandler(
             [
                 new Claim(ActorClaims.ActorType, ActorClaims.PlayerType),
                 new Claim(ActorClaims.ActorId, session.PlayerId),
-                new Claim(SessionClaim, session.Key),
+                new Claim(SessionClaim, session.TokenHash),
             ],
             SchemeName);
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName));

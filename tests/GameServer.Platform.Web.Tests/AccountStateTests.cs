@@ -42,8 +42,9 @@ public sealed class AccountStateTests : IAsyncLifetime
 
         (await (await SnapshotAsync(current.SessionToken)).ReadErrorAsync()).Code.ShouldBe("ACCOUNT_SUSPENDED");
 
-        // Suspension has priority over SESSION_REPLACED (IDN-10).
-        (await (await SnapshotAsync(old.SessionToken)).ReadErrorAsync()).Code.ShouldBe("ACCOUNT_SUSPENDED");
+        // A token replaced by a later login answers SESSION_REPLACED before any profile check (019 FR-041): the server keeps
+        // only the current token's hash, so it cannot tell a former token from a forged one and discloses no ban details to it.
+        (await (await SnapshotAsync(old.SessionToken)).ReadErrorAsync()).Code.ShouldBe("SESSION_REPLACED");
     }
 
     [Fact]

@@ -151,10 +151,12 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
 
         routes.MapDeclared(IdentityRoutes.Logout, async (HttpContext http) =>
             {
-                var sessionKey = http.User.FindFirst(PlayerBearerAuthenticationHandler.SessionClaim)?.Value;
-                if (sessionKey is not null)
+                // Only the PlayerBearer scheme sets the session claim; the removal is CAS on the hash it carries (FR-043).
+                var tokenHash = http.User.FindFirst(PlayerBearerAuthenticationHandler.SessionClaim)?.Value;
+                var playerId = http.User.FindFirst(ActorClaims.ActorId)?.Value;
+                if (tokenHash is not null && playerId is not null)
                 {
-                    await http.RequestServices.GetRequiredService<SessionService>().RemoveAsync(sessionKey, http.RequestAborted);
+                    await http.RequestServices.GetRequiredService<SessionService>().RemoveAsync(playerId, tokenHash, http.RequestAborted);
                 }
 
                 await ProtobufBinding.WriteAsync(http, new Wire.LogoutResponse

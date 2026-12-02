@@ -55,6 +55,10 @@ public static partial class GuestCredentials
 /// <summary>Opaque, stable player ids issued by the server (IDN-01).</summary>
 public static class PlayerIds
 {
+    /// <summary>Length of every id <see cref="New"/> returns: <c>p_</c> + 26 characters.</summary>
+    public const int Length = 28;
+
+    private const string Prefix = "p_";
     private const string Alphabet = "0123456789abcdefghjkmnpqrstvwxyz"; // Crockford base32, lowercase
 
     /// <summary><c>p_</c> + 26 base32 characters of 128 random bits.</summary>
@@ -62,7 +66,7 @@ public static class PlayerIds
     {
         Span<byte> bytes = stackalloc byte[16];
         RandomNumberGenerator.Fill(bytes);
-        var builder = new StringBuilder("p_", 28);
+        var builder = new StringBuilder(Prefix, Length);
         var buffer = 0;
         var bits = 0;
         foreach (var b in bytes)
@@ -82,6 +86,25 @@ public static class PlayerIds
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>True when <paramref name="value"/> has the shape of <see cref="New"/>: <c>p_</c> + 26 lowercase Crockford base32 characters.</summary>
+    public static bool IsWellFormed(ReadOnlySpan<char> value)
+    {
+        if (value.Length != Length || !value.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var c in value[Prefix.Length..])
+        {
+            if (!Alphabet.Contains(c, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 

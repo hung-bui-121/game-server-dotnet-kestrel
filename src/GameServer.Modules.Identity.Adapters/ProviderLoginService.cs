@@ -94,7 +94,7 @@ public sealed class ProviderLoginService(
     /// <summary>Player of a valid, current session sent with the login; anything else counts as no session.</summary>
     private async Task<string?> CurrentPlayerAsync(string? token, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(token) || token.Length > 128 || await sessions.ValidateAsync(token, cancellationToken) is not { } session)
+        if (string.IsNullOrEmpty(token) || token.Length > 128 || (await sessions.ValidateAsync(token, cancellationToken)).Session is not { } session)
         {
             return null;
         }

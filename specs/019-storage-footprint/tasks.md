@@ -26,12 +26,12 @@ Legend: `[P]` parallel-safe with the other stream. Stream letters match `plan.md
 
 ## Phase 3 — Stream B: sessions (US5, FG-053) [P]
 
-- [ ] T020 B Store upsert with expiry if missing (`IKeyValueStore`, in-memory, Couchbase)
-- [ ] T021 B `SessionService`: token `{playerId}.{secret}`, key = player id, `tokenHash`, upsert on create, validate → valid / replaced / missing, touch on the player doc
-- [ ] T022 B Bearer handler: replaced ⇒ `SESSION_REPLACED` (+ metric), malformed/old ⇒ `UNAUTHENTICATED`; epoch check unchanged
-- [ ] T023 B Logout removes only on hash match (CAS)
-- [ ] T024 B Tests: 5 logins ⇒ 1 document; old tokens replaced; ban/delete/takeover unchanged; v0.7.0 token ⇒ UNAUTHENTICATED; Couchbase run
-- [ ] T025 B SDK/KestrelDemo: confirm UNAUTHENTICATED ⇒ re-login path; no SDK code change expected (note in release draft)
+- [x] T020 B Store upsert with expiry if missing (`IKeyValueStore`, in-memory, Couchbase) — not needed (login writes with an epoch guard over Insert/CAS Replace); added CAS `RemoveAsync(StoredDocument)` for FR-043 instead
+- [x] T021 B `SessionService`: token `{playerId}.{secret}`, key = player id, `tokenHash`, upsert on create, validate → valid / replaced / missing, touch on the player doc
+- [x] T022 B Bearer handler: replaced ⇒ `SESSION_REPLACED` (+ metric), malformed/old ⇒ `UNAUTHENTICATED`; epoch check unchanged
+- [x] T023 B Logout removes only on hash match (CAS)
+- [ ] T024 B Tests: 5 logins ⇒ 1 document; old tokens replaced; ban/delete/takeover unchanged; v0.7.0 token ⇒ UNAUTHENTICATED; Couchbase run — in-memory + File done; Couchbase test written (`CouchbaseSessionTests`), run pending (no local cluster on the stream-B machine)
+- [x] T025 B SDK/KestrelDemo: confirm UNAUTHENTICATED ⇒ re-login path; no SDK code change expected (note in release draft)
 
 ## Phase 4 — Stream C: envelope + compact state (US3, US4, FG-050)
 

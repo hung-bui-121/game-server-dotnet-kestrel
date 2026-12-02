@@ -7,7 +7,7 @@ using Shouldly;
 
 namespace GameServer.Platform.Web.Tests;
 
-/// <summary>US2 of 002: single session + takeover (ACC-20, IDN-08, IDN-10).</summary>
+/// <summary>US2 of 002: single session + takeover (ACC-20, IDN-08, IDN-10); one session document per player (019 US5).</summary>
 public sealed class SessionTests
 {
     private static Task<HttpResponseMessage> SnapshotAsync(TestHost host, string token) =>
@@ -92,7 +92,7 @@ public sealed class SessionTests
     {
         await using var host = await SampleTestHost.StartAsync();
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
-        var key = new DocumentKey(SessionService.Collection, SessionService.KeyOf(login.SessionToken));
+        var key = SessionService.KeyOf(login.PlayerId);
         var created = host.Store.Peek(key)!["lastTouchAtUtc"]!.GetValue<string>();
 
         host.Clock.Advance(TimeSpan.FromHours(2));
