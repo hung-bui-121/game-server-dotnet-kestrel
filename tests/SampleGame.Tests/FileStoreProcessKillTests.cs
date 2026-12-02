@@ -98,7 +98,7 @@ public sealed class FileStoreProcessKillTests : IDisposable
         await reopened.EnsureInitializedAsync(CancellationToken.None);
         var store = reopened.Store;
 
-        var receipts = store.All(ReceiptDocument.Collection).Select(r => ReceiptDocument.FromJson(r.Content)).ToArray();
+        var receipts = store.All(ReceiptDocument.Collection).Select(r => ReceiptDocument.FromJson(r.Key, r.Content)).ToArray();
         var revisions = new HashSet<(string Aggregate, string Player, long Rev)>();
         foreach (var receipt in receipts)
         {

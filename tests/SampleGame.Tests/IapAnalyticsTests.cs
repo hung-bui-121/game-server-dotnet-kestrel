@@ -32,6 +32,9 @@ public sealed class IapAnalyticsTests
 
     private static JsonObject Receipt(TestHost host, string receiptId) => host.Store.Peek(ReceiptDocument.KeyFor(receiptId)).ShouldNotBeNull();
 
+    /// <summary>A relayed receipt has no <c>outboxPending</c> field left (slice 019 FR-003).</summary>
+    private static bool Pending(JsonObject receipt) => receipt["outboxPending"]?.GetValue<bool>() == true;
+
     private static Task<int> SweepAsync(TestHost host) => host.Services.GetRequiredService<OutboxSweeper>().SweepOnceAsync(CancellationToken.None);
 
     private static IEnumerable<JsonObject> Payments(params TestHost[] hosts) => hosts.SelectMany(h => h.Analytics.OfEvent("payment"));
@@ -57,7 +60,7 @@ public sealed class IapAnalyticsTests
         var pending = await p2.IapAsync("apple", "gems_100", "valid:t4");
         a.Analytics.FailWrites = false;
         pending.Code.ShouldBe("OK");
-        Receipt(a, pending.ReceiptId)["outboxPending"]!.GetValue<bool>().ShouldBeTrue();
+        Pending(Receipt(a, pending.ReceiptId)).ShouldBeTrue();
 
         // Replay (same request id), resubmission (new request id), rejected and failed purchases add nothing.
         (await p1.IapAsync("google", "gems_100", "valid:t1", firstRequest)).Replayed.ShouldBeTrue();
@@ -73,7 +76,7 @@ public sealed class IapAnalyticsTests
         // Another instance's sweeper delivers the pending receipt after the relay backoff (30 s).
         a.Clock.Advance(TimeSpan.FromSeconds(31));
         (await SweepAsync(b)).ShouldBe(1);
-        Receipt(a, pending.ReceiptId)["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
+        Pending(Receipt(a, pending.ReceiptId)).ShouldBeFalse();
 
         var records = Payments(a, b).ToArray();
         records.Length.ShouldBe(6);
@@ -81,11 +84,10 @@ public sealed class IapAnalyticsTests
         records.Select(r => r["userID"]!.GetValue<string>()).Distinct().Order().ShouldBe(new[] { p1.PlayerId, p2.PlayerId, p3.PlayerId }.Order());
         records.Count(r => r["userID"]!.GetValue<string>() == p1.PlayerId).ShouldBe(2);
 
-        // The redelivered record is computed from the receipt.
+        // The redelivered record is computed from the receipt: its payment entry follows the one ledger entry of gems_100.
         var receipt = Receipt(a, pending.ReceiptId);
         var redelivered = b.Analytics.OfEvent("payment").ShouldHaveSingleItem();
-        var entry = receipt["outbox"]!.AsArray().Last()!;
-        redelivered["eventId"]!.GetValue<string>().ShouldBe(AnalyticsEventIds.ForOutboxEntry(entry["entryId"]!.GetValue<string>(), receipt["committedAtUtc"]!.GetValue<string>()));
+        redelivered["eventId"]!.GetValue<string>().ShouldBe(AnalyticsEventIds.ForOutboxEntry(pending.ReceiptId + ":1", receipt["committedAtUtc"]!.GetValue<string>()));
         redelivered["chargeTimeUtc"]!.GetValue<string>().ShouldBe(receipt["committedAtUtc"]!.GetValue<string>());
         redelivered["transactionID"]!.GetValue<string>().ShouldBe("apple:t4");
         redelivered["receiptId"]!.GetValue<string>().ShouldBe(pending.ReceiptId);
@@ -120,10 +122,10 @@ public sealed class IapAnalyticsTests
         record["orderId"]!.GetValue<string>().ShouldBe("GPA.token-fields");
         record["isTest"]!.GetValue<bool>().ShouldBeTrue();
         record["eventId"]!.GetValue<string>().ShouldMatch("^[0-9a-f]{32}$");
-        var entries = receipt["outbox"]!.AsArray();
-        entries.Count.ShouldBe(2);
-        entries[1]!["kind"]!.GetValue<string>().ShouldBe("analytics");
-        entries[1]!["entryId"]!.GetValue<string>().ShouldBe(response.ReceiptId + ":1");
+
+        // Entry 1 after the ledger entry; the relayed receipt no longer holds its outbox (slice 019 FR-003).
+        record["eventId"]!.GetValue<string>().ShouldBe(AnalyticsEventIds.ForOutboxEntry(response.ReceiptId + ":1", receipt["committedAtUtc"]!.GetValue<string>()));
+        receipt.ContainsKey("outbox").ShouldBeFalse();
     }
 
     [Fact]
@@ -159,21 +161,24 @@ public sealed class IapAnalyticsTests
 
         response.Code.ShouldBe("OK");
         watch.Elapsed.ShouldBeLessThan(TimeSpan.FromMilliseconds(1_500));
-        Receipt(a, response.ReceiptId)["outboxPending"]!.GetValue<bool>().ShouldBeTrue();
+        Pending(Receipt(a, response.ReceiptId)).ShouldBeTrue();
 
-        // The timed-out delivery was already taken by host A's dispatcher: it is still written (partial relay duplicate).
+        // The timed-out delivery of the first entry (the ledger record, slice 019) was already taken by host A's dispatcher: it is
+        // still written (partial relay duplicate). The payment record waited in the queue, timed out there and was skipped.
         a.Analytics.WriteDelay = TimeSpan.Zero;
         await a.FlushAnalyticsAsync().WaitAsync(TimeSpan.FromSeconds(10));
         a.Clock.Advance(TimeSpan.FromSeconds(31));
         (await SweepAsync(b)).ShouldBe(1);
 
-        var copies = Payments(a, b).ToArray();
+        var copies = new[] { a, b }.SelectMany(h => h.Analytics.OfEvent("ledger")).Where(r => r["receiptId"]!.GetValue<string>() == response.ReceiptId).ToArray();
         copies.Length.ShouldBe(2);
         copies.Select(c => c["eventId"]!.GetValue<string>()).Distinct().ShouldHaveSingleItem();
-        foreach (var field in new[] { "transactionID", "chargeTime", "chargeTimeUtc", "userID", "receiptId" })
+        foreach (var field in new[] { "externalReference", "changeTime", "changeTimeUtc", "userID", "receiptId" })
         {
             copies[1][field]!.GetValue<string>().ShouldBe(copies[0][field]!.GetValue<string>());
         }
+
+        Payments(a, b).ShouldHaveSingleItem()["receiptId"]!.GetValue<string>().ShouldBe(response.ReceiptId);
     }
 
     [Fact]
@@ -186,7 +191,7 @@ public sealed class IapAnalyticsTests
         var response = await player.IapAsync("google", "gems_100", "valid:off-1");
 
         response.Code.ShouldBe("OK");
-        Receipt(host, response.ReceiptId)["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
+        Pending(Receipt(host, response.ReceiptId)).ShouldBeFalse();
         host.Analytics.Lines.ShouldBeEmpty();
         failures.Total.ShouldBe(0);
     }
@@ -194,7 +199,8 @@ public sealed class IapAnalyticsTests
     [Fact]
     public async Task A_three_grant_purchase_with_a_long_token_and_product_stays_inside_the_receipt_budget()
     {
-        await using var host = await GameHttp.StartGameAsync();
+        // Inline relay off: the receipt is measured as committed, before the relay strips its outbox (slice 019 FR-003).
+        await using var host = await GameHttp.StartGameAsync(s => s["GameServer:Outbox:InlineRelayEnabled"] = "false");
         var (player, _) = await host.NewPlayerAsync();
         var token = new string('T', 300);
 

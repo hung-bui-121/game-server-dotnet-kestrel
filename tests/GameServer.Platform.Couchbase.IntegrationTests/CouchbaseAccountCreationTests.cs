@@ -61,8 +61,10 @@ public sealed class CouchbaseAccountCreationTests(CouchbaseGameFixture fixture) 
         var receiptId = created[(created.LastIndexOf(' ') + 1)..^1];
         var store = host.Services.GetRequiredService<ITransactionalDocumentStore>();
         (await store.GetAsync(ReceiptDocument.KeyFor(receiptId), CancellationToken.None)).ShouldNotBeNull();
-        (await store.GetAsync(LedgerKey(receiptId, 0), CancellationToken.None)).ShouldNotBeNull();
-        (await store.GetAsync(LedgerKey(receiptId, 1), CancellationToken.None)).ShouldBeNull();
+
+        // One grant, one ledger record (slice 019 FR-010: the ledger is an analytics stream).
+        host.Services.GetRequiredService<InMemoryAnalyticsSink>().OfEvent(EconomyAnalytics.Ledger.Name)
+            .Count(r => r["receiptId"]!.GetValue<string>() == receiptId).ShouldBe(1);
         (await BalanceAsync(store, playerId)).ShouldBe(StartingGold);
         metrics.SumTagged("account_creations_total", ("result", "created")).ShouldBe(1);
         TestContext.Current.TestOutputHelper?.WriteLine(
@@ -190,15 +192,15 @@ public sealed class CouchbaseAccountCreationTests(CouchbaseGameFixture fixture) 
             s =>
             {
                 s.AddSingleton(behaviour);
+                var analytics = new InMemoryAnalyticsSink();
+                s.AddSingleton(analytics);
+                s.AddSingleton<GameServer.Platform.Analytics.IAnalyticsSink>(analytics);
                 if (sink is not null)
                 {
                     s.AddSingleton<ILoggerProvider>(sink);
                 }
             });
     }
-
-    private static DocumentKey LedgerKey(string receiptId, int index) =>
-        new(EconomyOperations.LedgerCollection, $"{EconomyOperations.LedgerKind}::{receiptId}:{index}");
 
     private static async Task<long> BalanceAsync(ITransactionalDocumentStore store, string playerId)
     {

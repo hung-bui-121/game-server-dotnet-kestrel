@@ -45,10 +45,13 @@ public interface ITransactionalDocumentStore
     Task<bool> InsertIfAbsentAsync(DocumentKey key, JsonObject content, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Sets <c>outboxPending = false</c> on a committed receipt, guarded by the CAS of a fresh read. A receipt that is
-    /// not visible yet (commit not fully unstaged) is left for the sweeper.
+    /// Finishes a committed receipt whose outbox was delivered (slice 019 FR-003), guarded by the CAS of a fresh read: removes
+    /// the fields <see cref="Commands.ReceiptDocument.FieldsRemovedOnRelay"/> lists and sets the document expiry to
+    /// <paramref name="expiry"/> from now, in one mutation. A receipt with nothing left to remove only gets the expiry: a
+    /// transactional rewrite of a finished receipt (the account purge's anonymization) drops the expiry, as transactions cannot
+    /// write one. A missing receipt, or one not visible yet (commit not fully unstaged), is left for the sweeper.
     /// </summary>
-    Task MarkOutboxRelayedAsync(DocumentKey receiptKey, CancellationToken cancellationToken);
+    Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken);
 
     /// <summary>Records a failed relay: attempts, next attempt time and dead-letter flag (CAS-guarded like above).</summary>
     Task MarkOutboxFailedAsync(DocumentKey receiptKey, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken cancellationToken);

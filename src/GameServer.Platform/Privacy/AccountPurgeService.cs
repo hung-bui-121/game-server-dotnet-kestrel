@@ -200,23 +200,33 @@ public sealed class AccountPurgeService(
             unchanged = written == 0 ? keys : null;
             if (target.Collection == ReceiptDocument.Collection)
             {
-                await RelayPendingAsync(keys, cancellationToken);
+                await FinishRewrittenReceiptsAsync(keys, cancellationToken);
             }
         }
     }
 
     /// <summary>
-    /// Relays rewritten receipts whose outbox is still pending, so their projections carry the anonymous id (research R7);
-    /// a relay failure stays with the sweeper and the verify step.
+    /// Relays rewritten receipts whose outbox is still pending, so their projections carry the anonymous id (research R7); a
+    /// relay failure stays with the sweeper and the verify step. A rewritten receipt that was already relayed lost its expiry
+    /// in the rewrite transaction and gets it again (slice 019 FR-004); a dead letter keeps everything and no expiry.
     /// </summary>
-    private async Task RelayPendingAsync(IReadOnlyList<DocumentKey> keys, CancellationToken cancellationToken)
+    private async Task FinishRewrittenReceiptsAsync(IReadOnlyList<DocumentKey> keys, CancellationToken cancellationToken)
     {
         foreach (var document in (await store.GetManyAsync(keys, cancellationToken)).OfType<StoredDocument>())
         {
-            var receipt = ReceiptDocument.FromJson(document.Content);
-            if (receipt.OutboxPending && !receipt.OutboxDeadLetter)
+            var receipt = ReceiptDocument.FromStored(document);
+            if (receipt.OutboxDeadLetter)
+            {
+                continue;
+            }
+
+            if (receipt.OutboxPending)
             {
                 await relay.TryRelayAsync(document.Key, receipt, cancellationToken);
+            }
+            else
+            {
+                await relay.TryRefinishAsync(document.Key, receipt, cancellationToken);
             }
         }
     }

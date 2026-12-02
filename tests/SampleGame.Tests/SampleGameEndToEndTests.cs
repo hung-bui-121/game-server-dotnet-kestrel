@@ -46,9 +46,9 @@ public sealed class SampleGameEndToEndTests
         (await onB.InventoryAsync()).Items["potion"].ShouldBe(2);
         (await onA.ProgressionAsync()).Stage.ShouldBe(2);
 
-        // Ledger reconciles with balances (ECO-06).
-        a.LedgerSum(onA.PlayerId, "gold").ShouldBe(0);
-        a.LedgerSum(onA.PlayerId, "gem").ShouldBe(100);
-        a.LedgerSum(onA.PlayerId, "potion").ShouldBe(2);
+        // Ledger reconciles with balances (ECO-06): the records of both instances' analytics sinks (slice 019 FR-010).
+        (a.LedgerSum(onA.PlayerId, "gold") + b.LedgerSum(onA.PlayerId, "gold")).ShouldBe(0);
+        (a.LedgerSum(onA.PlayerId, "gem") + b.LedgerSum(onA.PlayerId, "gem")).ShouldBe(100);
+        (a.LedgerSum(onA.PlayerId, "potion") + b.LedgerSum(onA.PlayerId, "potion")).ShouldBe(2);
     }
 }

@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Text.Json.Nodes;
 using Fixture.Game;
 using GameServer.Actors;
 using GameServer.Config;
@@ -44,38 +42,43 @@ public sealed class FixtureReceiptSizeTests
     [Fact]
     public async Task The_kit_measures_the_receipt_the_host_stores_and_reports_a_limit_it_exceeds()
     {
+        // Inline relay off: the stored receipt is the one the runner committed, before the relay strips its outbox (slice 019).
         await using var host = await TestHost.StartAsync(
             modules: b => b.AddModule<IdentityModule>().AddModule<FixtureModule>(),
+            settings: s => s["GameServer:Outbox:InlineRelayEnabled"] = "false",
             config: TestGameConfig.FromDirectory(FixtureConfigTests.CommittedConfig()));
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
         var response = await host.BearerClient(login.SessionToken).PostProtobufAsync(FixtureModule.SaveRoute, new StringValue { Value = "hello" }, RequestId);
         var command = await response.ReadProtobufAsync<CommandResponse>();
         command.Code.ShouldBe("OK");
-        var receipt = host.Store.Peek(ReceiptDocument.KeyFor(command.ReceiptId)).ShouldNotBeNull();
-        var stored = ReceiptDocument.SizeOf(receipt);
+        var key = ReceiptDocument.KeyFor(command.ReceiptId);
+        var stored = ReceiptDocument.SizeOf(host.Store.Peek(key).ShouldNotBeNull());
+        var receipt = ReceiptDocument.FromJson(key, host.Store.Peek(key)!);
 
         // Exactly at the limit commits ("greater than" rule); one byte less is the runner's rejection, as the kit's line.
         (await CheckAsync(host, login.PlayerId, receipt, stored)).ShouldBeEmpty();
         (await CheckAsync(host, login.PlayerId, receipt, stored - 1)).ShouldBe(
         [
             $"Command 'fixture.save' receipt would be {stored} bytes; ReceiptMaxBytes is {stored - 1}: the runner rejects the command with " +
-            "COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes.",
+            "COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes.",
         ]);
     }
 
     /// <summary>
-    /// The save of <paramref name="playerId"/> in the double with the inputs of the host's receipt: actor, request and receipt id,
-    /// config, time and the note the welcome initializer created at rev 1. The kit applies the limit as given (the startup ranges
-    /// are checked by the host, not by the double).
+    /// The save of <paramref name="playerId"/> in the double with the inputs of the host's receipt: actor (game and environment of the
+    /// host, the correlation id, which is stored only when it differs from the request id), request and receipt id, config, time and
+    /// the note the welcome initializer created at rev 1. The kit applies the limit as given (the startup ranges are checked by the
+    /// host, not by the double).
     /// </summary>
-    private static async Task<IReadOnlyList<string>> CheckAsync(TestHost host, string playerId, JsonObject receipt, int receiptMaxBytes)
+    private static async Task<IReadOnlyList<string>> CheckAsync(TestHost host, string playerId, ReceiptDocument receipt, int receiptMaxBytes)
     {
+        var options = host.Services.GetRequiredService<GameServerOptions>();
         var context = CommandContextDouble.Create(SaveNoteHandler.Operation, new IdentityModule(), new FixtureModule())
-            .WithActor(new ActorContext(playerId, ActorType.Player, playerId, Text(receipt, "gameId"), Text(receipt, "environmentId"), new HashSet<string>(), Text(receipt, "correlationId")))
-            .WithRequestId(Text(receipt, "requestId"))
-            .WithReceiptId(Text(receipt, "receiptId"))
+            .WithActor(new ActorContext(playerId, ActorType.Player, playerId, options.GameId, options.EnvironmentId, new HashSet<string>(), receipt.EffectiveCorrelationId))
+            .WithRequestId(receipt.RequestId)
+            .WithReceiptId(receipt.ReceiptId)
             .WithConfig(host.Services.GetRequiredService<IGameConfig>())
-            .At(DateTimeOffset.Parse(Text(receipt, "committedAtUtc"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal))
+            .At(receipt.CommittedAt)
             .WithCommandSettings(new CommandSettings { ReceiptMaxBytes = receiptMaxBytes })
             .Seed(FixtureModuleDefinition.NotesAggregate, new NotesState { Text = FixtureWelcomeInitializer.WelcomeText });
 
@@ -83,6 +86,4 @@ public sealed class FixtureReceiptSizeTests
 
         return context.CheckCommit(outcome, Encode);
     }
-
-    private static string Text(JsonObject receipt, string name) => receipt[name]!.GetValue<string>();
 }

@@ -167,8 +167,13 @@ public sealed class CouchbaseRunnerTests(CouchbaseFixture fixture) : IClassFixtu
 
         var execution = await h.RunAsync(IncrementHandler.Operation, new IncrementCommand(2, "x"), player);
 
-        var receipt = await fixture.Store.GetAsync(ReceiptDocument.KeyFor(execution.ReceiptId!), CancellationToken.None);
-        receipt!.Content["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
+        // Slice 019 FR-003: finished in one mutation, no relay field left, expiry committedAt + 25 h (fake clock: 25 h from now).
+        var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
+        var receipt = await fixture.Store.GetAsync(key, CancellationToken.None);
+        receipt!.Content.ContainsKey("outboxPending").ShouldBeFalse();
+        receipt.Content.ContainsKey("outbox").ShouldBeFalse();
+        var expiry = (await CouchbaseReceiptExpiryTests.ExpiryOfAsync(fixture, key)).ShouldNotBeNull();
+        (expiry - DateTime.UtcNow).ShouldBeInRange(TimeSpan.FromHours(25) - TimeSpan.FromMinutes(1), TimeSpan.FromHours(25) + TimeSpan.FromMinutes(1));
         (await fixture.Store.GetAsync(new DocumentKey("counter_log", $"counter_log::{execution.ReceiptId}:0"), CancellationToken.None)).ShouldNotBeNull();
     }
 

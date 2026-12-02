@@ -46,6 +46,31 @@ public sealed class CouchbaseProvisioningTests(ProvisionedSampleScope scope)
         states.Values.ShouldAllBe(s => s == "online");
     }
 
+    /// <summary>Slice 019 T015 (FR-014): the <c>v0.7.0</c> ledger collection is reported unused and left in place, never dropped.</summary>
+    [Fact]
+    public async Task An_existing_ledger_collection_is_reported_unused_and_left_in_place()
+    {
+        ProvisionedSampleScope.RequireCouchbase();
+        await scope.CreateCollectionAsync("ledger");
+        try
+        {
+            var run = await scope.ProvisionAsAdminAsync();
+
+            run.ExitCode.ShouldBe(0, run.ToString());
+            var items = run.ProvisionLines.Skip(1).SkipLast(1).ToArray();
+            items.ShouldContain(
+                $"collection {scope.ScopeName}.ledger unused (since slice 019 the economy ledger is the analytics event 'ledger'): " +
+                "left in place, drop it once its data is no longer needed");
+            items.Count(l => l.Contains(" unused ", StringComparison.Ordinal)).ShouldBe(1);
+            run.ProvisionLines[^1].ShouldBe($"done: 0 created, {items.Length - 1} present, 1 unused");
+            (await scope.CollectionExistsAsync("ledger")).ShouldBeTrue();
+        }
+        finally
+        {
+            await scope.DropCollectionAsync("ledger");
+        }
+    }
+
     [Fact]
     public async Task A_rerun_reports_every_item_present_and_creates_nothing()
     {

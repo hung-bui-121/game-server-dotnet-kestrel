@@ -30,11 +30,11 @@ public sealed class ShopTests : IAsyncLifetime
 
         var shopLedger = _host.Ledger(player.PlayerId).Where(d => d["receiptId"]!.GetValue<string>() == response.ReceiptId).ToArray();
         shopLedger.Length.ShouldBe(2);
-        shopLedger.ShouldContain(d => d["payload"]!["resource"]!.GetValue<string>() == "gold"
-                                      && d["payload"]!["delta"]!.GetValue<long>() == -60
-                                      && d["payload"]!["balanceAfter"]!.GetValue<long>() == 40
-                                      && d["payload"]!["sourceType"]!.GetValue<string>() == "shop");
-        shopLedger.ShouldContain(d => d["payload"]!["resource"]!.GetValue<string>() == "potion" && d["payload"]!["delta"]!.GetValue<long>() == 1);
+        shopLedger.ShouldContain(d => d["resource"]!.GetValue<string>() == "gold"
+                                      && d["delta"]!.GetValue<long>() == -60
+                                      && d["balanceAfter"]!.GetValue<long>() == 40
+                                      && d["sourceType"]!.GetValue<string>() == "shop");
+        shopLedger.ShouldContain(d => d["resource"]!.GetValue<string>() == "potion" && d["delta"]!.GetValue<long>() == 1);
     }
 
     [Fact]

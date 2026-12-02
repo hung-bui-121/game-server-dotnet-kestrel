@@ -82,7 +82,8 @@ internal static class ProvisioningRunner
             return HostExitCodes.ProvisioningFailed;
         }
 
-        await output.WriteLineAsync($"{Prefix}done: {report.Created} created, {report.Present} present");
+        await output.WriteLineAsync(
+            $"{Prefix}done: {report.Created} created, {report.Present} present" + (report.Unused > 0 ? $", {report.Unused} unused" : string.Empty));
         return HostExitCodes.Ok;
     }
 
@@ -98,17 +99,23 @@ internal static class ProvisioningRunner
 
         public int Present { get; private set; }
 
+        public int Unused { get; private set; }
+
         public void Report(ProvisioningItem value)
         {
             lock (_lock)
             {
-                if (value.Outcome == ProvisioningOutcome.Created)
+                switch (value.Outcome)
                 {
-                    Created++;
-                }
-                else
-                {
-                    Present++;
+                    case ProvisioningOutcome.Created:
+                        Created++;
+                        break;
+                    case ProvisioningOutcome.Unused:
+                        Unused++;
+                        break;
+                    default:
+                        Present++;
+                        break;
                 }
 
                 output.WriteLine(Prefix + Format(value));
@@ -120,7 +127,7 @@ internal static class ProvisioningRunner
             lock (_lock)
             {
                 output.WriteLine($"{Prefix}FAILED {cause}");
-                output.WriteLine($"{Prefix}stopped after {Created + Present} items; fix the cause and run again (idempotent)");
+                output.WriteLine($"{Prefix}stopped after {Created + Present + Unused} items; fix the cause and run again (idempotent)");
             }
         }
 
@@ -129,6 +136,11 @@ internal static class ProvisioningRunner
             if (item.Outcome == ProvisioningOutcome.AlreadyPresent)
             {
                 return $"{item.Kind} {item.Name} present";
+            }
+
+            if (item.Outcome == ProvisioningOutcome.Unused)
+            {
+                return $"{item.Kind} {item.Name} unused ({item.Note ?? "no longer declared"}): left in place, drop it once its data is no longer needed";
             }
 
             return item.Kind == "index"

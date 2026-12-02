@@ -43,8 +43,11 @@ public abstract class AccountPurgeTests
 
     private sealed record Leaver(string PlayerId, string LocalId, byte[] Secret, string Pgs, string Token);
 
-    /// <summary>What the player left in the retained collections before the purge (SC-003).</summary>
-    private sealed record Footprint(int Receipts, int Ledger, IReadOnlyDictionary<string, long> LedgerSums, int Audits, int CounterLog, int Claims, DocumentKey AnyReceipt);
+    /// <summary>
+    /// What the player left in the retained collections before the purge (SC-003). The ledger is an analytics stream since
+    /// slice 019 (FR-015): nothing of it is in the database to purge.
+    /// </summary>
+    private sealed record Footprint(int Receipts, int Audits, int CounterLog, int Claims, DocumentKey AnyReceipt);
 
     /// <summary>
     /// Sessions outlive the grace period here (sliding 60 days instead of 30), so the purge itself must remove them and stale
@@ -70,6 +73,10 @@ public abstract class AccountPurgeTests
             settings: s =>
             {
                 s["Identity:SessionSlidingDays"] = "60";
+
+                // Receipts outlive the grace period here too (slice 019 FR-001: they expire after the retention otherwise), so the
+                // purge still anonymizes them: a deployment with a long retention, or receipts kept pending / dead-lettered.
+                s["GameServer:Commands:ReceiptRetentionHours"] = "1440";
                 settings?.Invoke(s);
             },
             store: store,
@@ -142,17 +149,13 @@ public abstract class AccountPurgeTests
 
     private static Footprint Measure(TestHost host, string playerId)
     {
-        var ledger = Owned(host, EconomyOperations.LedgerCollection, playerId).ToArray();
         var footprint = new Footprint(
             Owned(host, ReceiptDocument.Collection, playerId).Count(),
-            ledger.Length,
-            ledger.GroupBy(d => d["payload"]!["resource"]!.GetValue<string>()).ToDictionary(g => g.Key, g => g.Sum(d => d["payload"]!["delta"]!.GetValue<long>())),
             Owned(host, GmModule.AuditCollection, playerId).Count(),
             Owned(host, Sample.Counter.CounterModuleDefinition.LogCollection, playerId).Count(),
             Owned(host, EconomyOperations.ClaimCollection, playerId).Count(),
             host.Store.All(ReceiptDocument.Collection).First(d => d.Content["playerId"]?.GetValue<string>() == playerId).Key);
         footprint.Receipts.ShouldBeGreaterThan(5);
-        footprint.Ledger.ShouldBeGreaterThan(0);
         footprint.Audits.ShouldBe(1);
         footprint.CounterLog.ShouldBeGreaterThan(0);
         footprint.Claims.ShouldBe(1);
@@ -173,7 +176,9 @@ public abstract class AccountPurgeTests
         Owned(host, GmModule.AuditCollection, anonymousId).Single()["payload"]!["targetPlayerId"]!.GetValue<string>().ShouldBe(anonymousId);
 
         // Review B1: no receipt key can be recomputed from the old id and any stored value (request / correlation ids cleared).
-        Owned(host, ReceiptDocument.Collection, anonymousId).ShouldAllBe(r => r["requestId"]!.GetValue<string>() == string.Empty && r["correlationId"]!.GetValue<string>() == string.Empty);
+        // A correlation id equal to the request id is not stored (slice 019 FR-002): it reads as the cleared request id.
+        Owned(host, ReceiptDocument.Collection, anonymousId)
+            .ShouldAllBe(r => r["requestId"]!.GetValue<string>() == string.Empty && (r["correlationId"] == null || r["correlationId"]!.GetValue<string>() == string.Empty));
         Owned(host, GmModule.AuditCollection, anonymousId).Single()["payload"]!["correlationId"]!.GetValue<string>().ShouldBeEmpty();
         ReproducibleReceiptKeys(host, leaver.PlayerId, anonymousId).ShouldBeEmpty();
 
@@ -220,9 +225,10 @@ public abstract class AccountPurgeTests
             .SelectMany(d => Strings(d.Content))
             .ToHashSet(StringComparer.Ordinal);
         var reproducible = new List<string>();
-        foreach (var receipt in Owned(host, ReceiptDocument.Collection, owner))
+        // The receipt id is the key, not a stored field (slice 019 FR-002).
+        foreach (var (key, receipt) in host.Store.All(ReceiptDocument.Collection).Where(d => d.Content["playerId"]?.GetValue<string>() == owner))
         {
-            var receiptId = receipt["receiptId"]!.GetValue<string>();
+            var receiptId = key.Key[ReceiptDocument.KeyPrefix.Length..];
             var operation = receipt["operation"]!.GetValue<string>();
             var actor = receipt["actorId"]!.GetValue<string>();
             string[] actors = actor == owner ? [playerId] : [actor, playerId];
@@ -283,6 +289,32 @@ public abstract class AccountPurgeTests
     }
 
     /// <summary>
+    /// Slice 019 FR-004: the purge rewrites receipts in a transaction, which writes no expiry; a receipt that was already relayed
+    /// gets its expiry back (commit + retention), so the anonymized receipt still goes away on schedule.
+    /// </summary>
+    [Fact]
+    public async Task An_anonymized_relayed_receipt_still_expires_retention_hours_after_its_commit()
+    {
+        await using var host = await StartAsync();
+        var (player, token) = await host.NewPlayerAsync();
+        var committedAt = host.Clock.UtcNow;
+        var purchase = await player.IapAsync("google", "gems_100", "valid:" + Guid.NewGuid().ToString("N"));
+        purchase.Code.ShouldBe("OK");
+        var receiptKey = ReceiptDocument.KeyFor(purchase.ReceiptId);
+        host.Store.Peek(receiptKey)!.ContainsKey("outboxPending").ShouldBeFalse();
+        (await RequestDeletionAsync(host, token)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        host.Clock.Advance(Grace + TimeSpan.FromSeconds(1));
+
+        (await RunPurgeAsync(host)).ShouldBe(JobRunResult.Completed);
+
+        host.Store.Peek(receiptKey)!["playerId"]!.GetValue<string>().ShouldMatch(AnonymousIdPattern);
+        host.Clock.Advance(committedAt + TimeSpan.FromHours(1440) - host.Clock.UtcNow - TimeSpan.FromSeconds(1));
+        host.Store.Peek(receiptKey).ShouldNotBeNull();
+        host.Clock.Advance(TimeSpan.FromSeconds(1));
+        host.Store.Peek(receiptKey).ShouldBeNull();
+    }
+
+    /// <summary>
     /// Slice 012 T028 (FR-012, FR-036): a payment record whose delivery failed is delivered by the purge's relay of the
     /// rewritten receipt and carries the anonymous id with the event id computed before the purge; a record written before
     /// the purge keeps the raw id (written files are never rewritten).
@@ -308,7 +340,7 @@ public abstract class AccountPurgeTests
 
         var anonymousId = host.Store.Peek(receiptKey)!["playerId"]!.GetValue<string>();
         anonymousId.ShouldMatch(AnonymousIdPattern);
-        host.Store.Peek(receiptKey)!["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
+        host.Store.Peek(receiptKey)!.ContainsKey("outboxPending").ShouldBeFalse();
         var payments = host.Analytics.OfEvent("payment");
         payments.Count.ShouldBe(2);
         payments[0]["userID"]!.GetValue<string>().ShouldBe(player.PlayerId);
@@ -377,7 +409,7 @@ public abstract class AccountPurgeTests
         var record = AccountDeletionRecord.FromJson(Record(host, leaver.PlayerId)!);
         record.State.ShouldBe(AccountDeletionState.Purging);
         record.LastFailure!.Step.ShouldBe(AccountPurgeService.AnonymizeStep(Sample.Counter.CounterModuleDefinition.LogCollection));
-        record.CompletedSteps.ShouldContain(AccountPurgeService.AnonymizeStep(EconomyOperations.LedgerCollection));
+        record.CompletedSteps.ShouldContain(AccountPurgeService.AnonymizeStep(EconomyOperations.ClaimCollection));
         Owned(host, Sample.Counter.CounterModuleDefinition.LogCollection, leaver.PlayerId).Count().ShouldBe(before.CounterLog - 2);
         host.Store.Faults.OnlyWhenWritingCollection = null;
 
@@ -704,7 +736,7 @@ public abstract class AccountPurgeTests
 
     /// <summary>
     /// Slice 016 T028 (FR-011): a player seeded by an account initializer is purged like any other: the seeded aggregates are
-    /// removed, the creation receipt is anonymized in place (key kept, 010 B1) and its ledger entry follows the anonymous id.
+    /// removed and the creation receipt is anonymized in place (key kept, 010 B1). Its ledger record is analytics (slice 019).
     /// </summary>
     [Fact]
     public async Task A_player_seeded_at_creation_is_purged_with_its_seeded_aggregates_and_creation_receipt()
@@ -726,10 +758,7 @@ public abstract class AccountPurgeTests
         anonymousId.ShouldMatch(AnonymousIdPattern);
         receipt["actorId"]!.GetValue<string>().ShouldBe(anonymousId);
         receipt["requestId"]!.GetValue<string>().ShouldBeEmpty();
-        receipt["correlationId"]!.GetValue<string>().ShouldBeEmpty();
-        var ledger = Owned(host, EconomyOperations.LedgerCollection, anonymousId).ShouldHaveSingleItem();
-        ledger["receiptId"]!.GetValue<string>().ShouldBe(receipt["receiptId"]!.GetValue<string>());
-        Owned(host, EconomyOperations.LedgerCollection, login.PlayerId).ShouldBeEmpty();
+        (receipt["correlationId"]?.GetValue<string>() ?? string.Empty).ShouldBeEmpty();
         ReproducibleReceiptKeys(host, login.PlayerId, anonymousId).ShouldBeEmpty();
     }
 
@@ -831,13 +860,12 @@ public abstract class AccountPurgeTests
         return listener;
     }
 
-    /// <summary>Compares footprints by content (the dictionary of sums by value).</summary>
+    /// <summary>Compares footprints by their counts (the sample receipt key aside).</summary>
     private sealed class FootprintComparer : IEqualityComparer<Footprint>
     {
         public bool Equals(Footprint? x, Footprint? y) =>
             x is not null && y is not null
-            && x.Receipts == y.Receipts && x.Ledger == y.Ledger && x.Audits == y.Audits && x.CounterLog == y.CounterLog && x.Claims == y.Claims
-            && x.LedgerSums.Count == y.LedgerSums.Count && x.LedgerSums.All(kv => y.LedgerSums.TryGetValue(kv.Key, out var v) && v == kv.Value);
+            && x.Receipts == y.Receipts && x.Audits == y.Audits && x.CounterLog == y.CounterLog && x.Claims == y.Claims;
 
         public int GetHashCode(Footprint obj) => obj.Receipts;
     }

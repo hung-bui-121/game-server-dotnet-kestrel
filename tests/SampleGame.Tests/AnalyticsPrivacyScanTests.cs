@@ -24,6 +24,10 @@ public sealed class AnalyticsPrivacyScanTests
     private static readonly string[] PaymentKeys =
         [.. Envelope, "chargeTime", "chargeTimeUtc", "timeZone", "utcOffset", "receiptId", "transactionID", "store", "productId", "orderId", "isTest"];
 
+    /// <summary>The economy ledger record (slice 019 FR-008); a purchase's external reference is its transaction id, never the token.</summary>
+    private static readonly string[] LedgerKeys =
+        [.. Envelope, "changeTime", "changeTimeUtc", "timeZone", "utcOffset", "receiptId", "sourceType", "resource", "delta", "balanceAfter", "externalReference", "orderId"];
+
     private static ProviderCredential Pgs(string id) => new() { PlayGames = new GameServer.Modules.Identity.Protocol.V1.PlayGamesCredential { ServerAuthCode = FakeIdentityAdapter.Prefix + id } };
 
     /// <summary>Every secret found in any line.</summary>
@@ -66,7 +70,8 @@ public sealed class AnalyticsPrivacyScanTests
         await host.FlushAnalyticsAsync();
 
         var lines = host.Analytics.Lines;
-        lines.Count.ShouldBe(7);
+        // 4 logins, 3 payments and the 3 ledger records of the purchases.
+        lines.Count.ShouldBe(10);
         Leaks(lines, secrets).ShouldBeEmpty();
 
         // The scan itself detects an injected token.
@@ -81,6 +86,8 @@ public sealed class AnalyticsPrivacyScanTests
                 ("login", "resume") => ResumeKeys,
                 ("payment", _) when record.ContainsKey("orderId") => PaymentKeys,
                 ("payment", _) => PaymentKeys.Where(k => k != "orderId").ToArray(),
+                ("ledger", _) when record.ContainsKey("orderId") => LedgerKeys,
+                ("ledger", _) => LedgerKeys.Where(k => k != "orderId").ToArray(),
                 _ => throw new ShouldAssertException("Unexpected record: " + record.ToJsonString()),
             };
             keys.ShouldBe(expected);

@@ -229,10 +229,50 @@ public abstract class StoreConformanceTests
         var pending = await Store.QueryPendingOutboxAsync(before, before, 1000, CancellationToken.None);
         pending.ShouldContain(d => d.Key == key);
 
-        await Store.MarkOutboxRelayedAsync(key, CancellationToken.None);
+        await Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(1), CancellationToken.None);
         var after = await Store.QueryPendingOutboxAsync(before, before, 1000, CancellationToken.None);
         after.ShouldNotContain(d => d.Key == key);
-        (await Store.GetAsync(key, CancellationToken.None))!.Content["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
+        (await Store.GetAsync(key, CancellationToken.None))!.Content.ContainsKey("outboxPending").ShouldBeFalse();
+    }
+
+    /// <summary>
+    /// Slice 019 FR-002, FR-003: finishing a receipt removes the outbox, the relay fields and the <c>v0.7.0</c> fields no reader
+    /// needs (and a correlation id equal to the request id) in one update, keeps the replay fields, and a second call changes
+    /// nothing. The expiry it sets is checked per store (fake clock in memory, <c>CouchbaseReceiptExpiryTests</c>).
+    /// </summary>
+    [Fact]
+    public async Task Marking_relayed_keeps_only_the_replay_fields()
+    {
+        var key = new DocumentKey("receipts", "rcpt::conf-" + Guid.NewGuid().ToString("N"));
+        var legacy = new JsonObject
+        {
+            ["receiptId"] = key.Key[6..],
+            ["gameId"] = "g",
+            ["environmentId"] = "e",
+            ["actorId"] = "p1",
+            ["requestId"] = "r-1",
+            ["resultCompact"] = "AA==",
+            ["committedAtUtc"] = "2000-01-01T00:00:00.000Z",
+            ["outbox"] = new JsonArray(new JsonObject { ["entryId"] = "x:0", ["kind"] = "k", ["payload"] = null }),
+            ["outboxPending"] = true,
+            ["correlationId"] = "r-1",
+            ["outboxAttempts"] = 2,
+            ["outboxNextAttemptAtUtc"] = "2000-01-01T00:01:00.000Z",
+            ["outboxDeadLetter"] = false,
+            ["committedAt"] = "2000-01-01T00:00:00+00:00",
+        };
+        await Store.RunTransactionAsync(async tx =>
+        {
+            await tx.InsertAsync(key, legacy);
+            return true;
+        }, Options);
+
+        await Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(1), CancellationToken.None);
+        var finished = (await Store.GetAsync(key, CancellationToken.None))!.Content;
+        finished.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"]);
+
+        await Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(1), CancellationToken.None);
+        (await Store.GetAsync(key, CancellationToken.None))!.Content.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"]);
     }
 
     [Fact]
@@ -262,7 +302,7 @@ public abstract class StoreConformanceTests
     [Fact]
     public async Task Mark_relayed_on_a_missing_receipt_is_a_no_op()
     {
-        await Store.MarkOutboxRelayedAsync(new DocumentKey("receipts", "rcpt::missing-" + Guid.NewGuid().ToString("N")), CancellationToken.None);
+        await Store.MarkOutboxRelayedAsync(new DocumentKey("receipts", "rcpt::missing-" + Guid.NewGuid().ToString("N")), TimeSpan.FromHours(1), CancellationToken.None);
     }
 
     [Fact]

@@ -101,10 +101,9 @@ public sealed class GmDocumentShapeTests
         { "/gm/v1/staff", "StaffView" },
         { "/gm/v1/players/{playerId}/audit", "JsonObject" },
         { "/gm/v1/staff/{staffId}/audit", "JsonObject" },
-        { "/gm/v1/players/{playerId}/ledger", "JsonObject" },
     };
 
-    /// <summary>T042 (FR-040..FR-042, D10, D11): the six lists are paged with typed or free-form item schemas.</summary>
+    /// <summary>T042 (FR-040..FR-042, D10, D11): the five lists are paged (the ledger list went with its collection, slice 019) with typed or free-form item schemas.</summary>
     [Theory]
     [MemberData(nameof(Lists))]
     public async Task A_list_is_paged_with_its_item_schema(string path, string item)

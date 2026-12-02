@@ -30,7 +30,6 @@ public sealed class AccountCreationTests
         "pa_" + EconomyAggregates.Wallet,
         "pa_" + StartingStateAggregates.Starter,
         ReceiptDocument.Collection,
-        EconomyOperations.LedgerCollection,
         StartingStateModule.ClaimCollection,
     ];
 
@@ -43,23 +42,24 @@ public sealed class AccountCreationTests
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
 
         login.IsNewPlayer.ShouldBeTrue();
-        Delta(before, Counts(host)).ShouldBe([1, 1, 1, 1, 1, 0]);
+        Delta(before, Counts(host)).ShouldBe([1, 1, 1, 1, 0]);
         Balance(host, login.PlayerId).ShouldBe(StartingGold);
         login.Sections.Single(s => s.Id == EconomyAggregates.Wallet).Rev.ShouldBe(1);
         login.Sections.Single(s => s.Id == StartingStateAggregates.Starter).Rev.ShouldBe(1);
 
         var receiptId = CreatedReceiptId(host, login.PlayerId);
-        var receipt = ReceiptDocument.FromJson(host.Store.Peek(ReceiptDocument.KeyFor(receiptId)).ShouldNotBeNull());
+        var receiptKey = ReceiptDocument.KeyFor(receiptId);
+        var receipt = ReceiptDocument.FromJson(receiptKey, host.Store.Peek(receiptKey).ShouldNotBeNull());
         receipt.Operation.ShouldBe(AccountCreation.Operation);
         receipt.ActorType.ShouldBe("system");
         receipt.ActorId.ShouldBe(login.PlayerId);
-        var ledger = host.Store.All(EconomyOperations.LedgerCollection).Single().Content;
+
+        // The ledger is an analytics record (slice 019 FR-010): the actor is the player, so the record carries no actorId.
+        var ledger = host.Ledger(login.PlayerId).ShouldHaveSingleItem();
         ledger["receiptId"]!.GetValue<string>().ShouldBe(receiptId);
-        ledger["operation"]!.GetValue<string>().ShouldBe(AccountCreation.Operation);
-        ledger["actorId"]!.GetValue<string>().ShouldBe(login.PlayerId);
-        ledger["payload"]!["sourceType"]!.GetValue<string>().ShouldBe(StartingStateBehaviour.LedgerSourceType);
-        ledger["payload"]!["actorId"]!.GetValue<string>().ShouldBe(login.PlayerId);
-        ledger["payload"]!["delta"]!.GetValue<long>().ShouldBe(StartingGold);
+        ledger["sourceType"]!.GetValue<string>().ShouldBe(StartingStateBehaviour.LedgerSourceType);
+        ledger["delta"]!.GetValue<long>().ShouldBe(StartingGold);
+        ledger.ContainsKey("actorId").ShouldBeFalse();
 
         // The player reads the creation receipt through the receipt lookup (CMD-09: actorId = player id, plan N3).
         var lookup = await host.BearerClient(login.SessionToken).GetAsync($"/api/v1/player/receipts/{receiptId}");
@@ -78,7 +78,7 @@ public sealed class AccountCreationTests
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
 
         login.IsNewPlayer.ShouldBeTrue();
-        Delta(before, Counts(host)).ShouldBe([1, 0, 0, 0, 0, 0]);
+        Delta(before, Counts(host)).ShouldBe([1, 0, 0, 0, 0]);
         login.Sections.Single(s => s.Id == EconomyAggregates.Wallet).Rev.ShouldBe(0);
         login.Sections.Single(s => s.Id == StartingStateAggregates.Starter).Rev.ShouldBe(0);
         host.LogEntries.Lines(AccountWriter.LogCategory).ShouldBe([$"Account {login.PlayerId} created: 1 initializers, receipt none."]);
@@ -123,7 +123,7 @@ public sealed class AccountCreationTests
         answers.Count(a => a.IsNewPlayer).ShouldBe(1);
         answers.Select(a => a.PlayerId).Distinct().ShouldHaveSingleItem();
         host.Store.Count(ReceiptDocument.Collection).ShouldBe(1);
-        host.Store.Count(EconomyOperations.LedgerCollection).ShouldBe(1);
+        host.Ledger(answers[0].PlayerId).Count.ShouldBe(1);
         Balance(host, answers[0].PlayerId).ShouldBe(StartingGold);
     }
 
@@ -142,7 +142,7 @@ public sealed class AccountCreationTests
 
         refused.StatusCode.ShouldBe(status);
         (await refused.ReadErrorAsync()).Code.ShouldBe(code);
-        Delta(before, Counts(host)).ShouldBe([0, 0, 0, 0, 0, 0]);
+        Delta(before, Counts(host)).ShouldBe([0, 0, 0, 0, 0]);
         await NextLoginCreatesEverythingAsync(host, localId, secret, before);
     }
 
@@ -157,7 +157,7 @@ public sealed class AccountCreationTests
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
 
         login.IsNewPlayer.ShouldBeTrue();
-        Delta(before, Counts(host)).ShouldBe([1, 1, 1, 1, 1, 0]);
+        Delta(before, Counts(host)).ShouldBe([1, 1, 1, 1, 0]);
         Balance(host, login.PlayerId).ShouldBe(StartingGold);
     }
 
@@ -179,7 +179,7 @@ public sealed class AccountCreationTests
 
         refused.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         (await refused.ReadErrorAsync()).Code.ShouldBe("ACCOUNT_DELETED");
-        Delta(before, Counts(host)).ShouldBe([0, 0, 0, 0, 0, 0]);
+        Delta(before, Counts(host)).ShouldBe([0, 0, 0, 0, 0]);
         await NextLoginCreatesEverythingAsync(host, localId, secret, before);
     }
 
@@ -211,7 +211,7 @@ public sealed class AccountCreationTests
 
         refused.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
         (await refused.ReadErrorAsync()).Code.ShouldBe("INTERNAL");
-        Delta(before, Counts(host)).ShouldBe([0, 0, 0, 0, 0, 0]);
+        Delta(before, Counts(host)).ShouldBe([0, 0, 0, 0, 0]);
         var failures = host.LogEntries.Where(e => e.Category == AccountWriter.LogCategory && e.Level == LogLevel.Error).ToArray();
         failures.ShouldHaveSingleItem().Message.ShouldStartWith("Account creation of player ");
         failures[0].Message.ShouldEndWith(" Nothing was created; the next login retries.");
@@ -231,7 +231,7 @@ public sealed class AccountCreationTests
         var login = await host.Client().LoginAsync(localId, secret);
 
         login.IsNewPlayer.ShouldBeTrue();
-        Delta(before, Counts(host)).ShouldBe([1, 1, 1, 1, 1, 0]);
+        Delta(before, Counts(host)).ShouldBe([1, 1, 1, 1, 0]);
         Balance(host, login.PlayerId).ShouldBe(StartingGold);
     }
 

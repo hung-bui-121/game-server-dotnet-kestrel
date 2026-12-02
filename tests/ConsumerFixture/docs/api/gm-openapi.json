@@ -1237,6 +1237,7 @@
           "gm"
         ],
         "summary": "List a player\u0027s command receipts, newest first (paged).",
+        "description": "Receipts cover recent commands only: a receipt expires GameServer:Commands:ReceiptRetentionHours (default ReplayWindowHours \u002B 1) after its commit once its outbox is relayed; a pending or dead-lettered receipt stays until it is relayed or handled.",
         "operationId": "gm.player_receipts",
         "parameters": [
           {
@@ -1359,6 +1360,7 @@
           "gm"
         ],
         "summary": "Show one command receipt.",
+        "description": "The receipt as stored, with its id. Receipts cover recent commands only: a receipt expires GameServer:Commands:ReceiptRetentionHours (default ReplayWindowHours \u002B 1) after its commit once its outbox is relayed; a pending or dead-lettered receipt stays until it is relayed or handled.",
         "operationId": "gm.receipt",
         "parameters": [
           {

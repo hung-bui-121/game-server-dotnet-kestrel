@@ -303,7 +303,7 @@ public sealed class CommandContextDoubleTests
         over.ShouldBe(
         [
             $"Command 'output.flood' receipt would be {measured} bytes; ReceiptMaxBytes is {measured - 1}: the runner rejects the command with " +
-            "COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes.",
+            "COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes.",
         ]);
         exact.ShouldBeEmpty();
     }

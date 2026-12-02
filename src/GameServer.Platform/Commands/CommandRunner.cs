@@ -87,7 +87,7 @@ public sealed class CommandRunner(
             var existing = await store.GetAsync(receiptKey, requestAborted);
             if (existing is not null)
             {
-                var committed = ReceiptDocument.FromJson(existing.Content);
+                var committed = ReceiptDocument.FromStored(existing);
                 if (IsInReplayWindow(committed, clock.UtcNow))
                 {
                     return await ReplayAsync(committed, invocation, requestAborted);
@@ -148,7 +148,7 @@ public sealed class CommandRunner(
             return null;
         }
 
-        var committed = ReceiptDocument.FromJson(existing.Content);
+        var committed = ReceiptDocument.FromStored(existing);
         if (!IsInReplayWindow(committed, clock.UtcNow))
         {
             return null;
@@ -258,7 +258,8 @@ public sealed class CommandRunner(
             metrics.AggregateWritten(write.Before.Descriptor.AggregateId, write.SizeBytes, write.SizeBytes >= write.Before.Descriptor.WarnBytes);
         }
 
-        if (receipt.Outbox.Count > 0 && options.Outbox.InlineRelayEnabled)
+        // Every receipt goes through the relay, also one without entries: it sets the expiry (slice 019 FR-004).
+        if (options.Outbox.InlineRelayEnabled)
         {
             await relay.TryRelayAsync(receiptKey, receipt, CancellationToken.None);
         }
@@ -294,7 +295,7 @@ public sealed class CommandRunner(
         var receiptDocument = documents[^1];
         if (receiptDocument is not null)
         {
-            var committed = ReceiptDocument.FromJson(receiptDocument.Content);
+            var committed = ReceiptDocument.FromStored(receiptDocument);
             if (IsInReplayWindow(committed, now))
             {
                 return AttemptResult.Replay(committed);
@@ -433,8 +434,6 @@ public sealed class CommandRunner(
         DateTimeOffset now) =>
         ReceiptBuilder.Build(new ReceiptInputs(
             receiptId,
-            options.GameId,
-            options.EnvironmentId,
             invocation.Actor.ActorId,
             invocation.Actor.ActorType,
             playerId,
@@ -502,7 +501,7 @@ public sealed class CommandRunner(
             code = CoreErrorCodes.Ok;
         }
 
-        return new CommandExecution(code, receipt.ReceiptId, updates, Convert.FromBase64String(receipt.ResultCompact), true, config.ConfigVersion)
+        return new CommandExecution(code, receipt.ReceiptId, updates, ReceiptResultEncoding.Decode(receipt.ResultCompact), true, config.ConfigVersion)
         {
             Unavailable = unavailable.OrderBy(f => f.AggregateId, StringComparer.Ordinal).ToArray(),
         };

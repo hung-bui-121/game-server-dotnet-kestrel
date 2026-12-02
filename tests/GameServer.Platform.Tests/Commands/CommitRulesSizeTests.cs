@@ -28,7 +28,7 @@ public sealed class CommitRulesSizeTests
         violation.Details.ShouldBe(new Dictionary<string, string> { ["part"] = "receipt", ["bytes"] = "4097", ["limit"] = "4096" });
         violation.Line.ShouldBe(
             "Command 'sample.battle_end' receipt would be 4097 bytes; ReceiptMaxBytes is 4096: the runner rejects the command with " +
-            "COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer ledger/outbox entries or raise " +
+            "COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer outbox entries (analytics events, audit) or raise " +
             "GameServer:Commands:ReceiptMaxBytes.");
     }
 
@@ -42,7 +42,7 @@ public sealed class CommitRulesSizeTests
         violation.Details.ShouldBe(new Dictionary<string, string> { ["part"] = "receipt", ["bytes"] = "5000", ["limit"] = "4096" });
         violation.Line.ShouldBe(
             "Command 'identity.create_account (initializer sample.starting_gold)' receipt would be 5000 bytes; ReceiptMaxBytes is 4096: " +
-            "the account writer refuses the creation and the login answers INTERNAL. Fix: fewer ledger/outbox entries or raise " +
+            "the account writer refuses the creation and the login answers INTERNAL. Fix: fewer outbox entries (analytics events, audit) or raise " +
             "GameServer:Commands:ReceiptMaxBytes.");
     }
 

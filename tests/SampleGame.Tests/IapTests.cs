@@ -26,9 +26,10 @@ public sealed class IapTests : IAsyncLifetime
         IapWire.IapPurchaseResult.Parser.ParseFrom(response.Result).Granted.ShouldHaveSingleItem().Quantity.ShouldBe(100);
         (await player.WalletAsync()).Balances["gem"].ShouldBe(100);
         var ledger = _host.Ledger(player.PlayerId).ShouldHaveSingleItem();
-        ledger["payload"]!["sourceType"]!.GetValue<string>().ShouldBe("iap");
-        ledger["payload"]!["externalReference"]!.GetValue<string>().ShouldBe("token-1");
-        ledger["payload"]!["orderId"]!.GetValue<string>().ShouldBe("GPA.token-1");
+        ledger["sourceType"]!.GetValue<string>().ShouldBe("iap");
+        // Slice 019: the ledger is an analytics record, so it names the purchase by its transaction id, never the store token.
+        ledger["externalReference"]!.GetValue<string>().ShouldBe("google:GPA.token-1");
+        ledger["orderId"]!.GetValue<string>().ShouldBe("GPA.token-1");
         _host.Store.Peek(new DocumentKey("extref_claims", "extref::iap_google::token-1")).ShouldNotBeNull();
     }
 

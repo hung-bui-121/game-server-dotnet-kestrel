@@ -137,7 +137,7 @@ public sealed partial class DocumentedConfigurationKeysTests
         Bound(typeof(RequestLogSettings)).Count().ShouldBe(2);
     }
 
-    /// <summary>Slice 016 T072 (FR-032, US4-5): the limits table of PCR platform §22 names every <c>GameServer:Commands</c> setting.</summary>
+    /// <summary>Slice 016 T072 (FR-032, US4-5): the limits table of PCR platform §22 names every <c>GameServer:Commands</c> setting (slice 019: + ReceiptRetentionHours).</summary>
     [Fact]
     public void The_limits_section_names_every_command_setting()
     {
@@ -148,7 +148,7 @@ public sealed partial class DocumentedConfigurationKeysTests
             .ToList();
         var missing = settings.Where(key => !documented.Contains(key)).ToList();
 
-        settings.Count.ShouldBe(5);
+        settings.Count.ShouldBe(6);
         missing.ShouldBeEmpty($"PCR platform §22 does not document: {string.Join(", ", missing)}.");
     }
 

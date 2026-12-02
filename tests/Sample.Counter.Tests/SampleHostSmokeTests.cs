@@ -102,7 +102,7 @@ public sealed class SampleHostSmokeTests : IDisposable
 
     /// <summary>
     /// Slice 012 T050 (US5-1, SC-006, FR-035): with no game code beyond the sample, a login and two fake purchases end up in the
-    /// login and payment files of the analytics folder, with the documented keys and no credential, token or payload in them.
+    /// login, payment and ledger files of the analytics folder, with the documented keys and no credential, token or payload in them.
     /// </summary>
     [Fact]
     public async Task The_local_flavor_writes_login_and_payment_files_without_any_secret()
@@ -128,7 +128,11 @@ public sealed class SampleHostSmokeTests : IDisposable
         var day = files.Select(Path.GetFileNameWithoutExtension).Select(n => n![^8..]).Distinct().ShouldHaveSingleItem();
         var loginLines = File.ReadAllLines(Path.Combine(analyticsFolder, $"sample-{instanceId}-login-{day}.jsonl"));
         var paymentLines = File.ReadAllLines(Path.Combine(analyticsFolder, $"sample-{instanceId}-payment-{day}.jsonl"));
-        files.Length.ShouldBe(2);
+
+        // Slice 019 FR-010: each purchase's gem grant is a ledger record, in its own file (next to the starting gold of the account).
+        var ledgerLines = File.ReadAllLines(Path.Combine(analyticsFolder, $"sample-{instanceId}-ledger-{day}.jsonl"));
+        files.Length.ShouldBe(3);
+        ledgerLines.Count(l => JsonNode.Parse(l)!["sourceType"]!.GetValue<string>() == "iap").ShouldBe(2);
         File.Exists(Path.Combine(analyticsFolder, $".sample-{instanceId}.lock")).ShouldBeTrue();
 
         var loginRecord = JsonNode.Parse(loginLines.ShouldHaveSingleItem())!.AsObject();
@@ -174,7 +178,11 @@ public sealed class SampleHostSmokeTests : IDisposable
         var receipt = Directory.GetFiles(Path.Combine(factory.DataFolder, "g_sample", "receipts"))
             .Select(f => JsonNode.Parse(File.ReadAllText(f))!)
             .Single(r => r.ToJsonString().Contains(purchase.ReceiptId, StringComparison.Ordinal));
-        receipt.ToJsonString().ShouldContain("\"outboxPending\":false");
+
+        // Slice 019 FR-003: the relayed receipt has no outbox or relay field left and an expiry.
+        receipt["content"]!.AsObject().ContainsKey("outboxPending").ShouldBeFalse();
+        receipt["content"]!.AsObject().ContainsKey("outbox").ShouldBeFalse();
+        receipt["expiresAtUtc"].ShouldNotBeNull();
     }
 
     /// <summary>Slice 013 T027 (edge case "two factories in parallel"): distinct roots, instance ids and locks.</summary>

@@ -28,7 +28,7 @@ public sealed class OutboxSweeper(
         var relayed = 0;
         foreach (var document in pending)
         {
-            var receipt = ReceiptDocument.FromJson(document.Content);
+            var receipt = ReceiptDocument.FromStored(document);
             metrics.OutboxPendingAge(now - receipt.CommittedAt);
             if (await relay.TryRelayAsync(document.Key, receipt, cancellationToken))
             {

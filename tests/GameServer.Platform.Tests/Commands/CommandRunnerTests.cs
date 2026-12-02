@@ -41,7 +41,10 @@ public sealed class CommandRunnerTests : IDisposable
         receipt["operation"]!.GetValue<string>().ShouldBe("counter.increment");
         receipt["configVersion"]!.GetValue<string>().ShouldBe(_h.Config.ConfigVersion);
         receipt["aggregates"]!.AsArray().Count.ShouldBe(1);
-        receipt["gameId"]!.GetValue<string>().ShouldBe("test");
+
+        // Slice 019 FR-002: the scope already says the game; the relay finished the receipt (no outbox, no relay fields).
+        receipt.ContainsKey("gameId").ShouldBeFalse();
+        receipt.ContainsKey("outboxPending").ShouldBeFalse();
     }
 
     [Fact]

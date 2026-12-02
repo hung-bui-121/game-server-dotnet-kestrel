@@ -109,15 +109,17 @@ public static class GameHttp
         return (new GamePlayer(host.BearerClient(login.SessionToken), login.PlayerId), login.SessionToken);
     }
 
-    /// <summary>Ledger projection documents of a player (ECO-06).</summary>
+    /// <summary>
+    /// <c>ledger</c> analytics records of a player written to the host's in-memory sink (ECO-06, slice 019 FR-010): fields
+    /// (<c>sourceType</c>, <c>resource</c>, <c>delta</c>, …) at the top level next to the envelope (<c>userID</c>, <c>receiptId</c>).
+    /// </summary>
     public static IReadOnlyList<System.Text.Json.Nodes.JsonObject> Ledger(this TestHost host, string playerId) =>
-        host.Store.All(EconomyOperations.LedgerCollection)
-            .Select(d => d.Content)
-            .Where(d => d["playerId"]?.GetValue<string>() == playerId)
+        host.Analytics.OfEvent(EconomyAnalytics.Ledger.Name)
+            .Where(d => d["userID"]?.GetValue<string>() == playerId)
             .ToArray();
 
     public static long LedgerSum(this TestHost host, string playerId, string resource) =>
         host.Ledger(playerId)
-            .Where(d => d["payload"]!["resource"]!.GetValue<string>() == resource)
-            .Sum(d => d["payload"]!["delta"]!.GetValue<long>());
+            .Where(d => d["resource"]!.GetValue<string>() == resource)
+            .Sum(d => d["delta"]!.GetValue<long>());
 }

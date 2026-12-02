@@ -104,6 +104,11 @@ public static class GmPlayerEndpoints
 
     private const string IdentitiesField = "identities";
 
+    /// <summary>FR-007 (slice 019): receipts expire, so GM sees recent commands only.</summary>
+    private const string ReceiptRetentionNote =
+        "Receipts cover recent commands only: a receipt expires GameServer:Commands:ReceiptRetentionHours (default ReplayWindowHours + 1) " +
+        "after its commit once its outbox is relayed; a pending or dead-lettered receipt stays until it is relayed or handled.";
+
     public static void Map(IEndpointRouteBuilder routes)
     {
         routes.MapDeclared(GmRoutes.PlayerByMapping, async (HttpContext http, string mappingKey) =>
@@ -160,9 +165,10 @@ public static class GmPlayerEndpoints
                     ValidPlayerId(playerId),
                     "committedAtUtc",
                     descending: true,
-                    d => Summarize(ReceiptDocument.FromJson(d.Content)))))
+                    d => Summarize(ReceiptDocument.FromStored(d)))))
             .ProducesGmPage<GmReceiptSummary>()
             .WithSummary("List a player's command receipts, newest first (paged).")
+            .WithDescription(ReceiptRetentionNote)
             .AsGmEndpoint(GmPermissions.PlayerRead);
 
         routes.MapDeclared(GmRoutes.PlayerAudit, async (HttpContext http, string playerId) =>
@@ -185,11 +191,13 @@ public static class GmPlayerEndpoints
                     throw new GameServerException(CoreErrorCodes.BadRequest, "Invalid receiptId.");
                 }
 
-                var receipt = await http.RequestServices.GetRequiredService<ReceiptReader>().GetAsync(receiptId, http.RequestAborted)
+                var stored = await http.RequestServices.GetRequiredService<ITransactionalDocumentStore>()
+                        .GetAsync(ReceiptDocument.KeyFor(receiptId), http.RequestAborted)
                     ?? throw new GameServerException(CoreErrorCodes.NotFound, "Receipt not found.");
-                return GmHttp.Json(receipt);
+                return GmHttp.Json(StoredReceipt(receiptId, stored.Content));
             })
             .WithSummary("Show one command receipt.")
+            .WithDescription("The receipt as stored, with its id. " + ReceiptRetentionNote)
             .AsGmEndpoint(GmPermissions.PlayerRead);
     }
 
@@ -241,6 +249,24 @@ public static class GmPlayerEndpoints
             state);
     }
 
+    /// <summary>
+    /// The stored receipt fields (FR-006: a relayed receipt has no outbox, a <c>v0.7.0</c> one keeps its old fields) after its id,
+    /// which is the key and no longer a stored field.
+    /// </summary>
+    private static JsonObject StoredReceipt(string receiptId, JsonObject content)
+    {
+        var view = new JsonObject { ["receiptId"] = receiptId };
+        foreach (var (name, value) in content)
+        {
+            if (name != "receiptId")
+            {
+                view[name] = value?.DeepClone();
+            }
+        }
+
+        return view;
+    }
+
     private static GmReceiptSummary Summarize(ReceiptDocument receipt) =>
         new(
             receipt.ReceiptId,
@@ -252,7 +278,7 @@ public static class GmPlayerEndpoints
             receipt.Aggregates,
             receipt.OutboxPending,
             receipt.OutboxDeadLetter,
-            receipt.CorrelationId);
+            receipt.EffectiveCorrelationId);
 
     private static string ValidPlayerId(string playerId) => GmHttp.RequirePlayerId(playerId);
 }

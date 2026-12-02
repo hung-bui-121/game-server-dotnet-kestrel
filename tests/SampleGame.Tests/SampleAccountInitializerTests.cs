@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using GameServer.Actors;
+using GameServer.Analytics;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Identity.Protocol.V1;
 using GameServer.Platform.Commands;
@@ -36,13 +37,12 @@ public sealed class SampleAccountInitializerTests
         wallet.Rev.ShouldBe(1);
         GameServer.Modules.Economy.Protocol.V1.WalletState.Parser.ParseFrom(wallet.Payload).Balances["gold"].ShouldBe(StartingGold);
         var ledger = host.Ledger(login.PlayerId).ShouldHaveSingleItem();
-        ledger["operation"]!.GetValue<string>().ShouldBe(AccountCreation.Operation);
-        ledger["payload"]!["sourceType"]!.GetValue<string>().ShouldBe(SampleAccountInitializer.LedgerSourceType);
-        ledger["payload"]!["delta"]!.GetValue<long>().ShouldBe(StartingGold);
+        ledger["sourceType"]!.GetValue<string>().ShouldBe(SampleAccountInitializer.LedgerSourceType);
+        ledger["delta"]!.GetValue<long>().ShouldBe(StartingGold);
         var receipt = CreationReceipts(host, login.PlayerId).ShouldHaveSingleItem();
-        receipt["receiptId"]!.GetValue<string>().ShouldBe(ledger["receiptId"]!.GetValue<string>());
-        receipt["actorType"]!.GetValue<string>().ShouldBe("system");
-        host.LogEntries.Lines(AccountsCategory).ShouldBe([$"Account {login.PlayerId} created: 1 initializers, receipt {receipt["receiptId"]!.GetValue<string>()}."]);
+        receipt.ReceiptId.ShouldBe(ledger["receiptId"]!.GetValue<string>());
+        receipt.ActorType.ShouldBe("system");
+        host.LogEntries.Lines(AccountsCategory).ShouldBe([$"Account {login.PlayerId} created: 1 initializers, receipt {receipt.ReceiptId}."]);
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class SampleAccountInitializerTests
 
         context.Actor.ActorType.ShouldBe(ActorType.System);
         context.Written<WalletState>(EconomyAggregates.Wallet)!.Balances["gold"].ShouldBe(StartingGold);
-        context.Outbox.Select(e => e.Kind).ShouldBe([EconomyOperations.LedgerKind]);
+        context.Outbox.Select(e => e.Kind).ShouldBe([AnalyticsOutbox.Kind]);
         context.CheckAccountCreation().ShouldBeEmpty();
     }
 
@@ -139,9 +139,9 @@ public sealed class SampleAccountInitializerTests
     private static CommandContextDouble Double() =>
         CommandContextDouble.ForAccountInitializer(SampleAccountInitializer.Name, new EconomyModule(), new SampleGameModule());
 
-    private static JsonObject[] CreationReceipts(TestHost host, string playerId) =>
+    private static ReceiptDocument[] CreationReceipts(TestHost host, string playerId) =>
         host.Store.All(ReceiptDocument.Collection)
-            .Select(d => d.Content)
-            .Where(r => r["playerId"]!.GetValue<string>() == playerId && r["operation"]!.GetValue<string>() == AccountCreation.Operation)
+            .Select(d => ReceiptDocument.FromJson(d.Key, d.Content))
+            .Where(r => r.PlayerId == playerId && r.Operation == AccountCreation.Operation)
             .ToArray();
 }

@@ -84,11 +84,21 @@ public sealed class InMemoryPersistenceSeamTests
         await _store.MarkOutboxFailedAsync(Receipt, 1, _clock.UtcNow, deadLetter: false, CancellationToken.None);
         _persistence.Calls[2].ShouldHaveSingleItem().Content!["outboxAttempts"]!.GetValue<int>().ShouldBe(1);
 
-        await _store.MarkOutboxRelayedAsync(Receipt, CancellationToken.None);
-        _persistence.Calls[3].ShouldHaveSingleItem().Content!["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
+        // Slice 019 FR-003: the relayed fields go and the persisted change carries the expiry.
+        await _store.MarkOutboxRelayedAsync(Receipt, TimeSpan.FromHours(25), CancellationToken.None);
+        var relayed = _persistence.Calls[3].ShouldHaveSingleItem();
+        relayed.Content!.ContainsKey("outboxPending").ShouldBeFalse();
+        relayed.Content.ContainsKey("outboxAttempts").ShouldBeFalse();
+        relayed.ExpiresAt.ShouldBe(_clock.UtcNow + TimeSpan.FromHours(25));
 
-        await _store.MarkOutboxRelayedAsync(new DocumentKey("receipts", "rcpt::missing"), CancellationToken.None);
+        // A missing receipt is no change; a finished one only gets its expiry again (a transactional rewrite drops it).
+        await _store.MarkOutboxRelayedAsync(new DocumentKey("receipts", "rcpt::missing"), TimeSpan.FromHours(25), CancellationToken.None);
         _persistence.Calls.Count.ShouldBe(4);
+        _clock.Advance(TimeSpan.FromHours(1));
+        await _store.MarkOutboxRelayedAsync(Receipt, TimeSpan.FromHours(24), CancellationToken.None);
+        var refinished = _persistence.Calls[4].ShouldHaveSingleItem();
+        refinished.Content!.ToJsonString().ShouldBe(relayed.Content.ToJsonString());
+        refinished.ExpiresAt.ShouldBe(relayed.ExpiresAt);
     }
 
     [Fact]

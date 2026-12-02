@@ -74,7 +74,10 @@ public static class EconomyAggregates
 /// <summary>Why a resource changed (ECO-02): source type and optional external references.</summary>
 public sealed record LedgerSource(string SourceType, string? ExternalReference = null, string? OrderId = null);
 
-/// <summary>Ledger outbox payload (ECO-06). entryId, receiptId and commit time are added by the projection.</summary>
+/// <summary>
+/// Outbox payload of kind <c>ledger</c> written up to <c>v0.7.0</c> (ECO-06). Only read now: a receipt still pending across the
+/// upgrade is relayed as the <see cref="EconomyAnalytics.Ledger"/> event (slice 019 FR-011).
+/// </summary>
 public sealed record LedgerEntry(
     string PlayerId,
     string ActorId,

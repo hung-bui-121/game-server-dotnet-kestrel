@@ -69,7 +69,7 @@ public sealed class ConfigAndCheatTests
 
         response.Code.ShouldBe("OK");
         (await player.WalletAsync()).Balances["gold"].ShouldBe(100);
-        host.Ledger(player.PlayerId).ShouldHaveSingleItem()["payload"]!["sourceType"]!.GetValue<string>().ShouldBe(CheatGrantHandler.SourceType);
+        host.Ledger(player.PlayerId).ShouldHaveSingleItem()["sourceType"]!.GetValue<string>().ShouldBe(CheatGrantHandler.SourceType);
     }
 
     [Theory]

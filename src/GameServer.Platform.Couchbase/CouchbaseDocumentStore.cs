@@ -6,6 +6,7 @@ using Couchbase.Client.Transactions.Config;
 using Couchbase.KeyValue;
 using Couchbase.Query;
 using GameServer.Platform.Aggregates;
+using GameServer.Platform.Commands;
 using GameServer.Platform.Persistence;
 using CbCasMismatch = Couchbase.Core.Exceptions.CasMismatchException;
 using CbDocumentExists = Couchbase.Core.Exceptions.KeyValue.DocumentExistsException;
@@ -106,16 +107,34 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         }
     }
 
-    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, CancellationToken cancellationToken) =>
-        MutateCommittedReceiptAsync(receiptKey, specs => specs.Upsert("outboxPending", false), cancellationToken);
+    /// <summary>
+    /// One sub-document mutation removes the relayed fields and sets the expiry (research R1: a transaction cannot set an expiry,
+    /// this mutation of the committed receipt can). Only fields present are removed: a remove of a missing path fails the whole
+    /// mutation. A receipt with nothing left to remove is touched with the expiry (a transactional rewrite dropped it).
+    /// </summary>
+    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken) =>
+        MutateCommittedReceiptAsync(
+            receiptKey,
+            content => ReceiptDocument.FieldsRemovedOnRelay(content) is { Count: > 0 } fields
+                ? specs =>
+                {
+                    foreach (var field in fields)
+                    {
+                        specs.Remove(field);
+                    }
+                }
+                : null,
+            expiry,
+            cancellationToken);
 
     public Task MarkOutboxFailedAsync(DocumentKey receiptKey, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken cancellationToken) =>
         MutateCommittedReceiptAsync(
             receiptKey,
-            specs => specs
+            _ => specs => specs
                 .Upsert("outboxAttempts", attempts)
                 .Upsert("outboxNextAttemptAtUtc", AggregateDocumentSerializer.FormatTime(nextAttemptAt))
                 .Upsert("outboxDeadLetter", deadLetter),
+            expiry: null,
             cancellationToken);
 
     public async Task<IReadOnlyList<StoredDocument>> QueryPendingOutboxAsync(
@@ -313,29 +332,52 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
 
     /// <summary>
     /// Sub-document update of a committed receipt guarded by the CAS of a fresh read (review M2): a receipt still being
-    /// unstaged is invisible (not found) and left to the sweeper; a concurrent change retries.
+    /// unstaged is invisible (not found) and left to the sweeper; a concurrent change retries. <paramref name="specsFor"/> sees
+    /// the content read and returns null when there is nothing to change (then only <paramref name="expiry"/>, if any, is applied).
+    /// With <paramref name="expiry"/> the document expires that long from now; without it the mutation sets none (a pending
+    /// receipt never has one: the transaction that wrote it cannot).
     /// </summary>
-    private async Task MutateCommittedReceiptAsync(DocumentKey receiptKey, Action<MutateInSpecBuilder> specs, CancellationToken cancellationToken)
+    private async Task MutateCommittedReceiptAsync(
+        DocumentKey receiptKey,
+        Func<JsonObject, Action<MutateInSpecBuilder>?> specsFor,
+        TimeSpan? expiry,
+        CancellationToken cancellationToken)
     {
         var collection = await connection.GetCollectionAsync(receiptKey.Collection);
         for (var attempt = 0; attempt < CasRetries; attempt++)
         {
             ulong cas;
+            Action<MutateInSpecBuilder>? specs;
             try
             {
-                cas = (await collection.GetAsync(receiptKey.Key, new GetOptions().CancellationToken(cancellationToken))).Cas;
+                var current = await collection.GetAsync(receiptKey.Key, new GetOptions().CancellationToken(cancellationToken));
+                cas = current.Cas;
+                specs = specsFor(current.ContentAs<JsonObject>()!);
             }
             catch (CbDocumentNotFound)
             {
                 return;
             }
 
+            if (specs is null)
+            {
+                if (expiry is { } only)
+                {
+                    await collection.TouchAsync(receiptKey.Key, only, new TouchOptions().CancellationToken(cancellationToken));
+                }
+
+                return;
+            }
+
+            var options = new MutateInOptions().Cas(cas).Durability(DurabilityLevel.Majority).CancellationToken(cancellationToken);
+            if (expiry is { } e)
+            {
+                options.Expiry(e);
+            }
+
             try
             {
-                await collection.MutateInAsync(
-                    receiptKey.Key,
-                    specs,
-                    new MutateInOptions().Cas(cas).Durability(DurabilityLevel.Majority).CancellationToken(cancellationToken));
+                await collection.MutateInAsync(receiptKey.Key, specs, options);
                 return;
             }
             catch (CbCasMismatch)
