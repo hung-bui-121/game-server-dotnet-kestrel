@@ -111,3 +111,22 @@
 - [x] Build 0 warnings (`--no-incremental`); in-memory 3369 / 3236 passed / 133 skipped (second run; the first run had two
   `TelemetryTests` misses on an OK cheat answer — the command returned 200, the shared activity/metric capture missed it, passes
   3/3 alone); File 3369 / 3236 / 133.
+
+## Review r2 (2026-12-03, APPROVE: 3 minor + 1 hardening)
+
+- [x] R2-m1 `--check-config` reads analytics only when the deployment is Staging and `AllowCheatModule` is on; it applies the
+  host's `IConfigureOptions` / `IPostConfigureOptions<AnalyticsOptions>` as the options factory does, without validators (so
+  `Configure<AnalyticsOptions>` in code counts), and a value that does not bind is one `[analytics] GameServer:Analytics does
+  not bind: …` line (exit 1) instead of an unhandled `InvalidOperationException`. Test: `ConfigCheckModeTests`
+  (`Enabled=maybe` + switch → exit 1 + the line); SampleHost repro: switch off → `OK`, switch on → exit 1 with the line.
+  PCR §17 audit row updated.
+- [x] R2-m2 `CommandContextDouble.CheckCommit` measures the `dev_command` entry on a copy (`[.. Outbox, entry]`); `Outbox` keeps
+  what the handler added and `_devAuditAdded` is gone. `ReceiptParityTests` cheat case: `Outbox` unchanged after the check, a
+  second check measures the same, kit size = stored size.
+- [x] R2-m3 release notes BC-8: `503 REQUEST_TIMEOUT` when a Dev command runs past `GameServer:Limits:PlayerTimeoutSeconds`
+  (slow bulk cheats such as zh-pvp ghost seeding); split the cheat or raise the timeout. zh-pvp migration step names it too.
+- [x] R2-hardening `ObservedHost` captures into `TelemetryCapture<T>` (locked `ICollection<T>`, tests read snapshots);
+  `TelemetryTests` waits up to 2 s for the server request span (`ActivitiesOnceAsync`) and for the expected metrics
+  (`FlushMetricsAsync`, flush + poll) before asserting. `TelemetryTests` 5/5 runs green alone.
+- [x] Build 0 warnings (`--no-incremental`); in-memory 3370 / 3237 passed / 133 skipped; File 3370 / 3237 / 133 (first run each,
+  no flake).
