@@ -260,13 +260,13 @@ results here.
 
 | Item | Result (2026-12-03) |
 | --- | --- |
-| Release build `--no-incremental` (after review r2, `9da69b7`) | 0 warnings, 0 errors |
-| Full suite, in-memory (after review r2) | 3533 total, 3400 passed, 0 failed, 133 skipped (after r1: 3523 / 3390; before r1: 3484 / 3351; baseline 3370 / 3237; 133 skipped throughout) |
-| Full suite, `GAMESERVER_TEST_STORE=File` (after review r2) | 3533 total, 3400 passed, 0 failed, 133 skipped |
+| Release build `--no-incremental` (after review r3, `e450244`) | 0 warnings, 0 errors |
+| Full suite, in-memory (after review r3) | 3538 total, 3405 passed, 0 failed, 133 skipped (after r2: 3533 / 3400; after r1: 3523 / 3390; before r1: 3484 / 3351; baseline 3370 / 3237; 133 skipped throughout) |
+| Full suite, `GAMESERVER_TEST_STORE=File` (after review r3) | 3538 total, 3405 passed, 0 failed, 133 skipped |
 | `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests (before r1, `b7d0df4`) | 99 / 99 passed; not re-run after r1 (no script or architecture input changed; the regular Architecture.Tests run 99 / 89 / 10) |
 | Unity-define compile check of the changed Unity files (C# 9, netstandard2.1, `UNITY_5_3_OR_NEWER`, stub `UnityEngine`) | OK (phase 3, re-run after review r1 and r2; not part of the suite) |
 
-## Review r1, r2 and r3 (2026-12-03, all CONDITIONAL → fixed in `401716a`, `c406f8c`, `9da69b7` and the review r3 commit)
+## Review r1, r2 and r3 (2026-12-03, all CONDITIONAL → fixed in `401716a`, `c406f8c`, `9da69b7`, `e450244`)
 
 | Finding | Fix |
 | --- | --- |

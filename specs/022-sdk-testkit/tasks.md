@@ -319,3 +319,5 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   bullet), PCR unity-sdk, BC-5.
 - [x] m1 The same id with other body bytes → `ArgumentException` (param `requestId`) before recording or sending. Also another
   route (same broken-entry defect: the stored route would not match the resend). Test: theory over both.
+- [x] Review r3 verification: Release `--no-incremental` build 0 warnings / 0 errors at `e450244`; full suite in-memory 3538 / 3405
+  passed / 0 failed / 133 skipped, File 3538 / 3405 / 0 / 133 (first run each). No flaky test.
