@@ -48,7 +48,7 @@ public sealed class RunnerHarness : IDisposable
         TransactionalStore = externalStore ?? Store;
         Config = new GameConfig("test", new Dictionary<string, byte[]>(), []);
         Metrics = new PlatformMetrics();
-        Serializer = new AggregateDocumentSerializer(Options, Metrics);
+        Serializer = new AggregateDocumentSerializer(Metrics);
         Relay = new OutboxRelay([], Registry, TransactionalStore, Clock, Options, Metrics, NullLogger<OutboxRelay>.Instance);
         Runner = CreateRunner();
         Sweeper = new OutboxSweeper(TransactionalStore, Relay, Clock, Options, Metrics, NullLogger<OutboxSweeper>.Instance);

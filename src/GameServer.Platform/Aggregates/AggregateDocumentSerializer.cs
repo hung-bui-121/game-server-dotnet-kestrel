@@ -20,8 +20,7 @@ public sealed class LoadedAggregate
         int storedSchemaVersion,
         bool upgraded,
         object state,
-        byte[] stateJson,
-        string? createdAtUtc)
+        byte[] stateJson)
     {
         Descriptor = descriptor;
         PlayerId = playerId;
@@ -31,7 +30,6 @@ public sealed class LoadedAggregate
         Upgraded = upgraded;
         State = state;
         StateJson = stateJson;
-        CreatedAtUtc = createdAtUtc;
     }
 
     public PlayerAggregateDescriptor Descriptor { get; }
@@ -52,35 +50,31 @@ public sealed class LoadedAggregate
 
     public object State { get; }
 
-    /// <summary>Canonical JSON of <see cref="State"/>, used for change detection.</summary>
+    /// <summary>Canonical JSON of <see cref="State"/> in the descriptor's <see cref="StateFormat"/>, used for change detection.</summary>
     public byte[] StateJson { get; }
-
-    public string? CreatedAtUtc { get; }
 }
 
 /// <summary>
 /// Maps player aggregate documents (data-model.md) to typed state: default when missing, lazy upgrade
-/// chain on read, envelope fields on write (DAT-02, DAT-09, DAT-10). A document that cannot be read is a typed read failure
-/// (FG-029): <see cref="TryLoad"/> reports it once and returns it, <see cref="Load"/> throws it.
+/// chain on read, envelope fields on write (DAT-02, DAT-09, DAT-10; slice 019 FR-020: <c>schemaVersion</c>, <c>rev</c>,
+/// <c>updatedAtUtc</c>, <c>state</c>), state in the descriptor's <see cref="StateFormat"/> (FR-030). A document that cannot be
+/// read is a typed read failure (FG-029): <see cref="TryLoad"/> reports it once and returns it, <see cref="Load"/> throws it.
 /// </summary>
 public sealed class AggregateDocumentSerializer
 {
-    private readonly GameServerOptions _options;
     private readonly PlatformMetrics _metrics;
     private readonly AggregateReadFailures _failures;
 
-    /// <summary>Counts read failures without logging them (direct constructions in tests); hosts use the three-argument form.</summary>
-    public AggregateDocumentSerializer(GameServerOptions options, PlatformMetrics metrics)
-        : this(options, metrics, AggregateReadFailures.CountOnly(metrics))
+    /// <summary>Counts read failures without logging them (direct constructions in tests); hosts use the two-argument form.</summary>
+    public AggregateDocumentSerializer(PlatformMetrics metrics)
+        : this(metrics, AggregateReadFailures.CountOnly(metrics))
     {
     }
 
-    public AggregateDocumentSerializer(GameServerOptions options, PlatformMetrics metrics, AggregateReadFailures failures)
+    public AggregateDocumentSerializer(PlatformMetrics metrics, AggregateReadFailures failures)
     {
-        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(metrics);
         ArgumentNullException.ThrowIfNull(failures);
-        _options = options;
         _metrics = metrics;
         _failures = failures;
     }
@@ -128,19 +122,19 @@ public sealed class AggregateDocumentSerializer
         if (document is null)
         {
             var initial = descriptor.CreateDefault();
-            loaded = new LoadedAggregate(descriptor, playerId, null, 0, descriptor.SchemaVersion, false, initial, SerializeState(initial, descriptor.StateType), null);
+            loaded = new LoadedAggregate(descriptor, playerId, null, 0, descriptor.SchemaVersion, false, initial, SerializeState(initial, descriptor));
             return null;
         }
 
         var content = document.Content;
         int version;
         long rev;
-        string? createdAtUtc;
         try
         {
+            // Only these envelope fields are read; the ones a v0.7.0 document still has (gameId, environmentId, playerId,
+            // aggregateId, createdAtUtc) are ignored and dropped by the next write (FR-021).
             version = JsonNumbers.ToInt32(content["schemaVersion"]) ?? 1;
             rev = JsonNumbers.ToInt64(content["rev"]) ?? 0;
-            createdAtUtc = content["createdAtUtc"]?.GetValue<string>();
         }
         catch (Exception ex) when (IsDamage(ex))
         {
@@ -189,17 +183,18 @@ public sealed class AggregateDocumentSerializer
         try
         {
             var stateJson = JsonSerializer.SerializeToUtf8Bytes(stateNode, GameServerJson.Options);
-            state = DeserializeState(stateJson, descriptor.StateType);
+            state = DeserializeState(stateJson, descriptor);
 
-            // Re-serialize through the state type so change detection compares canonical forms.
-            canonical = SerializeState(state, descriptor.StateType);
+            // Re-serialize through the state type so change detection compares canonical forms (in the descriptor's format: a
+            // compact aggregate loaded from a standard document is rewritten only when its state changes, FR-031).
+            canonical = SerializeState(state, descriptor);
         }
         catch (Exception ex) when (IsDamage(ex))
         {
             return Failure(descriptor, playerId, AggregateReadFailureReason.Unreadable, ex.GetType(), version);
         }
 
-        loaded = new LoadedAggregate(descriptor, playerId, document, rev, version, upgraded, state, canonical, createdAtUtc);
+        loaded = new LoadedAggregate(descriptor, playerId, document, rev, version, upgraded, state, canonical);
         return null;
     }
 
@@ -215,30 +210,19 @@ public sealed class AggregateDocumentSerializer
         int storedSchemaVersion) =>
         new(descriptor.AggregateId, playerId, reason, exceptionType.FullName ?? exceptionType.Name, storedSchemaVersion, descriptor.SchemaVersion);
 
-    /// <summary>Builds the stored envelope for a new revision and returns it with its serialized size.</summary>
-    public (JsonObject Document, int SizeBytes) BuildDocument(LoadedAggregate before, byte[] newStateJson, long newRev, DateTimeOffset now) =>
-        BuildDocument(_options.GameId, _options.EnvironmentId, before, newStateJson, newRev, now);
-
-    /// <summary>The envelope for the given game and environment ids (also measured by the test kit's commit check, CommitRules).</summary>
-    internal static (JsonObject Document, int SizeBytes) BuildDocument(
-        string gameId,
-        string environmentId,
-        LoadedAggregate before,
-        byte[] newStateJson,
-        long newRev,
-        DateTimeOffset now)
+    /// <summary>
+    /// Builds the stored envelope for a new revision and returns it with its serialized size (the size the runner, CommitRules and
+    /// the test kit measure, FR-022): <c>schemaVersion</c>, <c>rev</c>, <c>updatedAtUtc</c>, <c>state</c> and nothing else (FR-020).
+    /// Game, environment, player and aggregate are given by the bucket, scope, collection and key.
+    /// </summary>
+    public static (JsonObject Document, int SizeBytes) BuildDocument(LoadedAggregate before, byte[] newStateJson, long newRev, DateTimeOffset now)
     {
-        var timestamp = FormatTime(now);
+        ArgumentNullException.ThrowIfNull(before);
         var document = new JsonObject
         {
-            ["gameId"] = gameId,
-            ["environmentId"] = environmentId,
-            ["playerId"] = before.PlayerId,
-            ["aggregateId"] = before.Descriptor.AggregateId,
             ["schemaVersion"] = before.Descriptor.SchemaVersion,
             ["rev"] = newRev,
-            ["createdAtUtc"] = before.CreatedAtUtc ?? timestamp,
-            ["updatedAtUtc"] = timestamp,
+            ["updatedAtUtc"] = FormatTime(now),
             ["state"] = JsonNode.Parse(newStateJson),
         };
 
@@ -246,12 +230,20 @@ public sealed class AggregateDocumentSerializer
         return (document, size);
     }
 
-    public static byte[] SerializeState(object state, Type stateType) =>
-        JsonSerializer.SerializeToUtf8Bytes(state, stateType, GameServerJson.Options);
+    /// <summary>The options of <paramref name="descriptor"/>'s <see cref="StateFormat"/>.</summary>
+    private static JsonSerializerOptions StateOptions(PlayerAggregateDescriptor descriptor)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        return descriptor.StateFormat == StateFormat.Compact ? GameServerJson.CompactStorage : GameServerJson.Options;
+    }
 
-    public static object DeserializeState(ReadOnlySpan<byte> json, Type stateType) =>
-        JsonSerializer.Deserialize(json, stateType, GameServerJson.Options)
-        ?? throw new InvalidOperationException($"State of type {stateType} deserialized to null.");
+    /// <summary>The canonical state JSON of <paramref name="descriptor"/> (stored form and change-detection form).</summary>
+    public static byte[] SerializeState(object state, PlayerAggregateDescriptor descriptor) =>
+        JsonSerializer.SerializeToUtf8Bytes(state, descriptor.StateType, StateOptions(descriptor));
+
+    public static object DeserializeState(ReadOnlySpan<byte> json, PlayerAggregateDescriptor descriptor) =>
+        JsonSerializer.Deserialize(json, descriptor.StateType, StateOptions(descriptor))
+        ?? throw new InvalidOperationException($"State of type {descriptor.StateType} deserialized to null.");
 
     public static string FormatTime(DateTimeOffset time) =>
         time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);

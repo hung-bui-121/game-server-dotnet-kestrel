@@ -64,11 +64,13 @@ public static class EconomyAggregates
     public const string Wallet = "wallet";
     public const string Inventory = "inventory";
 
+    /// <summary>Compact (slice 019 FR-030): the test kit's StorageConformance check passes for <see cref="WalletState"/>.</summary>
     public static PlayerAggregateDescriptor<WalletState> WalletDescriptor { get; } =
-        new(Wallet, schemaVersion: 1, clientVisible: true, createDefault: () => new WalletState());
+        new(Wallet, schemaVersion: 1, clientVisible: true, createDefault: () => new WalletState()) { StateFormat = StateFormat.Compact };
 
+    /// <summary>Compact (slice 019 FR-030): the test kit's StorageConformance check passes for <see cref="InventoryState"/>.</summary>
     public static PlayerAggregateDescriptor<InventoryState> InventoryDescriptor { get; } =
-        new(Inventory, schemaVersion: 1, clientVisible: true, createDefault: () => new InventoryState());
+        new(Inventory, schemaVersion: 1, clientVisible: true, createDefault: () => new InventoryState()) { StateFormat = StateFormat.Compact };
 }
 
 /// <summary>Why a resource changed (ECO-02): source type and optional external references.</summary>

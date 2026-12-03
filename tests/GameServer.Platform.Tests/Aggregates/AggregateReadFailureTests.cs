@@ -25,7 +25,7 @@ public sealed class AggregateReadFailureTests : IDisposable
     public AggregateReadFailureTests()
     {
         _collector = new MetricCollector(_metrics);
-        _serializer = new AggregateDocumentSerializer(new GameServerOptions { GameId = "test", EnvironmentId = "dev" }, _metrics, new AggregateReadFailures(_metrics, _logs));
+        _serializer = new AggregateDocumentSerializer(_metrics, new AggregateReadFailures(_metrics, _logs));
     }
 
     [Theory]
@@ -109,7 +109,6 @@ public sealed class AggregateReadFailureTests : IDisposable
     [InlineData("rev-text", AggregateReadFailureReason.Unreadable, "System.InvalidOperationException", 0)]
     [InlineData("rev-huge", AggregateReadFailureReason.Unreadable, "System.FormatException", 0)]
     [InlineData("rev-below-long", AggregateReadFailureReason.Unreadable, "System.OverflowException", 0)]
-    [InlineData("created-number", AggregateReadFailureReason.Unreadable, "System.InvalidOperationException", 0)]
     [InlineData("state-missing", AggregateReadFailureReason.Unreadable, "System.Text.Json.JsonException", 3)]
     [InlineData("state-null", AggregateReadFailureReason.Unreadable, "System.Text.Json.JsonException", 3)]
     [InlineData("state-array", AggregateReadFailureReason.Unreadable, "System.Text.Json.JsonException", 3)]
@@ -183,7 +182,7 @@ public sealed class AggregateReadFailureTests : IDisposable
     [Fact]
     public void The_two_argument_serializer_counts_without_logging()
     {
-        var serializer = new AggregateDocumentSerializer(new GameServerOptions(), _metrics);
+        var serializer = new AggregateDocumentSerializer(_metrics);
 
         serializer.TryLoad(ReadProbeAggregates.ADescriptor, PlayerId, ReadProbeAggregates.Document(ReadProbeAggregates.A, PlayerId, Damage("state-null")), out _, out _)
             .ShouldBeFalse();
@@ -214,7 +213,6 @@ public sealed class AggregateReadFailureTests : IDisposable
         "rev-text" => d => d["rev"] = "x",
         "rev-huge" => d => d["rev"] = JsonNode.Parse("1e400"),
         "rev-below-long" => d => d["rev"] = JsonNode.Parse("-9223372036854775809"),
-        "created-number" => d => d["createdAtUtc"] = 5,
         "state-missing" => d => d.Remove("state"),
         "state-null" => d => d["state"] = null,
         "state-array" => d => d["state"] = new JsonArray(1, 2),

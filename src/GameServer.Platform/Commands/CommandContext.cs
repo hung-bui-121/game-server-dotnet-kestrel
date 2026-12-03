@@ -75,7 +75,7 @@ internal sealed class CommandContext : ICommandContext
     {
         var loaded = GetLoaded<TState>(aggregateId);
         var json = _newStates.TryGetValue(aggregateId, out var changed) ? changed : loaded.StateJson;
-        return (TState)AggregateDocumentSerializer.DeserializeState(json, loaded.Descriptor.StateType);
+        return (TState)AggregateDocumentSerializer.DeserializeState(json, loaded.Descriptor);
     }
 
     public void Set<TState>(string aggregateId, TState state)
@@ -88,7 +88,7 @@ internal sealed class CommandContext : ICommandContext
                 $"Command '{_descriptor.Operation}' wrote aggregate '{aggregateId}' which is not declared in Touches (DAT-09).");
         }
 
-        _newStates[aggregateId] = AggregateDocumentSerializer.SerializeState(state, loaded.Descriptor.StateType);
+        _newStates[aggregateId] = AggregateDocumentSerializer.SerializeState(state, loaded.Descriptor);
     }
 
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey) => TryClaimAsync(collection, claimKey, null);

@@ -106,11 +106,13 @@ public static class FixtureModuleDefinition
     public const string CardAggregate = "card";
     public const string RulesFile = "notes.json";
 
+    /// <summary>Compact state (slice 019 FR-030), guarded by the kit's StorageConformance check.</summary>
     public static PlayerAggregateDescriptor<NotesState> Aggregate { get; } =
-        new(NotesAggregate, schemaVersion: 1, clientVisible: false, createDefault: () => new NotesState());
+        new(NotesAggregate, schemaVersion: 1, clientVisible: false, createDefault: () => new NotesState()) { StateFormat = StateFormat.Compact };
 
+    /// <summary>Compact state (slice 019 FR-030), guarded by the kit's StorageConformance check.</summary>
     public static PlayerAggregateDescriptor<CardState> Card { get; } =
-        new(CardAggregate, schemaVersion: 1, clientVisible: true, createDefault: () => new CardState());
+        new(CardAggregate, schemaVersion: 1, clientVisible: true, createDefault: () => new CardState()) { StateFormat = StateFormat.Compact };
 
     public static ModuleDescriptor Describe() => new()
     {

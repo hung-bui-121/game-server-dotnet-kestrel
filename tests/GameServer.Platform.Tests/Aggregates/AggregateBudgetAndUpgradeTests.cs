@@ -74,7 +74,9 @@ public sealed class AggregateBudgetAndUpgradeTests : IDisposable
         stored["schemaVersion"]!.GetValue<int>().ShouldBe(2);
         stored["rev"]!.GetValue<long>().ShouldBe(4);
         stored["state"]!["increments"]!.GetValue<int>().ShouldBe(1);
-        stored["createdAtUtc"]!.GetValue<string>().ShouldBe("2026-01-01T00:00:00.000Z");
+
+        // The v0.7.0 envelope fields are dropped by the rewrite (slice 019 FR-021).
+        stored.Select(p => p.Key).ShouldBe(["schemaVersion", "rev", "updatedAtUtc", "state"]);
     }
 
     [Fact]

@@ -31,7 +31,7 @@ public sealed class SectionWriterTests : IDisposable
     {
         _loggers = LoggerFactory.Create(b => b.AddProvider(_sink));
         var failures = new AggregateReadFailures(_metrics, _loggers);
-        _serializer = new AggregateDocumentSerializer(new GameServerOptions { GameId = "test", EnvironmentId = "test" }, _metrics, failures);
+        _serializer = new AggregateDocumentSerializer(_metrics, failures);
         _mappers = new AggregateWireMapperRegistry(
         [
             new AggregateWireMapper<StarterState, Wire.CounterState>(StartingStateAggregates.Starter, StartingStateModule.StarterToWire),

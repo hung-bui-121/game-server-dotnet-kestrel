@@ -234,7 +234,7 @@ public sealed partial class CommandContextDouble : ICommandContext
             return;
         }
 
-        var write = new RecordedWrite(aggregateId, AggregateDocumentSerializer.DeserializeState(json, _aggregates[aggregateId].StateType));
+        var write = new RecordedWrite(aggregateId, AggregateDocumentSerializer.DeserializeState(json, _aggregates[aggregateId]));
         if (index < 0)
         {
             _writes.Add(write);
@@ -273,10 +273,10 @@ public sealed partial class CommandContextDouble : ICommandContext
     /// <summary>
     /// What the runner would refuse at commit (FR-026), checked with the runner's rules: uncatalogued or non-200 commit code; a
     /// written aggregate whose stored document would exceed its <c>HardBytes</c> (the runner rejects with
-    /// <c>AGGREGATE_TOO_LARGE</c>; the envelope is measured with the actor's GameId and EnvironmentId, "test"/"test" by default:
-    /// other ids change the size by their length); GM command without exactly one audit entry, non-GM command with one. Empty
-    /// for a rejection or a committable outcome. Messages = runner messages. The result size and the receipt size are checked
-    /// only by the overload that takes the result encoder: without the encoded result there is no receipt to measure.
+    /// <c>AGGREGATE_TOO_LARGE</c>; the runner's envelope and the aggregate's state format are measured); GM command without exactly
+    /// one audit entry, non-GM command with one. Empty for a rejection or a committable outcome. Messages = runner messages. The
+    /// result size and the receipt size are checked only by the overload that takes the result encoder: without the encoded result
+    /// there is no receipt to measure.
     /// </summary>
     public IReadOnlyList<string> CheckCommit(ICommandOutcome outcome)
     {
@@ -320,7 +320,7 @@ public sealed partial class CommandContextDouble : ICommandContext
         {
             if (_inner is not null && _inner.TryGetNewState(aggregateId, out var json) && CommitRules.ChangesState(_loaded![aggregateId], json))
             {
-                violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, _actor.GameId, _actor.EnvironmentId, _loaded[aggregateId], json, _now));
+                violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, _loaded[aggregateId], json, _now));
                 writes.Add(new ReceiptAggregate(aggregateId, _loaded[aggregateId].Rev + 1));
             }
         }
@@ -364,26 +364,25 @@ public sealed partial class CommandContextDouble : ICommandContext
     private static LoadedAggregate Missing(PlayerAggregateDescriptor aggregate, string playerId)
     {
         var state = aggregate.CreateDefault();
-        return new LoadedAggregate(aggregate, playerId, null, 0, aggregate.SchemaVersion, false, state, AggregateDocumentSerializer.SerializeState(state, aggregate.StateType), null);
+        return new LoadedAggregate(aggregate, playerId, null, 0, aggregate.SchemaVersion, false, state, AggregateDocumentSerializer.SerializeState(state, aggregate));
     }
 
     /// <summary>A stored document at the seeded revision holding the canonical JSON of the seeded state.</summary>
     private LoadedAggregate Existing(PlayerAggregateDescriptor aggregate, string playerId, object seeded, long rev)
     {
-        var json = AggregateDocumentSerializer.SerializeState(seeded, aggregate.StateType);
-        var createdAt = AggregateDocumentSerializer.FormatTime(_now);
+        var json = AggregateDocumentSerializer.SerializeState(seeded, aggregate);
         var document = new StoredDocument(
             AggregateDocumentSerializer.KeyFor(aggregate, playerId),
             new JsonObject
             {
                 ["schemaVersion"] = aggregate.SchemaVersion,
                 ["rev"] = rev,
-                ["createdAtUtc"] = createdAt,
+                ["updatedAtUtc"] = AggregateDocumentSerializer.FormatTime(_now),
                 ["state"] = JsonNode.Parse(json),
             },
             handle: null);
-        var state = AggregateDocumentSerializer.DeserializeState(json, aggregate.StateType);
-        return new LoadedAggregate(aggregate, playerId, document, rev, aggregate.SchemaVersion, false, state, json, createdAt);
+        var state = AggregateDocumentSerializer.DeserializeState(json, aggregate);
+        return new LoadedAggregate(aggregate, playerId, document, rev, aggregate.SchemaVersion, false, state, json);
     }
 
     private CommandContextDouble Configure(Action change)

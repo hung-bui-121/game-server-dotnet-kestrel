@@ -99,14 +99,14 @@ public sealed class PlayerAggregateWriter(
         return await store.RunTransactionAsync(async tx =>
         {
             var loaded = serializer.Load(descriptor, playerId, (await tx.GetManyAsync([key]))[0]);
-            var next = mutate((TState)AggregateDocumentSerializer.DeserializeState(loaded.StateJson, descriptor.StateType));
-            var json = AggregateDocumentSerializer.SerializeState(next, descriptor.StateType);
+            var next = mutate((TState)AggregateDocumentSerializer.DeserializeState(loaded.StateJson, descriptor));
+            var json = AggregateDocumentSerializer.SerializeState(next, descriptor);
             if (json.AsSpan().SequenceEqual(loaded.StateJson))
             {
                 return (next, loaded.Rev);
             }
 
-            var (document, size) = serializer.BuildDocument(loaded, json, loaded.Rev + 1, clock.UtcNow);
+            var (document, size) = AggregateDocumentSerializer.BuildDocument(loaded, json, loaded.Rev + 1, clock.UtcNow);
             if (size > descriptor.HardBytes)
             {
                 throw new GameServerException(CoreErrorCodes.AggregateTooLarge, $"{aggregateId} of {playerId} would be {size} bytes.");

@@ -66,6 +66,10 @@ public sealed class GmModule : IGameModule, IGmApiModule
 {
     public const string ModuleName = "gm";
     public const string AuditCollection = "gm_audit";
+
+    /// <summary>Index of the display-name search on <c>pa_profile</c> (filter = order field, then the key).</summary>
+    public const string DisplayNameIndex = "ix_profile_display_name_key";
+
     public const string CsrfRoute = "/gm/v1/auth/csrf";
     public const string LoginRoute = "/gm/v1/auth/login";
     public const string LogoutRoute = "/gm/v1/auth/logout";
@@ -102,9 +106,11 @@ public sealed class GmModule : IGameModule, IGmApiModule
                     new IndexSpec("ix_gm_audit_player", "playerId, committedAtUtc DESC, META().id DESC"),
                     new IndexSpec("ix_gm_audit_staff", "targetStaffId, committedAtUtc DESC, META().id DESC"),
                 ]),
+            // The profile envelope has no playerId since slice 019 (FR-020): the search orders by the filter field, i.e. by the key.
+            // New name: an index of v0.7.0 keyed on the envelope's playerId is left in place (provisioning matches by name).
             new CollectionSpec(
                 IdentityAggregates.ProfileDescriptor.Collection,
-                [new IndexSpec("ix_profile_display_name", "`state`.`displayName`, playerId, META().id")]),
+                [new IndexSpec(DisplayNameIndex, "`state`.`displayName`, META().id")]),
         ],
         OutboxProjections = [new OutboxProjection(AuditExtensions.OutboxKind, AuditCollection)],
         Routes = GmRoutes.All,
