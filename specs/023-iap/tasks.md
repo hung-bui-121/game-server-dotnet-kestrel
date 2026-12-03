@@ -1,0 +1,179 @@
+# Tasks: 023 iap
+
+Spec: `spec.md`; research with file:line: `research.md`. Owner order: FG-042, FG-044, FG-045, FG-043, FG-041.
+Phases run in order: phases 1, 2 and 4 all edit `src/GameServer.Modules.Iap.Adapters/IapModule.cs`, phases 1, 4 and 5 edit
+`IapPurchaseHandler` (`src/GameServer.Modules.Iap/IapModel.cs`), and phase 3 needs phase 2's public rule. Phase 3 touches no
+handler code: it may run in a worktree in parallel with phase 1 if `IapModule.cs` and `docs/pcr/iap.md` are merged by hand. Each
+phase ends with a commit and a green run of the projects it touches (checkpoint). Tests: `DOTNET_ROOT=$HOME/.dotnet10` (bash),
+in-memory and File (`GAMESERVER_TEST_STORE=File`). No Couchbase, no network to Google/Apple: those items go to T062.
+
+## Phase 0 — Baseline
+
+- [ ] T001 Record the baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File (022 end:
+  3539 / 3406 passed / 133 skipped). Done when: numbers written under this task.
+
+## Phase 1 — Over-cap purchases are parked (US1, US2, FG-042)
+
+- [ ] T010 Economy fit helper (FR-001): public `EconomyOperations.Fits(context, catalog, grants)` (sum per resource, overflow →
+  false, unknown resource → false) sharing the arithmetic of `Apply` (`EconomyOperations.cs:68-111`; one private check used by
+  both). Unit tests: at cap, cap − 1 + 1, two grants of one resource summing over the cap, `long.MaxValue` overflow, currency and
+  item. Also record what `ModuleDescriptor.Version` drives (grep) and decide the IAP module version bump (spec Assumptions).
+  Done when: Economy tests green; existing grant/debit tests unchanged.
+- [ ] T011 Aggregate `iap` (FR-002): `IapState` (parked entries, `purchaseCounts`), `PlayerAggregateDescriptor<IapState>`
+  registered by `IapModuleDefinition`, proto `IapState` / `ParkedPurchase` in `iap.proto`, wire mapper in `IapModule`
+  (client-visible); `IapPurchaseResult` gains `parked` + `parked_id` (FR-003). Regenerate with WireGen (proto C#, SDK
+  `Generated/Iap.cs`, `FrameworkSections` with `Iap`, wire-contract golden) (FR-012). Done when: `WireContractExportTests`,
+  WireGen tests, `UnityPackageMetaTests`, `DeletionPlanTests` (pa_iap purged by key) and provisioning tests green; no hand edit in
+  `Generated/` (diff = tool output).
+- [ ] T012 Handler (FR-001..FR-004, FR-009): `iap.purchase` Touches `wallet`, `inventory`, `iap`; product missing →
+  `PRODUCT_NOT_CONFIGURED` (12004) before the claim with an error log (no token); after the claim: fit → grant (unchanged), else
+  park entry + `Commit(result, PURCHASE_PARKED)` (12003); purchase count incremented in both cases; `payment` record in both cases;
+  `IapErrors.All` updated. Done when: existing `IapTests`, `IapAnalyticsTests` green (paying-user count exact), and new unit tests
+  (kit) for park/grant/unconfigured pass.
+- [ ] T013 Parking full (FR-005): `IapState.MaxParked` = 20; 21st over-cap purchase → `QUANTITY_LIMIT_EXCEEDED`, nothing
+  committed, error log + counter `gameserver_iap_parking_full_total`. Done when: test with 20 seeded entries green; counter visible
+  in the metrics test helper.
+- [ ] T014 `iap.deliver_parked` (FR-006, FR-007): descriptor, handler, route declaration `POST /api/v1/iap/parked/deliver`
+  (naming rule PCR platform §20), empty request message, result (delivered entries, remaining); ledger source = purchase's
+  `transactionID` + order id; entry with an unknown resource kept + logged. Done when: tests — deliver after room (one ledger
+  entry per grant, `externalReference` equals the purchase's `payment.transactionID`, no second `payment`), partial (second entry
+  fits, first does not), empty (OK, receipt), replay of the same request id, parallel delivers never double-grant.
+- [ ] T015 `iap.discard_parked` (FR-008): GM descriptor (permission `purchase.discard` declared in `Permissions`), GM route
+  `/gm/v1/players/{playerId}/iap/parked/discard` (JSON body `parkedId`, `reason`), audit before = entry, `PARKED_PURCHASE_NOT_FOUND`
+  (12005). `IapModule` implements `IGmApiModule`. Done when: GM tests (permission refused without it, audit entry, unknown id writes
+  nothing) green; GM OpenAPI/contract golden updated by its tool; permission catalog test green.
+- [ ] T016 SDK (FR-011): new `pkg/Runtime/Core/IapPurchases.cs` + `.meta` (`ShouldAcknowledge` for a result and for a
+  `GameServerException`); `ErrorCodes` constants `PurchaseParked`, `ProductNotConfigured`, `PurchaseAccountMismatch`,
+  `AlreadyGranted` with XML doc. C# 9 / netstandard2.1, no record/`init`. Done when: Client.Tests unit tests (OK, PURCHASE_PARKED,
+  ALREADY_GRANTED → true; INVALID_RECEIPT, PRODUCT_NOT_CONFIGURED, QUANTITY_LIMIT_EXCEEDED, any exception → false),
+  `SdkPublicApiTests` (new members only), `UnityPackageMetaTests`, the 022 `ErrorCodes` source test and
+  `LoginCommitSemanticsTests` green.
+- [ ] T017 HTTP scenarios (SC-001, SC-002), SampleGame.Tests on in-memory and File: `gems_100` with `gem` at its cap, and
+  `starter_pack` with `sword` at 10 (gold fits, sword does not: whole product parked) → `PURCHASE_PARKED`, balances unchanged,
+  section `iap` in the command updates; same request id →
+  replay; new request id → `ALREADY_GRANTED`; debit room (cheat/GM) then deliver → granted; GM discard after "refund". Done when:
+  green on both stores; `ReceiptParityTests` extended with a parked purchase and a delivery (sizes from `PreviewCommit`).
+- [ ] T018 Docs (FR-010): PCR `iap` (flow, error table with "acknowledge / finish?", parked lifecycle, support procedure, store
+  facts [VERIFY] V30, aggregate, routes), PCR economy (fit helper), consumer guide §9 rows + IAP section ("what the client must
+  do"), PCR unity-sdk (`IapPurchases.ShouldAcknowledge`). Done when: every code `iap.purchase` can answer appears in the PCR table;
+  grep "QUANTITY_LIMIT_EXCEEDED" in PCR `iap` hits the parking-full row.
+
+Checkpoint 1: commit `feat(iap): park paid purchases that do not fit, deliver and discard (FG-042)`; Economy, Iap, Gm,
+SampleGame, Client and Architecture tests green.
+
+## Phase 2 — Public verifier choice (US3, FG-044)
+
+- [ ] T020 `IapOptions.UsesFakeVerifier(GameServerOptions)` public static (FR-037); `StoreVerifiers` and `IapOptionsValidator`
+  call it (no other copy of the rule; grep `AllowsDevelopmentTools` in `GameServer.Modules.Iap.Adapters` = the method only).
+  Done when: `IapStartupValidationTests` green unchanged.
+- [ ] T021 `IStoreReceiptVerifiers` public (business project) + internal implementation registered as singleton; endpoint uses
+  it (FR-020, FR-021). Done when: a test resolves it from a Development host (`UsesFakeVerifiers` true, `Stores` = google, apple)
+  and from a Staging host with secrets (`StagingSecrets`) (false).
+- [ ] T022 Staging rule test (FR-022): Staging + `GameServer:Staging:AllowCheatModule=true`: unset → real; `=true` → the existing
+  startup line. Done when: green (extends `StagingCheatSwitchTests` or `IapStartupValidationTests`).
+- [ ] T023 `FakeStoreReceiptVerifier` constructor internal (FR-023); `InternalsVisibleTo` for the framework test projects that
+  build it. Done when: build green; `StoreVerifierTests.Fake_verifier_…` green.
+- [ ] T024 `IapVerification.VerifyAsync` (FR-024): argument checks and 503 mapping moved from `IapModule.VerifyAsync`
+  (`IapModule.cs:48-65`) into it; the endpoint calls it. Test: a test-only game route mapped with `MapPlayerCommand(…,
+  toDomainAsync)` using the helper answers 503 `STORE_UNAVAILABLE` with `retry_after_ms` 2000 on payload `unavailable`, and
+  `BAD_REQUEST` for an unknown store. Done when: green; `IapTests.Store_outage_…` and `Unknown_store_is_400` unchanged.
+- [ ] T025 022 classification re-check (FR-025): `STORE_UNAVAILABLE` is thrown only in `IapVerification` (grep in `src/`), which
+  only `toDomainAsync` paths call; record the throw site here. Done when: `LoginCommitSemanticsTests` green unchanged.
+- [ ] T026 Docs (FR-026): PCR `iap` "Verifier" (public pieces, game route recipe, "before the runner" rule), consumer guide IAP
+  section. Done when: both name `IStoreReceiptVerifiers` and the rule method.
+
+Checkpoint 2: commit `feat(iap): public verifier choice and verification helper (FG-044)`; SampleGame, Platform.Web, Client tests green.
+
+## Phase 3 — Google service-account key file (US4, FG-045)
+
+- [ ] T030 Options (FR-030, FR-031): `GoogleOptions.ServiceAccountJson`, `ServiceAccountJsonFile`; internal resolver of the
+  credentials (JSON text / base64 / base64url, whitespace, BOM; file read once) returning email + PEM or a problem class; the
+  Google verifier takes the resolved credentials. Done when: unit tests per input form and per problem class green.
+- [ ] T031 Module options (FR-032): `new IapModule(Action<IapModuleOptions>)` (parameterless constructor kept) with
+  `GoogleServiceAccountJsonKeys(params string[])`; keys read from `IConfiguration` in order before `Iap:Google:ServiceAccountJson`.
+  Done when: a host with alias `IAP_GOOGLE_SERVICEACCOUNTJSONBASE64` set as an environment variable (single underscores) starts
+  with the real verifier (test pattern of zh-pvp `GoogleServiceAccountJsonEnvironmentVariableTests`, framework-side).
+- [ ] T032 Validator lines (FR-033, FR-034): none set → one line naming every accepted way (aliases first, env spelling); two ways
+  → one line naming the set keys; invalid → one line with key (+ path) and problem class. Done when: `IapStartupValidationTests`
+  rewritten for the new "not set" line (Development opt-in and Staging/Production theories), other lines unchanged.
+- [ ] T033 OPS-08 (FR-036): IAP module's own file check for the JSON (default key + aliases) outside Development/Test;
+  `Iap:Google:ServiceAccountJson` in the default `SecretKeys`. Done when: test with the JSON in an `appsettings.Staging.json` →
+  start fails naming the file; Development → no line.
+- [ ] T034 Secret hygiene (FR-035, SC-005): sentinel test over broken and valid key files (every field, base64 and file ways):
+  sentinel absent from violations, exception messages and captured logs. Done when: green.
+- [ ] T035 End to end (FR-038): `StoreVerifierTests` stub HTTP: for JSON text, base64, file and email + PEM, the OAuth assertion's
+  `iss` = `client_email` and the signature verifies with the file's public key; a purchase verifies. `StagingSecrets` keeps the pair
+  (one test host per way). Done when: green.
+- [ ] T036 Docs (FR-039): PCR `iap` startup table, environments guide (`:56-62`, `:93`, `:103-109`), container guide (`:109`),
+  consumer guide. Done when: each names the three ways and the alias option; no doc says the PEM pair is the only way.
+
+Checkpoint 3: commit `feat(iap): google service-account key file, aliases and startup messages (FG-045)`; SampleGame,
+Platform.Web tests green.
+
+## Phase 4 — Game grant resolver (US5, FG-043)
+
+- [ ] T040 Public types (FR-040): `IIapGrantResolver`, `IapGrantRequest`, `IIapGrantContext` (business project); the context
+  wraps the command context read-only (no `Set`, claim, outbox). Done when: architecture test — the business project still
+  references Core only (ARC-01); API compiles with XML doc.
+- [ ] T041 Registration (FR-041): `IapModuleOptions.UseGrantResolver<T>(reads)`; `IapModule.Describe()` builds the `iap.purchase`
+  descriptor per instance (Reads = declared reads); resolver registered transient. VERIFY the startup endpoint check (PCR platform
+  §20) and the wire-contract export accept a descriptor that differs from `IapPurchaseHandler.Descriptor` only by Reads; record
+  the finding here. Done when: unknown read aggregate → existing startup line; a second `UseGrantResolver` → `ArgumentException`.
+- [ ] T042 Handler integration (FR-042..FR-045): order verified → configured → binding (phase 5 slot) → claim → resolver → fit →
+  grant or park → count → `payment`; `PurchaseCount` reads `IapState.purchaseCounts`. Done when: tests — resolver grants by a
+  seeded aggregate; resolver over cap → parked with its grants; not called for `ALREADY_GRANTED` and replay (call counter); first
+  purchase count 0, second 1.
+- [ ] T043 Invalid output (FR-046): empty, unknown resource, quantity 0 or over `maxQuantity` → `InvalidOperationException`
+  naming the resolver → `INTERNAL`, nothing committed (claim free: the same token then succeeds after the fix). Done when: green.
+- [ ] T044 Kit (FR-047): `CommandContextDouble.Create("iap.purchase", …, new IapModule(o => o.UseGrantResolver<T>(…)))` with
+  `SeedAggregate`; `PreviewCommit` of granted and parked outcomes. Done when: TestKit tests green; `TestKitArchitectureTests`
+  allow-list changed only if a new internal is used (record which).
+- [ ] T045 Sample tests (FR-048, SC-004): test-only resolver (chapter-like value from a sample aggregate, first-time bonus) over
+  HTTP on in-memory and File. Done when: green; the sample host itself registers no resolver.
+- [ ] T046 Docs (FR-049): PCR `iap` "Resolver", consumer guide IAP section (register, read, test, first-time bonus, pre-023
+  counts), module-authoring note on `ReplaceHandler`. Done when: the guide example compiles as a fixture or test.
+
+Checkpoint 4: commit `feat(iap): game grant resolver with read access and purchase counts (FG-043)`; Iap, TestKit,
+SampleGame, Architecture tests green.
+
+## Phase 5 — Claim owner and account binding (US6, FG-041)
+
+- [ ] T050 Core claim owner (FR-050): default interface member on `ICommandContext` (owner unknown by default);
+  `CommandContext` reads `playerId` of the marker it already loads (`CommandContext.cs:126-141`); `InitializerContext` forwards;
+  `CommandContextDouble.SeedClaim(collection, key, playerId)`; `EconomyOperations.ClaimExternalAsync`. Done when: Platform tests
+  (own marker, other's marker, anonymized marker → other, fresh claim) and kit tests green; a hand-written `ICommandContext`
+  double still compiles (default member).
+- [ ] T051 `granted_to` (FR-051, FR-052): `ALREADY_GRANTED` details from `iap.purchase`. Done when: `IapTests.Receipt_used_by_
+  another_player_is_already_granted` asserts `other_player`; a same-player resend asserts `this_player`; details reach
+  `CommandResponse.details` (BC-11).
+- [ ] T052 Account token (FR-055, FR-056): `IapAccountToken.For(playerId)` (business project) and SDK
+  `IapPurchases.AccountToken(playerId)` (same file as T016); one shared test vector asserted in Platform/SampleGame tests and
+  Client.Tests; length ≤ 64, UUID format. Done when: both suites green with the same vector.
+- [ ] T053 Verifiers (FR-054): `VerifiedPurchase.AccountToken`; Google `obfuscatedExternalAccountId`, Apple `appAccountToken`;
+  fake `bound:{token}:{ref}`. Done when: `StoreVerifierTests` cover present/absent for both stores and the fake; payment record
+  unchanged (`A_payment_record_has_exactly_the_documented_fields` green).
+- [ ] T054 Binding check (FR-053): `Iap:AccountBinding` (`Off` | `IfPresent`, invalid value → startup line); mismatch →
+  `PURCHASE_ACCOUNT_MISMATCH` (12006) before the claim. Done when: tests — `IfPresent` mismatch (token stays unclaimed: the right
+  player then gets OK), match → OK, absent → OK, `Off` → mismatch ignored.
+- [ ] T055 Docs (FR-057): PCR `iap` (granted_to, binding, restore = resend, transfer out of scope → slice K, support path), PCR
+  unity-sdk (`AccountToken` with Unity IAP), consumer guide. Done when: each out-of-scope item of FR-057 is stated once in PCR `iap`.
+
+Checkpoint 5: commit `feat(iap): claim owner in ALREADY_GRANTED and optional account binding (FG-041)`; Platform, TestKit,
+SampleGame, Client tests green.
+
+## Phase 6 — Release and verify
+
+- [ ] T060 `release-notes-draft.md` (like 022): fixed list, BC-1..BC-6 with zh-pvp migration (`IapHttpTests` Remove Ads,
+  `CashPackHttpTests` 101st voucher → deliver, client acknowledge rule, `--provision` for `pa_iap`, replace
+  `GoogleServiceAccountJson.cs` / `ServiceAccountJsonCheck.cs` / FG-045 marker by the alias option, `DevToolsHostTests` line count,
+  `DEVOPS_CONTAINER.md` §4.1, optional resolver for CASH packs with the pre-023 count caveat), "unchanged" list (`payment` schema,
+  `IsDefinitelyNotCommitted`, versions `0.7.0`), VERIFY table. zh-pvp list read against the game repo (read-only). Done when:
+  every BC of the spec has a row and a migration line.
+- [ ] T061 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
+  Architecture.Tests. Done when: totals recorded here (expected: baseline + new tests, 0 failed, same skips).
+- [ ] T062 Round gate (not runnable here): Couchbase integration suite incl. `--provision` creating `pa_iap` and a parked
+  purchase + delivery on Couchbase; real stores — V30 store acknowledge/refund facts, V31 OAuth with a real key file (JSON, base64,
+  file ways) against Google, V32 `obfuscatedExternalAccountId` / `appAccountToken` names and presence on a real purchase. Done
+  when: listed in the release notes "VERIFY" table with the command or procedure to run.
+- [ ] T063 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
+  owner-deferred.
