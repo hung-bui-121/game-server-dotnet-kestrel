@@ -234,10 +234,14 @@ return await app.RunGameServerAsync(mode);
 public partial class Program;
 ```
 
-- **Dev (cheat) modules only when development tools are allowed.** Register them inside
-  `if (gameServer.Options.AllowsDevelopmentTools)` (as SampleHost does with `CheatModule`). Since 0.7.0 a Dev endpoint or
-  Dev command anywhere else (beta, uat, live) fails startup with one report line each; a Dev route mapped after
-  `UseGameServer` answers 403 `FORBIDDEN` and the runner refuses Dev commands (FG-010).
+- **Dev (cheat) modules only when the Dev profile is allowed.** Register them inside
+  `if (gameServer.Options.AllowsDevProfile)` (as SampleHost does with `CheatModule`). The Dev profile is allowed in Development/Test and, since slice 021 (FG-039), in
+  Staging when the operator sets `GameServer:Staging:AllowCheatModule` to `true`: then every player bearer of that deployment may
+  call Dev commands, one startup warning names the switch and each committed Dev command writes a `dev_command` analytics
+  record. The switch in Production is a startup fault. Test authentication stays on `AllowsDevelopmentTools` (Development/Test
+  only), as do the GM staff seed, the GM OpenAPI page, the fake IAP verifier, the development pepper and the local stores.
+  A Dev endpoint or Dev command anywhere the Dev profile is not allowed fails startup with one report line each; a Dev route
+  mapped after `UseGameServer` answers 403 `FORBIDDEN` and the runner refuses Dev commands (FG-010).
 - Flavor files: `appsettings.json` (shared: `GameServer:GameId`, `GameServer:ConfigPath`) plus one
   `appsettings.{Flavor}.json` per flavor (`Local`, `Dev`, `Beta`, `Uat`, `Live`) with `GameServer:DeploymentEnvironment`,
   `GameServer:EnvironmentId` and `GameServer:Store`. The fixture's `appsettings.Local.json` uses the file store

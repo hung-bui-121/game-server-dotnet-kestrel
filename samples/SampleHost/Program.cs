@@ -59,9 +59,9 @@ try
         .AddModule<CounterModule>()
         .AddModule<GmModule>();
 
-    if (gameServer.Options.AllowsDevelopmentTools)
+    if (gameServer.Options.AllowsDevProfile)
     {
-        // Cheat endpoints (OPS-09) never exist outside Development/Test.
+        // Cheat endpoints (OPS-09): Development/Test, and Staging with GameServer:Staging:AllowCheatModule (FG-039); never Production.
         gameServer.AddModule<CheatModule>();
     }
 

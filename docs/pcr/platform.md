@@ -895,11 +895,23 @@ macOS/Linux, IDE, điện thoại thật qua `-Lan`, Unity E2E trên 5080.
 | BC-2 Dev lúc chạy | route Dev map sau `UseGameServer` trả 403 `FORBIDDEN` ngoài Development/Test (Warning trong log); runner từ chối command Dev (`FORBIDDEN`) cho mọi actor, cả execute lẫn replay | job hoặc luồng GM gọi command Dev ở Staging phải dùng command không phải Dev |
 | BC-3 Thông báo | `[endpoint …] uses profile Dev in Production. Fix: do not register cheat/dev modules in Production (OPS-09).` → `[endpoint …] uses profile Dev in deployment environment '<env>' (environment id '<id>'). Fix: register Dev (cheat) modules only when development tools are allowed (GameServerOptions.AllowsDevelopmentTools: Development/Test, flavors local and dev) (OPS-09, SEC-08).` + dòng mới `[module …] command '…' has profile Dev …` | test so khớp text cũ: so khớp nhãn endpoint (`[endpoint POST /api/v1/cheat/grant]`) hoặc text mới |
 
+### Công tắc cheat ở Staging (slice 021 — FG-039, R13)
+
+| Mục | Hợp đồng |
+| --- | --- |
+| Key | `GameServer:Staging:AllowCheatModule` (bool, mặc định `false`) |
+| Quyết định | `GameServerOptions.AllowsDevProfile = AllowsDevelopmentTools \|\| (IsStaging && Staging.AllowCheatModule)`; `AllowsDevelopmentTools` **không đổi** (Development/Test) |
+| Staging + công tắc bật | module Dev (cheat) đăng ký được (host đặt điều kiện `AllowsDevProfile`); endpoint và command Dev nhận **mọi** bearer player (và GM) của deployment đó — owner 2026-12-03, không cần permission GM; một Warning khởi động `[security] Dev-profile commands are enabled in Staging by GameServer:Staging:AllowCheatModule …` |
+| Production hoặc deployment khác Development/Test/Staging + công tắc bật | lỗi khởi động một dòng `[deployment] GameServer:Staging:AllowCheatModule is true in deployment environment '<env>' …` (mọi chế độ: serve, `--provision`, `--export-wire-contract`, `--check-config`) |
+| Development/Test + công tắc | bỏ qua, không lỗi (Dev luôn được phép) |
+| Vẫn chỉ Development/Test | xác thực thử nghiệm (SEC-16), seed staff GM và đăng nhập GM local, trang GM OpenAPI / `gm.ui`, verifier IAP giả, pepper và master key dev, store InMemory/File — mỗi mục có test ở Staging + công tắc (`StagingCheatSwitchTests`) |
+| Audit | mọi command Dev đã commit (mọi môi trường) ghi event analytics `dev_command` v1 (mục 18) |
+| Thông báo lỗi Dev | phần Fix nêu `GameServerOptions.AllowsDevProfile: Development/Test, flavors local and dev; Staging with GameServer:Staging:AllowCheatModule=true` |
+
 ### Không cung cấp
 
 | Hạng mục | Ghi chú |
 | --- | --- |
-| `GameServer:Staging:AllowCheatModule` | điểm mở rộng hoãn (R13): nếu QA cần cheat trên uat — chỉ Staging, từ chối ở Production, chỉ đăng ký `CheatModule` sau permission GM có audit, không bao giờ xác thực thử nghiệm hay seed; nếu thêm, chỉ mở rộng `GameServerOptions.AllowsDevProfile` (slice 013, FR-006) |
 | Overlay config theo `EnvironmentId` | beta/uat dùng chung `config/env/Staging` (owner) |
 | Kiểm index khi khởi động | cần quyền catalog; báo cáo provisioning là nguồn đúng |
 | CI chạy integration Couchbase | CI-01 còn mở; chạy local với EE 7.6.12 trước merge |
@@ -916,6 +928,7 @@ tên file, key, metric hay health check dưới đây là breaking change (PCR-0
 | --- | --- | --- | --- |
 | `payment` | purchase được store xác minh và server cấp (`iap.purchase`) | **at-least-once**: outbox entry kind `analytics` commit cùng grant, inline relay + sweeper | `transactionID` |
 | `login` | `source=login`: login cấp session mới (guest, provider, switch đã xác nhận); `source=resume`: request đầu tiên của player trong một ngày local trên một instance, xác thực bằng `PlayerBearer` | **best effort** (hàng đợi trong bộ nhớ) — mất được chấp nhận (JOB-02), xem dưới | `eventId` (hiếm khi cần) |
+| `dev_command` | slice 021 (FG-039): một command profile Dev (cheat) đã commit, mọi môi trường (local/dev, và beta/uat khi bật `GameServer:Staging:AllowCheatModule`); runner ghi, game không cần làm gì | **at-least-once**, như payment | `eventId` |
 
 Không bao giờ ghi: login bị từ chối/thất bại, link identity, request mua bị replay (cùng request id), purchase bị từ chối
 (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm lạ), xác minh store thất bại.
@@ -955,6 +968,10 @@ của deployment, theo yêu cầu owner); muốn lịch UTC dùng `{time}Utc`. M
 | `isTest` | bool | có | purchase test/sandbox của store hoặc verifier giả; luôn `false` trên `live` (purchase test bị từ chối ở Production) |
 | `purchaseCategory` | string | không | Google `purchaseType`: `test`, `promo` (grant hợp lệ **không có doanh thu**), `rewarded` |
 | `storePurchaseTimeUtc` | string | không | giờ mua store báo, UTC |
+
+`dev_command` v1 (slice 021 FR-006; owner: `userID` = player bị tác động, `commandTime`): `commandTime`/`commandTimeUtc` (giờ commit),
+`receiptId`, `operation` (ví dụ `cheat.grant`), `actorType` (`player`, `gm`, `system`), `actorId` (chỉ khi actor khác player, ví dụ
+GM). Deployment = `gameId` + `environmentId` của envelope. Record thêm khoảng 150 byte vào receipt của command Dev (outbox).
 
 `login` (owner: `userID`, `activeTime`): `activeTime`/`activeTimeUtc` (giờ login thành công hoặc request được xác thực),
 `source` (`login` | `resume`), `provider` (chỉ `source=login`: `guest`, `pgs`, `gamecenter` hoặc provider của game),

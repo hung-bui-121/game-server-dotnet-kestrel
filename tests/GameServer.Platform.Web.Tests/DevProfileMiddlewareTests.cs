@@ -76,6 +76,32 @@ public sealed class DevProfileMiddlewareTests
         run.Authentication.Calls.ShouldBe([PlayerScheme]);
     }
 
+    /// <summary>Slice 021 FR-002 (FG-039): Staging with the switch on accepts a player bearer (and a GM) on a Dev endpoint.</summary>
+    [Theory]
+    [InlineData(PlayerScheme, ActorType.Player)]
+    [InlineData(GmScheme, ActorType.Gm)]
+    public async Task Dev_endpoint_in_staging_with_the_switch_accepts_a_player_or_a_gm(string scheme, ActorType expected)
+    {
+        var run = await RunAsync(SecurityProfile.Dev, "Staging", "beta", authenticatedScheme: scheme, allowCheatModule: true);
+
+        run.NextCalled.ShouldBeTrue();
+        ActorClaims.GetActorType(run.Context.User).ShouldBe(expected);
+        run.Logs.ShouldBeEmpty();
+    }
+
+    /// <summary>Slice 021 FR-003: the switch never opens the Dev profile outside Staging (the startup refuses it there anyway).</summary>
+    [Theory]
+    [InlineData("Production", "live")]
+    [InlineData("Qa", "qa")]
+    public async Task Dev_endpoint_outside_staging_is_refused_even_with_the_switch(string deploymentEnvironment, string environmentId)
+    {
+        var run = await RunAsync(SecurityProfile.Dev, deploymentEnvironment, environmentId, authenticatedScheme: PlayerScheme, allowCheatModule: true);
+
+        run.Context.Response.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        run.Authentication.Calls.ShouldBeEmpty();
+        run.NextCalled.ShouldBeFalse();
+    }
+
     [Theory]
     [InlineData("Development")]
     [InlineData("Staging")]
@@ -186,9 +212,16 @@ public sealed class DevProfileMiddlewareTests
         string deploymentEnvironment,
         string environmentId,
         string? authenticatedScheme = null,
-        string method = "POST")
+        string method = "POST",
+        bool allowCheatModule = false)
     {
-        var options = new GameServerOptions { GameId = "test", EnvironmentId = environmentId, DeploymentEnvironment = deploymentEnvironment };
+        var options = new GameServerOptions
+        {
+            GameId = "test",
+            EnvironmentId = environmentId,
+            DeploymentEnvironment = deploymentEnvironment,
+            Staging = new StagingSettings { AllowCheatModule = allowCheatModule },
+        };
         var authentication = new RecordingAuthenticationService(authenticatedScheme);
         using var services = new ServiceCollection().AddSingleton<IAuthenticationService>(authentication).BuildServiceProvider();
         var context = new DefaultHttpContext { RequestServices = services };

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json.Nodes;
 using GameServer.Actors;
 using GameServer.Aggregates;
+using GameServer.Analytics;
 using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Platform.Aggregates;
@@ -161,8 +162,8 @@ public sealed class CommandRunner(
 
     /// <summary>
     /// Defense in depth behind endpoint metadata (SEC-07, SEC-08): Player commands run for players only, GM commands
-    /// for GM actors holding the command's permission; Dev commands only where development tools are allowed
-    /// (<see cref="GameServerOptions.AllowsDevProfile"/>, OPS-09, FG-010), for any actor there. Runs before the limiter,
+    /// for GM actors holding the command's permission; Dev commands only where the Dev profile is allowed
+    /// (<see cref="GameServerOptions.AllowsDevProfile"/>: Development/Test, Staging with the switch; OPS-09, FG-010, FG-039), for any actor there. Runs before the limiter,
     /// the receipt read, the guards and the transaction, so a refused command reads and writes nothing.
     /// </summary>
     private void EnsureActorAllowed(GameServer.Commands.CommandDescriptor descriptor, ActorContext actor)
@@ -353,6 +354,13 @@ public sealed class CommandRunner(
         }
 
         EnsureAudit(descriptor, context);
+        if (descriptor.Profile == SecurityProfile.Dev)
+        {
+            // FR-006 (FG-039): every committed Dev command leaves an audit record, committed with it (at least once).
+            var actor = invocation.Actor;
+            context.AddAnalyticsEvent(DevCommandAnalytics.DevCommand, DevCommandAnalytics.Fields(descriptor.Operation, actor.ActorType, actor.ActorId, playerId));
+        }
+
         var resultCode = outcome.Error ?? CoreErrorCodes.Ok;
         var receipt = BuildReceipt(invocation, descriptor.Operation, playerId, receiptId, resultCode, resultBytes, loaded, writes, context, now);
         var receiptJson = receipt.ToJson();

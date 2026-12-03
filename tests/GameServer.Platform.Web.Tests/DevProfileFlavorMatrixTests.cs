@@ -22,6 +22,7 @@ public sealed class DevProfileFlavorMatrixTests
 {
     private const string EndpointLine = "[endpoint POST /api/v1/cheat/grant] uses profile Dev in deployment environment";
     private const string CommandLine = "[module economy.cheat] command 'cheat.grant' has profile Dev in deployment environment";
+    private const string SwitchKey = "GameServer:Staging:AllowCheatModule";
 
     public static TheoryData<string, string> DevelopmentFlavors => new()
     {
@@ -133,6 +134,35 @@ public sealed class DevProfileFlavorMatrixTests
         }
     }
 
+    /// <summary>Slice 021 FR-001 (FG-039): Staging with the switch reports neither the Dev endpoint nor the Dev command.</summary>
+    [Theory]
+    [InlineData("beta")]
+    [InlineData("uat")]
+    public async Task Staging_flavors_with_the_switch_report_no_dev_line(string environmentId)
+    {
+        var lines = await DevLinesAsync(WithCheat(), s =>
+        {
+            Flavor(environmentId, "Staging")(s);
+            s[SwitchKey] = "true";
+        });
+
+        lines.ShouldBeEmpty();
+    }
+
+    /// <summary>Slice 021 FR-003: Production with the switch gets the switch line on top of the unchanged Dev lines.</summary>
+    [Fact]
+    public async Task Production_with_the_switch_keeps_the_dev_lines_and_adds_the_switch_line()
+    {
+        var lines = await DevLinesAsync(WithCheat(), s =>
+        {
+            Flavor("live", "Production")(s);
+            s[SwitchKey] = "true";
+        });
+
+        lines.Length.ShouldBe(3);
+        lines.ShouldContain(l => l.StartsWith($"[deployment] {SwitchKey} is true in deployment environment 'Production' (environment id 'live').", StringComparison.Ordinal));
+    }
+
     /// <summary>Startup report lines about the Dev profile; other violations of a non-development in-memory host are ignored.</summary>
     private static async Task<string[]> DevLinesAsync(Action<GameServerBuilder> modules, Action<Dictionary<string, string?>> settings)
     {
@@ -140,6 +170,9 @@ public sealed class DevProfileFlavorMatrixTests
         {
             await using var host = await SampleTestHost.StartAsync(modules: modules, settings: settings);
         });
-        return ex.Violations.Where(v => v.StartsWith(EndpointLine, StringComparison.Ordinal) || v.StartsWith(CommandLine, StringComparison.Ordinal)).ToArray();
+        return ex.Violations
+            .Where(v => v.StartsWith(EndpointLine, StringComparison.Ordinal) || v.StartsWith(CommandLine, StringComparison.Ordinal)
+                || v.Contains(SwitchKey + " is true", StringComparison.Ordinal))
+            .ToArray();
     }
 }

@@ -201,6 +201,7 @@ public sealed partial class ModuleRegistry
         }
 
         errors.AddRange(options.ValidateBackgroundWork());
+        errors.AddRange(options.ValidateStaging());
     }
 
     private void ValidateModules(List<string> errors)
@@ -350,8 +351,9 @@ public sealed partial class ModuleRegistry
                 {
                     errors.Add(
                         $"[module {owner}] command '{d.Operation}' has profile Dev in deployment environment '{options.DeploymentEnvironment}' " +
-                        $"(environment id '{options.EnvironmentId}'). Fix: register Dev (cheat) modules only when development tools are allowed " +
-                        "(GameServerOptions.AllowsDevelopmentTools: Development/Test, flavors local and dev) (OPS-09).");
+                        $"(environment id '{options.EnvironmentId}'). Fix: register Dev (cheat) modules only when the Dev profile is allowed " +
+                        "(GameServerOptions.AllowsDevProfile: Development/Test, flavors local and dev; Staging with " +
+                        $"{StagingSettings.AllowCheatModuleKey}=true) (OPS-09).");
                 }
             }
         }

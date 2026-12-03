@@ -43,8 +43,11 @@ public sealed partial class DocumentedConfigurationKeysTests
         "Couchbase:DbCache",
     ];
 
-    /// <summary>Documented as "not provided" (research R13): a deferred extension point, not a key of this build.</summary>
-    private static readonly string[] NotProvidedKeys = ["GameServer:Staging:AllowCheatModule"];
+    /// <summary>
+    /// Documented as "not provided": a deferred extension point, not a key of this build. Empty since slice 021, which provides
+    /// <c>GameServer:Staging:AllowCheatModule</c> (research R13, FG-039).
+    /// </summary>
+    private static readonly string[] NotProvidedKeys = [];
 
     private static readonly Dictionary<string, Type> Sections = new(StringComparer.Ordinal)
     {
@@ -151,6 +154,17 @@ public sealed partial class DocumentedConfigurationKeysTests
 
         settings.Count.ShouldBe(6);
         missing.ShouldBeEmpty($"PCR platform §22 does not document: {string.Join(", ", missing)}.");
+    }
+
+    /// <summary>Slice 021 FR-007 (FG-039): the Staging cheat switch is a bound key, named by the operator docs and the consumer guide.</summary>
+    [Theory]
+    [InlineData(Guide)]
+    [InlineData(Pcr + " " + PcrSection)]
+    [InlineData(ConsumerGuide)]
+    public void The_staging_cheat_switch_is_documented_and_bound(string document)
+    {
+        Resolves(StagingSettings.AllowCheatModuleKey).ShouldBeTrue();
+        DocumentedKeys(document).ShouldContain(StagingSettings.AllowCheatModuleKey);
     }
 
     [Fact]

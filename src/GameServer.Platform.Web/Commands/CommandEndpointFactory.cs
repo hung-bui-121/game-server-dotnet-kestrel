@@ -76,8 +76,9 @@ public static class CommandEndpointFactory
     }
 
     /// <summary>
-    /// Development-only command (OPS-09): profile Dev, Protobuf, allowed only where development tools are allowed
-    /// (Development/Test); refused by the startup validator, the request pipeline and the runner everywhere else.
+    /// Development-only command (OPS-09): profile Dev, Protobuf, allowed only where the Dev profile is allowed
+    /// (<c>GameServerOptions.AllowsDevProfile</c>: Development/Test, Staging with <c>GameServer:Staging:AllowCheatModule</c>); refused by
+    /// the startup validator, the request pipeline and the runner everywhere else.
     /// </summary>
     public static IEndpointConventionBuilder MapDevCommand<TWireRequest, TRequest, TResult>(
         this IEndpointRouteBuilder routes,

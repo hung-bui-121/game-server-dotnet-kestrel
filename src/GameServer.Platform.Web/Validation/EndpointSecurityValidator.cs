@@ -87,8 +87,9 @@ public static partial class EndpointSecurityValidator
             {
                 errors.Add(
                     $"[endpoint {label}] uses profile Dev in deployment environment '{options.DeploymentEnvironment}' " +
-                    $"(environment id '{options.EnvironmentId}'). Fix: register Dev (cheat) modules only when development tools are allowed " +
-                    "(GameServerOptions.AllowsDevelopmentTools: Development/Test, flavors local and dev) (OPS-09, SEC-08).");
+                    $"(environment id '{options.EnvironmentId}'). Fix: register Dev (cheat) modules only when the Dev profile is allowed " +
+                    "(GameServerOptions.AllowsDevProfile: Development/Test, flavors local and dev; Staging with " +
+                    $"{StagingSettings.AllowCheatModuleKey}=true) (OPS-09, SEC-08).");
             }
         }
 

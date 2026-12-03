@@ -2,11 +2,16 @@
 
 ## Phase 1 — Staging cheat switch (US1, FG-039)
 
-- [ ] T001 `GameServer:Staging:AllowCheatModule` option + `AllowsDevProfile` extension + validation (fault outside Staging; ignored in Dev/Test)
-- [ ] T002 Startup Warning; error texts mention the switch; registry/endpoint/middleware/runner paths covered by tests in Staging on/off and Production
-- [ ] T003 Prove test auth, GM seed, GM OpenAPI UI, fake IAP, dev pepper, dev-only stores stay off in Staging + switch
-- [ ] T004 Analytics event `dev_command` v1 for committed Dev commands
-- [ ] T005 Docs: PCR platform §17, environments guide, consumer guide; `DocumentedConfigurationKeysTests`
+- [x] T001 `GameServer:Staging:AllowCheatModule` option + `AllowsDevProfile` extension + validation (fault outside Staging; ignored in Dev/Test)
+  — `StagingSettings` + `GameServerOptions.IsStaging`/`ValidateStaging()` (run by `ModuleRegistry.ValidateOptions`, so every host mode); `AllowsDevelopmentTools` untouched.
+- [x] T002 Startup Warning; error texts mention the switch; registry/endpoint/middleware/runner paths covered by tests in Staging on/off and Production
+  — warning via `GameServerOptions.StagingCheatWarning()` in the host warnings of `UseGameServer`; SampleHost registers `CheatModule` on `AllowsDevProfile`. Tests: `DevProfileDecisionTests`, `DevProfileMiddlewareTests`, `DevProfileRunnerTests`, `DevProfileFlavorMatrixTests`, `StagingCheatSwitchTests` (SampleHost Beta + switch, player bearer grants; Live + switch exit).
+- [x] T003 Prove test auth, GM seed, GM OpenAPI UI, fake IAP, dev pepper, dev-only stores stay off in Staging + switch
+  — `StagingCheatSwitchTests` (also the dev master key and the local GM login route).
+- [x] T004 Analytics event `dev_command` v1 for committed Dev commands
+  — `DevCommandAnalytics` (Core); time field `commandTime`; fields `operation`, `actorType`, `actorId` (only when not the player, like `ledger`). Adds ~150 B to a Dev receipt.
+- [x] T005 Docs: PCR platform §17, environments guide, consumer guide; `DocumentedConfigurationKeysTests`
+  — also PCR §18 + analytics guide (`dev_command`); `NotProvidedKeys` now empty, new test pins the key in the three docs.
 
 ## Phase 2 — `--check-config` (US2, FG-037)
 

@@ -91,17 +91,63 @@ public sealed class GameServerOptions
     /// <summary>Automated test deployments; like Development, they may use test authentication and the in-memory store.</summary>
     public bool IsTest => string.Equals(DeploymentEnvironment, "Test", StringComparison.OrdinalIgnoreCase);
 
+    public bool IsStaging => string.Equals(DeploymentEnvironment, DeploymentEnvironments.Staging, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Test authentication, the GM staff seed, the GM OpenAPI page, the fake IAP verifier, the development pepper and master key
+    /// and the InMemory/File stores: Development/Test only. Never widened by <see cref="StagingSettings.AllowCheatModule"/>.
+    /// </summary>
     public bool AllowsDevelopmentTools => IsDevelopment || IsTest;
+
+    /// <summary>Section <c>GameServer:Staging</c> (slice 021, FG-039).</summary>
+    public StagingSettings Staging { get; set; } = new();
 
     /// <summary>
     /// The single decision for the Dev profile (FR-006): startup validation, request pipeline and command runner allow
-    /// Dev endpoints and commands only when true. Today equals <see cref="AllowsDevelopmentTools"/> (Development/Test); a
-    /// future Staging switch (PCR platform §17 R13) would extend this property only, never for Production.
+    /// Dev endpoints and commands only when true. Development/Test always; Staging only with
+    /// <c>GameServer:Staging:AllowCheatModule</c> (slice 021 FR-001); never Production.
     /// </summary>
-    public bool AllowsDevProfile => AllowsDevelopmentTools;
+    public bool AllowsDevProfile => AllowsDevelopmentTools || (IsStaging && Staging.AllowCheatModule);
 
     /// <summary>Bounds of the background work settings (data-model.md); checked at startup with the module registry.</summary>
     public IEnumerable<string> ValidateBackgroundWork() => Jobs.Validate(Transactions).Concat(Purge.Validate());
+
+    /// <summary>
+    /// Slice 021 FR-003: the Staging cheat switch is refused wherever it would not apply but someone might believe it does
+    /// (Production, or a deployment environment that is not Development, Test or Staging); Development/Test ignore it.
+    /// </summary>
+    public IEnumerable<string> ValidateStaging()
+    {
+        if (Staging.AllowCheatModule && !IsStaging && !AllowsDevelopmentTools)
+        {
+            yield return $"[deployment] {StagingSettings.AllowCheatModuleKey} is true in deployment environment '{DeploymentEnvironment}' " +
+                $"(environment id '{EnvironmentId}'). Fix: remove it; it enables Dev-profile (cheat) commands in Staging only, never in " +
+                "Production (FG-039).";
+        }
+    }
+
+    /// <summary>
+    /// FR-002: the one startup warning of a Staging host whose switch is on (every player may call Dev commands); null otherwise.
+    /// </summary>
+    public string? StagingCheatWarning() =>
+        IsStaging && Staging.AllowCheatModule
+            ? $"[security] Dev-profile commands are enabled in Staging by {StagingSettings.AllowCheatModuleKey} (environment id " +
+              $"'{EnvironmentId}'): every player may call them; each committed Dev command writes a dev_command analytics record. " +
+              "Test authentication and the GM staff seed stay off (FG-039)."
+            : null;
+}
+
+/// <summary>Section <c>GameServer:Staging</c> (slice 021): switches that apply only where the deployment environment is Staging.</summary>
+public sealed class StagingSettings
+{
+    public const string AllowCheatModuleKey = "GameServer:Staging:AllowCheatModule";
+
+    /// <summary>
+    /// <c>GameServer:Staging:AllowCheatModule</c> (FG-039, FR-001): in Staging, Dev-profile (cheat) endpoints and commands are
+    /// allowed for every authenticated actor (player bearer or GM). Default off. A startup fault outside Staging, ignored in
+    /// Development/Test (where Dev is always allowed). Test authentication and the GM seed stay Development/Test only.
+    /// </summary>
+    public bool AllowCheatModule { get; set; }
 }
 
 /// <summary>Which APIs this host maps; lets the GM API run in a separate host later (OPS-10).</summary>

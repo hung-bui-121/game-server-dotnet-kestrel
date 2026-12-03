@@ -87,8 +87,9 @@ public sealed record AdjustResourceBody(
     string? Reason) : IGmCommandBody;
 
 /// <summary>
-/// Development cheat module (OPS-09): register only when <c>GameServerOptions.AllowsDevelopmentTools</c>; outside
-/// Development/Test the startup validator rejects its Dev endpoint and command, the pipeline and the runner refuse them.
+/// Development cheat module (OPS-09): register only when <c>GameServerOptions.AllowsDevProfile</c> (Development/Test, Staging with
+/// <c>GameServer:Staging:AllowCheatModule</c>); elsewhere the startup validator rejects its Dev endpoint and command, the pipeline
+/// and the runner refuse them.
 /// </summary>
 public sealed class CheatModule : IGameModule, IPlayerApiModule
 {

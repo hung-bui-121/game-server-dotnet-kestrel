@@ -10,6 +10,7 @@ breaking change). Vận hành (volume, shipper, tzdata, rollback, re-drive): `do
 | `payment` | một purchase được store xác minh **và** server đã cấp quà | **ít nhất một lần**: không bao giờ mất, có thể có bản sao | `transactionID` |
 | `ledger` | một thay đổi số dư resource (grant hoặc debit) đã commit: mua bằng tiền ảo, phần thưởng, IAP, quà khởi đầu, GM chỉnh, cheat ở dev. Thay collection `ledger` của database trước slice 019 | **ít nhất một lần**, như payment | `eventId` |
 | `login` | `source = login`: login cấp session mới (guest, Google Play Games, Game Center, switch đã xác nhận). `source = resume`: player quay lại bằng session đã lưu, request đầu tiên của ngày local trên một server instance | **best effort**: hiếm khi mất (quá tải, lỗi đĩa, crash) — server đếm số bị mất | `eventId` (hiếm khi cần) |
+| `dev_command` | (slice 021) một command cheat (profile Dev) đã commit: ở local/dev, và ở beta/uat khi vận hành bật `GameServer:Staging:AllowCheatModule`. Audit cho QA/vận hành, **không** phải dữ liệu kinh doanh: loại khỏi mọi chỉ số | **ít nhất một lần**, như payment | `eventId` |
 
 Không bao giờ có record cho: login bị từ chối hoặc thất bại, liên kết tài khoản, request mua gửi lại (cùng request id),
 purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm không có trong catalog), lỗi xác minh của store.
@@ -108,6 +109,12 @@ Một record cho mỗi thay đổi số dư của một resource; một lệnh c
 Dedupe theo `eventId` (bản sao của một record giống nhau ở mọi field, trừ có thể `userID` sau purge, như payment). Tổng `delta`
 theo `userID` + `resource` (sau dedupe) = số dư hiện tại của player, trừ thay đổi từ trước slice 019 (nằm ở collection `ledger`
 cũ của database, nếu deployment đã chạy bản cũ).
+
+### `dev_command` v1 (slice 021)
+
+Field ngoài envelope: `commandTime`/`commandTimeUtc` (giờ commit), `receiptId`, `operation` (ví dụ `cheat.grant`), `actorType`
+(`player`, `gm`, `system`), `actorId` (chỉ khi người chạy không phải chính player, ví dụ GM). Thay đổi số dư do cheat vẫn có record
+`ledger` riêng (`sourceType` của cheat).
 
 ## 6. `login` v1
 

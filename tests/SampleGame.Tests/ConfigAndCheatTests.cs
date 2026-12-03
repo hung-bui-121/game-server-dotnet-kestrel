@@ -95,12 +95,14 @@ public sealed class ConfigAndCheatTests
 
         ex.Violations.ShouldContain(
             $"[endpoint POST /api/v1/cheat/grant] uses profile Dev in deployment environment '{environment}' (environment id 'test'). " +
-            "Fix: register Dev (cheat) modules only when development tools are allowed " +
-            "(GameServerOptions.AllowsDevelopmentTools: Development/Test, flavors local and dev) (OPS-09, SEC-08).");
+            "Fix: register Dev (cheat) modules only when the Dev profile is allowed " +
+            "(GameServerOptions.AllowsDevProfile: Development/Test, flavors local and dev; Staging with " +
+            "GameServer:Staging:AllowCheatModule=true) (OPS-09, SEC-08).");
         ex.Violations.ShouldContain(
             $"[module economy.cheat] command 'cheat.grant' has profile Dev in deployment environment '{environment}' (environment id 'test'). " +
-            "Fix: register Dev (cheat) modules only when development tools are allowed " +
-            "(GameServerOptions.AllowsDevelopmentTools: Development/Test, flavors local and dev) (OPS-09).");
+            "Fix: register Dev (cheat) modules only when the Dev profile is allowed " +
+            "(GameServerOptions.AllowsDevProfile: Development/Test, flavors local and dev; Staging with " +
+            "GameServer:Staging:AllowCheatModule=true) (OPS-09).");
     }
 
     [Theory]

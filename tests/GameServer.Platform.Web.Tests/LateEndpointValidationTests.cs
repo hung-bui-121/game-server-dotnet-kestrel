@@ -109,8 +109,8 @@ public sealed class LateEndpointValidationTests
         violations.ShouldBe(
         [
             "[endpoint POST /api/v1/late/dev] uses profile Dev in deployment environment 'Staging' (environment id 'test'). " +
-            "Fix: register Dev (cheat) modules only when development tools are allowed (GameServerOptions.AllowsDevelopmentTools: " +
-            "Development/Test, flavors local and dev) (OPS-09, SEC-08).",
+            "Fix: register Dev (cheat) modules only when the Dev profile is allowed (GameServerOptions.AllowsDevProfile: " +
+            "Development/Test, flavors local and dev; Staging with GameServer:Staging:AllowCheatModule=true) (OPS-09, SEC-08).",
             "[route platform.gm_openapi] is mapped but its condition 'development_tools' does not hold. " +
             "Fix: map it only when the condition holds, or correct the declaration's condition (FG-026).",
         ]);

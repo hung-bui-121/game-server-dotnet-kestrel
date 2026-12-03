@@ -27,11 +27,12 @@ public sealed class DevProfileRunnerTests
     private static Task<TestHost> StartAsync() =>
         SampleTestHost.StartAsync(modules: b => b.AddModule<IdentityModule>().AddModule<EconomyModule>().AddModule<CheatModule>());
 
-    private static void SwitchToStaging(TestHost host)
+    private static void SwitchToStaging(TestHost host, bool allowCheatModule = false)
     {
         var options = host.Services.GetRequiredService<GameServerOptions>();
         options.DeploymentEnvironment = "Staging";
         options.EnvironmentId = "beta";
+        options.Staging.AllowCheatModule = allowCheatModule;
     }
 
     private static ActorContext Actor(ActorType type) =>
@@ -132,6 +133,57 @@ public sealed class DevProfileRunnerTests
         var execution = await runner.ExecuteAsync(Grant(type, Guid.NewGuid().ToString("D")), CancellationToken.None);
 
         execution.Code.ShouldBe(CoreErrorCodes.Ok);
+    }
+
+    /// <summary>Slice 021 FR-001/FR-002 (FG-039): Staging with the switch on runs Dev commands for every actor, both paths.</summary>
+    [Theory]
+    [MemberData(nameof(Actors))]
+    public async Task Dev_commands_run_for_every_actor_type_in_staging_with_the_switch(ActorType type)
+    {
+        await using var host = await StartAsync();
+        var runner = host.Services.GetRequiredService<ICommandRunner>();
+        SwitchToStaging(host, allowCheatModule: true);
+        var requestId = Guid.NewGuid().ToString("D");
+
+        (await runner.ExecuteAsync(Grant(type, requestId), CancellationToken.None)).Code.ShouldBe(CoreErrorCodes.Ok);
+        (await runner.TryReplayAsync(CheatGrantHandler.Operation, Actor(type), requestId, "hash", CancellationToken.None))
+            .ShouldNotBeNull().Replayed.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// Slice 021 FR-006: every committed Dev command writes one <c>dev_command</c> v1 record (operation, actor type; actor id only
+    /// for another actor than the player); a replay writes nothing more and a refused command writes nothing.
+    /// </summary>
+    [Fact]
+    public async Task Every_committed_dev_command_writes_one_dev_command_record()
+    {
+        await using var host = await StartAsync();
+        var runner = host.Services.GetRequiredService<ICommandRunner>();
+        var requestId = Guid.NewGuid().ToString("D");
+
+        await runner.ExecuteAsync(Grant(ActorType.Player, requestId), CancellationToken.None);
+        await runner.ExecuteAsync(Grant(ActorType.Player, requestId), CancellationToken.None);
+        await runner.ExecuteAsync(Grant(ActorType.Gm, Guid.NewGuid().ToString("D")), CancellationToken.None);
+        SwitchToStaging(host);
+        await Should.ThrowAsync<GameServerException>(() => runner.ExecuteAsync(Grant(ActorType.Player, Guid.NewGuid().ToString("D")), CancellationToken.None));
+        await host.FlushAnalyticsAsync();
+
+        var records = host.Analytics.OfEvent("dev_command");
+        records.Count.ShouldBe(2);
+        foreach (var record in records)
+        {
+            record["schemaVersion"]!.GetValue<int>().ShouldBe(1);
+            record["userID"]!.GetValue<string>().ShouldBe(PlayerId);
+            record["operation"]!.GetValue<string>().ShouldBe(CheatGrantHandler.Operation);
+            record["environmentId"]!.GetValue<string>().ShouldBe("test");
+            record.ContainsKey("commandTime").ShouldBeTrue();
+            record.ContainsKey("receiptId").ShouldBeTrue();
+        }
+
+        records[0]["actorType"]!.GetValue<string>().ShouldBe("player");
+        records[0].ContainsKey("actorId").ShouldBeFalse();
+        records[1]["actorType"]!.GetValue<string>().ShouldBe("gm");
+        records[1]["actorId"]!.GetValue<string>().ShouldBe("actor-Gm");
     }
 
     /// <summary>

@@ -201,9 +201,25 @@ public static class GameServerApplicationExtensions
               "Observability:Logging:LevelOverrides:GameServer.Requests=Warning keeps only failures (FR-086)."
             : null;
 
-    /// <summary>Warnings of the host itself: untyped wire mappers (FG-028, one per section) and the request-log volume (FR-086).</summary>
-    private static IEnumerable<string> HostWarnings(WireCatalog catalog, GameServerOptions options) =>
-        RequestLogVolumeWarning(options) is { } volume ? [.. catalog.ValidationWarnings, volume] : catalog.ValidationWarnings;
+    /// <summary>
+    /// Warnings of the host itself: untyped wire mappers (FG-028, one per section), the request-log volume (FR-086) and the Staging
+    /// cheat switch (slice 021 FR-002).
+    /// </summary>
+    private static List<string> HostWarnings(WireCatalog catalog, GameServerOptions options)
+    {
+        var warnings = new List<string>(catalog.ValidationWarnings);
+        if (RequestLogVolumeWarning(options) is { } volume)
+        {
+            warnings.Add(volume);
+        }
+
+        if (options.StagingCheatWarning() is { } cheats)
+        {
+            warnings.Add(cheats);
+        }
+
+        return warnings;
+    }
 
     /// <summary>Checks contributed by the host and the store packages (R4): errors join the report, warnings are logged once.</summary>
     private static void RunStartupChecks(IServiceProvider services, List<string> errors, IEnumerable<string> hostWarnings)

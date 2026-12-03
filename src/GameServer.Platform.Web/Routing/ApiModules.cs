@@ -75,8 +75,9 @@ public static class ApiRouteExtensions
     }
 
     /// <summary>
-    /// Development-only endpoint (OPS-09): allowed only where development tools are allowed (Development/Test); refused by
-    /// the startup validator and the request pipeline everywhere else.
+    /// Development-only endpoint (OPS-09): allowed only where the Dev profile is allowed (<c>GameServerOptions.AllowsDevProfile</c>:
+    /// Development/Test, Staging with <c>GameServer:Staging:AllowCheatModule</c>); refused by the startup validator and the request
+    /// pipeline everywhere else.
     /// </summary>
     public static TBuilder AsDevEndpoint<TBuilder>(this TBuilder builder)
         where TBuilder : IEndpointConventionBuilder =>

@@ -63,10 +63,19 @@ appsettings.json  <  appsettings.{Flavor}.json  <  biến môi trường  <  dò
 - Giá trị sai kiểu (ví dụ `Couchbase__KvTimeoutMs=abc`) → lỗi `[configuration] Failed to convert configuration value … at
   '<key>' …` trong cùng báo cáo, thoát 1 (không còn exception không xử lý).
 
-**Beta và uat không có công cụ dev**: không cheat, không xác thực thử nghiệm, không seed staff, không GM OpenAPI (chặt hơn
-OPS-09, vì beta/uat có tester bên ngoài và receipt sandbox thật). Cheat bị framework chặn ở beta/uat/live dù host lỡ đăng ký
-module cheat (slice 013). Công tắc `GameServer:Staging:AllowCheatModule` **chưa có**
-(hoãn — PCR platform mục 17); QA cần cheat thì dùng local hoặc dev.
+**Beta và uat không có công cụ dev**: không xác thực thử nghiệm, không seed staff, không GM OpenAPI, không verifier IAP giả,
+không pepper/master key dev, không store InMemory/File (chặt hơn OPS-09, vì beta/uat có tester bên ngoài và receipt sandbox
+thật). Cheat bị framework chặn ở beta/uat/live dù host lỡ đăng ký module cheat (slice 013), **trừ** khi vận hành bật công tắc
+Staging (slice 021, FG-039):
+
+- `GameServer:Staging:AllowCheatModule` = `true` (biến môi trường `GameServer__Staging__AllowCheatModule=true`) ở beta hoặc uat:
+  host đăng ký module cheat (điều kiện `AllowsDevProfile`), **mọi player** của deployment đó gọi được command cheat bằng bearer
+  của mình (không cần GM). Khởi động ghi một Warning `[security] Dev-profile commands are enabled in Staging by
+  GameServer:Staging:AllowCheatModule …`; mỗi command cheat đã commit ghi record analytics `dev_command` (audit).
+- Xác thực thử nghiệm, seed staff GM, GM OpenAPI, verifier IAP giả, pepper dev và store InMemory/File **vẫn tắt** ở Staging dù
+  công tắc bật.
+- Ở live (Production) công tắc bật là lỗi khởi động một dòng; ở local/dev nó không có tác dụng (cheat luôn có).
+- Tắt (mặc định, xoá biến) trước khi beta/uat có người chơi ngoài QA: mọi player khi đó tự cộng tài nguyên được.
 
 **Môi trường dev phải giới hạn mạng**: flavor `Dev` bật xác thực thử nghiệm (header `X-Test-Player` mạo danh mọi player), cheat
 và seed staff GM có mật khẩu commit trong repo (`dev-only-change-me`). Chỉ cho truy cập từ mạng nội bộ / VPN, không bao giờ

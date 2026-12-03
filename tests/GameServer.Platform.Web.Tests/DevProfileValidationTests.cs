@@ -21,8 +21,8 @@ namespace GameServer.Platform.Web.Tests;
 public sealed class DevProfileValidationTests
 {
     private const string Fix =
-        "Fix: register Dev (cheat) modules only when development tools are allowed " +
-        "(GameServerOptions.AllowsDevelopmentTools: Development/Test, flavors local and dev)";
+        "Fix: register Dev (cheat) modules only when the Dev profile is allowed " +
+        "(GameServerOptions.AllowsDevProfile: Development/Test, flavors local and dev; Staging with GameServer:Staging:AllowCheatModule=true)";
 
     public static TheoryData<string, string> Refused => new()
     {
