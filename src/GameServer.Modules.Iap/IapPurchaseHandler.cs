@@ -23,7 +23,8 @@ public sealed record IapPurchaseResult(IReadOnlyList<IapGrant> Granted)
 
 /// <summary>
 /// <c>iap.purchase</c> (SMP-04, IAP-02, ECO-08; slice 023): grants the catalog items once per external reference. The claim marker
-/// <c>extref::iap_{store}::{reference}</c> commits with the grant and the receipt. Order (FR-042): verified, product configured, claim,
+/// <c>extref::iap_{store}::{reference}</c> commits with the grant and the receipt. Order (FR-042): verified, product configured, account
+/// binding (<see cref="IapPurchaseSettings.AccountBinding"/>), claim (<c>ALREADY_GRANTED</c> says who holds it, FR-051),
 /// the game's <see cref="IIapGrantResolver"/> when one is registered (null = catalog grants), fit check, then grant or park (all or
 /// nothing, FR-001), purchase count, <c>payment</c> record. A purchase whose grants do not fit is parked and committed with
 /// <c>PURCHASE_PARKED</c>: the money was taken, so the claim and the payment record commit too.
@@ -32,7 +33,8 @@ public sealed class IapPurchaseHandler(
     IapCatalog catalog,
     ResourceCatalog resources,
     IIapReporter? reporter = null,
-    IIapGrantResolver? grantResolver = null)
+    IIapGrantResolver? grantResolver = null,
+    IapPurchaseSettings? settings = null)
     : ICommandHandler<IapPurchaseCommand, IapPurchaseResult>
 {
     public const string Operation = "iap.purchase";
@@ -42,6 +44,7 @@ public sealed class IapPurchaseHandler(
     public const string ParkedIdPurpose = "iap.parked";
 
     private readonly IIapReporter _reporter = reporter ?? SilentIapReporter.Instance;
+    private readonly IapAccountBinding _binding = settings?.AccountBinding ?? IapAccountBinding.Off;
 
     /// <summary>The descriptor without a grant resolver (no Reads).</summary>
     public static CommandDescriptor Descriptor { get; } = Reading([]);
@@ -74,9 +77,18 @@ public sealed class IapPurchaseHandler(
             return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.ProductNotConfigured);
         }
 
-        if (!await EconomyOperations.TryClaimExternalAsync(context, "iap_" + purchase.Store, purchase.ExternalReference))
+        // FR-053: before the claim, so a purchase refused here stays claimable by the player it was made for.
+        if (_binding == IapAccountBinding.IfPresent
+            && !string.IsNullOrEmpty(purchase.AccountToken)
+            && !IapAccountToken.Matches(purchase.AccountToken, context.Actor.PlayerId ?? string.Empty))
         {
-            return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.AlreadyGranted);
+            return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.PurchaseAccountMismatch);
+        }
+
+        var owner = await EconomyOperations.ClaimExternalAsync(context, "iap_" + purchase.Store, purchase.ExternalReference);
+        if (owner != ClaimOwner.Claimed)
+        {
+            return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.AlreadyGranted, GrantedTo(owner));
         }
 
         var transactionId = IapAnalytics.TransactionId(purchase);
@@ -120,6 +132,14 @@ public sealed class IapPurchaseHandler(
         context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase));
         return code is null ? CommandOutcome<IapPurchaseResult>.Ok(result) : CommandOutcome<IapPurchaseResult>.Commit(result, code);
     }
+
+    /// <summary>The <c>details</c> of <c>ALREADY_GRANTED</c> (FR-051): absent when the owner is not known.</summary>
+    private static Dictionary<string, string>? GrantedTo(ClaimOwner owner) => owner switch
+    {
+        ClaimOwner.ThisPlayer => new(StringComparer.Ordinal) { [IapGrantedTo.Detail] = IapGrantedTo.ThisPlayer },
+        ClaimOwner.OtherPlayer => new(StringComparer.Ordinal) { [IapGrantedTo.Detail] = IapGrantedTo.OtherPlayer },
+        _ => null,
+    };
 
     private static Dictionary<string, long> Incremented(IReadOnlyDictionary<string, long> counts, string key)
     {

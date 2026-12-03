@@ -93,7 +93,16 @@ internal sealed class CommandContext : ICommandContext
 
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey) => TryClaimAsync(collection, claimKey, null);
 
-    public async ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes)
+    public async ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes) =>
+        await ClaimAsync(collection, claimKey, attributes) == ClaimOwner.Claimed;
+
+    public ValueTask<ClaimOwner> TryClaimWithOwnerAsync(string collection, string claimKey) => ClaimAsync(collection, claimKey, null);
+
+    /// <summary>
+    /// Reserves the marker, or reports who holds it (FR-050): the <c>playerId</c> the marker was written with (a purge rewrites it to the
+    /// anonymous id, so a deleted account's marker reads as another player's); a marker without one is <see cref="ClaimOwner.Unknown"/>.
+    /// </summary>
+    internal async ValueTask<ClaimOwner> ClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes)
     {
         if (collection == ReceiptDocument.Collection || collection.StartsWith("pa_", StringComparison.Ordinal))
         {
@@ -115,7 +124,8 @@ internal sealed class CommandContext : ICommandContext
         var key = new DocumentKey(collection, claimKey);
         if (_claims.ContainsKey(key))
         {
-            return false;
+            // Reserved earlier by this command, for this actor's player.
+            return ClaimOwner.ThisPlayer;
         }
 
         if (_claims.Count >= _descriptor.MaxClaimMarkers)
@@ -135,9 +145,9 @@ internal sealed class CommandContext : ICommandContext
             throw;
         }
 
-        if (existing[0] is not null)
+        if (existing[0] is { } marker)
         {
-            return false;
+            return OwnerOf(marker);
         }
 
         // Slice 019 FR-023: only what a reader uses. playerId: the account purge finds and anonymizes markers by it (reference
@@ -159,7 +169,7 @@ internal sealed class CommandContext : ICommandContext
             _claims[key]["attributes"] = node;
         }
 
-        return true;
+        return ClaimOwner.Claimed;
     }
 
     public void AddOutbox(string kind, object payload)
@@ -177,6 +187,17 @@ internal sealed class CommandContext : ICommandContext
     public long NewSeed(string purpose) => BinaryPrimitives.ReadInt64LittleEndian(Hash("seed|" + purpose));
 
     private byte[] Hash(string purpose) => SHA256.HashData(Encoding.UTF8.GetBytes(_receiptId + "|" + purpose));
+
+    private ClaimOwner OwnerOf(StoredDocument marker)
+    {
+        var owner = marker.Content["playerId"] is JsonValue value && value.TryGetValue<string>(out var playerId) ? playerId : null;
+        if (string.IsNullOrEmpty(owner))
+        {
+            return ClaimOwner.Unknown;
+        }
+
+        return string.Equals(owner, Actor.PlayerId, StringComparison.Ordinal) ? ClaimOwner.ThisPlayer : ClaimOwner.OtherPlayer;
+    }
 
     /// <summary>True for an exception of a transaction call made through a context (<see cref="StoreFailureKey"/>).</summary>
     internal static bool IsStoreFailure(Exception exception) => exception.Data[StoreFailureKey] is true;

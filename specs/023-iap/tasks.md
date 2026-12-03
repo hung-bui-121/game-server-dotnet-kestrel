@@ -159,8 +159,11 @@ Checkpoint 2: commit `feat(iap): public verifier choice and verification helper 
 ## Flaky tests seen during the slice (not changed: outside the slice)
 
 - `SampleGame.Tests.AnalyticsContractTests.The_guides_rules_give_ul_per_local_month_and_active_days_per_player` — failed once in a
-  full in-memory run at checkpoint 2 (timing test: `DeliveryTimeoutMs` 50 and a slow sink), green in every other run; the message
-  of that run was not captured (the summary filter dropped it).
+  full in-memory run at checkpoint 2 (message not captured) and once in the full File run at checkpoint 5:
+  `Shouldly.ShouldAssertException : payments.Count(p => p.GetProperty("transactionID").GetString() == "google:GPA.real-a2") should be 1
+  but was 2` (`AnalyticsContractTests.cs:104`). Timing test (`DeliveryTimeoutMs` 50, sink `WriteDelay` 400 ms): it expects the slow
+  write to hold only the purchase's ledger record, so the sweeper re-delivers that one; under load the payment record is held too and
+  is written twice. Green in every other run (3 × alone on File).
 - `SampleGame.Tests.ShopTests.Two_concurrent_purchases_on_two_instances_with_funds_for_one` — failed 2 of 3 repeated full in-memory
   runs at checkpoint 2: `Shouldly.ShouldAssertException : first.LedgerSum(player.PlayerId, "gold") should be 0L but was 60L`
   (`ShopTests.cs:104`). Cause: the test sums the ledger of the `first` host only, but the purchase that wins the race may run on
@@ -270,25 +273,48 @@ SampleGame, Architecture tests green.
 
 ## Phase 5 — Claim owner and account binding (US6, FG-041)
 
-- [ ] T050 Core claim owner (FR-050): default interface member on `ICommandContext` (owner unknown by default);
+- [x] T050 Core claim owner (FR-050): default interface member on `ICommandContext` (owner unknown by default);
   `CommandContext` reads `playerId` of the marker it already loads (`CommandContext.cs:126-141`); `InitializerContext` forwards;
   `CommandContextDouble.SeedClaim(collection, key, playerId)`; `EconomyOperations.ClaimExternalAsync`. Done when: Platform tests
   (own marker, other's marker, anonymized marker → other, fresh claim) and kit tests green; a hand-written `ICommandContext`
   double still compiles (default member).
-- [ ] T051 `granted_to` (FR-051, FR-052): `ALREADY_GRANTED` details from `iap.purchase`. Done when: `IapTests.Receipt_used_by_
+  — `ICommandContext.TryClaimWithOwnerAsync(collection, key)` → `ClaimOwner` (`Claimed`, `ThisPlayer`, `OtherPlayer`, `Unknown`; new
+  file `src/GameServer.Core/Commands/ClaimOwner.cs`). A key already held by this command answers `ThisPlayer`; a marker without
+  `playerId` answers `Unknown`. `CommandContext.ClaimAsync` (internal) is the one implementation; `InitializerContext` forwards it
+  under its own limit; the kit's `DetachedTransaction` stores the seeded `playerId`. `tests/GameServer.Platform.Tests/Commands/
+  ClaimOwnerTests.cs` (fresh, own, other, anonymized → other, legacy → unknown, initializer view, a hand-written context).
+- [x] T051 `granted_to` (FR-051, FR-052): `ALREADY_GRANTED` details from `iap.purchase`. Done when: `IapTests.Receipt_used_by_
   another_player_is_already_granted` asserts `other_player`; a same-player resend asserts `this_player`; details reach
   `CommandResponse.details` (BC-11).
-- [ ] T052 Account token (FR-055, FR-056): `IapAccountToken.For(playerId)` (business project) and SDK
+  — constants `IapGrantedTo` (business); `IapTests` assert `CommandResponse.Details`; kit test of the three seeded owners
+  (`IapAccountBindingTests.The_kit_reports_the_seeded_claim_owner_in_already_granted`). SDK `IapPurchases.GrantedTo(result)` and
+  constants `GrantedToDetail` / `GrantedToThisPlayer` / `GrantedToOtherPlayer` (Client tests compare them with the server's).
+- [x] T052 Account token (FR-055, FR-056): `IapAccountToken.For(playerId)` (business project) and SDK
   `IapPurchases.AccountToken(playerId)` (same file as T016); one shared test vector asserted in Platform/SampleGame tests and
   Client.Tests; length ≤ 64, UUID format. Done when: both suites green with the same vector.
-- [ ] T053 Verifiers (FR-054): `VerifiedPurchase.AccountToken`; Google `obfuscatedExternalAccountId`, Apple `appAccountToken`;
+  — `src/GameServer.Modules.Iap/IapAccountBinding.cs`. Vectors computed independently (Python `hashlib`) and pinned in both suites:
+  `p_vector` → `ca2578f0-99bc-8e7a-9bb4-6d8ae52eeaa2`, `p_7Kq2mZ` → `97e9fbd6-9902-8cf1-a03d-21615a7fcf0b`, `người chơi` →
+  `83920d01-92c8-86c4-8fc7-bbd60c46a278`; the Client test also compares the SDK with the server function. Version nibble 8 (RFC 9562
+  custom UUID) — Apple's acceptance of a version-8 UUID as `appAccountToken` is part of [VERIFY] V32.
+- [x] T053 Verifiers (FR-054): `VerifiedPurchase.AccountToken`; Google `obfuscatedExternalAccountId`, Apple `appAccountToken`;
   fake `bound:{token}:{ref}`. Done when: `StoreVerifierTests` cover present/absent for both stores and the fake; payment record
   unchanged (`A_payment_record_has_exactly_the_documented_fields` green).
-- [ ] T054 Binding check (FR-053): `Iap:AccountBinding` (`Off` | `IfPresent`, invalid value → startup line); mismatch →
+  — empty string = no token. Fake: `bound:{token}:{reference}` (the reference may hold colons; an empty part is invalid).
+  `StoreVerifierTests.Each_store_reports_the_account_token_of_the_purchase_when_present`.
+- [x] T054 Binding check (FR-053): `Iap:AccountBinding` (`Off` | `IfPresent`, invalid value → startup line); mismatch →
   `PURCHASE_ACCOUNT_MISMATCH` (12006) before the claim. Done when: tests — `IfPresent` mismatch (token stays unclaimed: the right
   player then gets OK), match → OK, absent → OK, `Off` → mismatch ignored.
-- [ ] T055 Docs (FR-057): PCR `iap` (granted_to, binding, restore = resend, transfer out of scope → slice K, support path), PCR
+  — Deviation: `IapOptions.AccountBinding` is a **string** (case ignored), parsed by the validator, not the enum: the platform does
+  not turn a binder conversion error of a module's options into a report line (it escapes as `InvalidOperationException`, seen with
+  `Required`), and an enum also binds any number. Public enum `IapAccountBinding` and `IapPurchaseSettings` (business, registered by
+  the module) carry the parsed mode to the handler. Token compared without case. `IapAccountBindingTests` (HTTP + kit).
+- [x] T055 Docs (FR-057): PCR `iap` (granted_to, binding, restore = resend, transfer out of scope → slice K, support path), PCR
   unity-sdk (`AccountToken` with Unity IAP), consumer guide. Done when: each out-of-scope item of FR-057 is stated once in PCR `iap`.
+  — PCR iap "Chủ của claim, restore và account binding" (+ error table rows); PCR unity-sdk; consumer guide §9 rows, §17.1 table,
+  §17.5; PCR platform claim line.
+
+Checkpoint 5 result: in-memory 3690 / 3557 / 133 skipped / 0 failed; File 3690 / 3556 / 133 / 1 failed — the known timing test
+`AnalyticsContractTests.The_guides_rules_…` (message now captured, see "Flaky tests seen"); green 3 × alone on File.
 
 Checkpoint 5: commit `feat(iap): claim owner in ALREADY_GRANTED and optional account binding (FG-041)`; Platform, TestKit,
 SampleGame, Client tests green.

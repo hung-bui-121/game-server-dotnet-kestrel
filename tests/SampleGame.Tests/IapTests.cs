@@ -42,6 +42,9 @@ public sealed class IapTests : IAsyncLifetime
         var again = await player.IapAsync("google", "gems_100", "valid:token-2");
 
         again.Code.ShouldBe("ALREADY_GRANTED");
+        again.Details.Count.ShouldBe(1);
+        again.Details["granted_to"].ShouldBe("this_player", "slice 023 FR-051: a restore of this player");
+        again.ReceiptId.ShouldBeEmpty();
         (await player.WalletAsync()).Balances["gem"].ShouldBe(100);
         _host.Ledger(player.PlayerId).Count.ShouldBe(1);
     }
@@ -53,7 +56,11 @@ public sealed class IapTests : IAsyncLifetime
         var (second, _) = await _host.NewPlayerAsync();
         await first.IapAsync("apple", "gems_100", "valid:shared");
 
-        (await second.IapAsync("apple", "gems_100", "valid:shared")).Code.ShouldBe("ALREADY_GRANTED");
+        var response = await second.IapAsync("apple", "gems_100", "valid:shared");
+
+        response.Code.ShouldBe("ALREADY_GRANTED");
+        response.Details.Count.ShouldBe(1);
+        response.Details["granted_to"].ShouldBe("other_player", "slice 023 FR-051");
     }
 
     [Fact]

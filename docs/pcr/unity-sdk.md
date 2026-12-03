@@ -385,6 +385,14 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
 - Hằng `ErrorCodes.PurchaseParked`, `ProductNotConfigured`, `AlreadyGranted` (XML doc: nghĩa commit và luật acknowledge).
   `IsDefinitelyNotCommitted` không đổi (mọi code mới là HTTP 200; `PURCHASE_PARKED` commit).
 - Section `FrameworkSections.Iap` (`IapState`: `parked`, `purchase_counts`) và route `FrameworkRoutes.IapDeliverParked` do WireGen sinh.
+- `GrantedTo(result)`: `details["granted_to"]` của `ALREADY_GRANTED` (`IapPurchases.GrantedToThisPlayer` = `this_player`: restore của
+  chính người chơi; `GrantedToOtherPlayer` = `other_player`: tài khoản khác giữ, hiện đường support), null cho answer khác hay khi
+  server không biết. Cả hai đều acknowledge.
+- `AccountToken(playerId)` (FG-041): UUID chữ thường suy ra từ player id, giống `IapAccountToken.For` của server (vector chung
+  `p_vector` → `ca2578f0-99bc-8e7a-9bb4-6d8ae52eeaa2`). Truyền khi mở purchase để server với `Iap:AccountBinding=IfPresent` từ chối
+  purchase cho tài khoản khác: Unity IAP 5 — Google `SetObfuscatedAccountId(token)` (Google Play configuration), Apple
+  `appAccountToken` (Guid, `new Guid(token)`) — **[VERIFY] V32** tên API theo bản Unity IAP của game. Hằng
+  `ErrorCodes.PurchaseAccountMismatch` (không acknowledge).
 
 ## Nghiệm thu
 

@@ -105,6 +105,14 @@ public interface ICommandContext
             ? throw new NotSupportedException("This command context cannot store claim attributes.")
             : TryClaimAsync(collection, claimKey);
 
+    /// <summary>
+    /// <see cref="TryClaimAsync(string, string)"/> that also says who holds a marker that already exists (slice 023 FR-050):
+    /// <see cref="ClaimOwner.ThisPlayer"/> when it records <see cref="ActorContext.PlayerId"/>, <see cref="ClaimOwner.OtherPlayer"/>
+    /// otherwise. The default (a context that cannot read markers) answers <see cref="ClaimOwner.Unknown"/> for an existing marker.
+    /// </summary>
+    async ValueTask<ClaimOwner> TryClaimWithOwnerAsync(string collection, string claimKey) =>
+        await TryClaimAsync(collection, claimKey).ConfigureAwait(false) ? ClaimOwner.Claimed : ClaimOwner.Unknown;
+
     /// <summary>Adds an outbox entry committed inside the receipt (JOB-02).</summary>
     void AddOutbox(string kind, object payload);
 

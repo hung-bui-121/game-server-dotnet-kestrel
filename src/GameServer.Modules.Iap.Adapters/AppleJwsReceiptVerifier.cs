@@ -122,6 +122,11 @@ public sealed class AppleJwsReceiptVerifier : IStoreReceiptVerifier
         {
             IsTest = environment != "Production",
             PurchasedAt = purchasedAt,
+            // The UUID the game passed as appAccountToken (slice 023 FR-054, [VERIFY] V32).
+            AccountToken = transaction.TryGetProperty("appAccountToken", out var token) && token.ValueKind == JsonValueKind.String
+                && token.GetString() is { Length: > 0 } accountToken
+                ? accountToken
+                : null,
         };
     }
 

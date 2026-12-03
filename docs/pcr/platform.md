@@ -67,6 +67,9 @@ Budget tổng = giá trị × số instance.
   (`CommandOutcome.Reject(code, details)`, vd. 409 `IDENTITY_CONFLICT`) cũng rollback, nhưng trả **error envelope**
   đúng status kèm `details` thay vì `CommandResponse` (slice 009).
 - Claim marker có thể mang `attributes` (`TryClaimAsync(collection, key, attributes)`), lưu trong document claim.
+- `TryClaimWithOwnerAsync(collection, key)` (slice 023, default interface member) nói ai giữ marker đã có: `ClaimOwner.ThisPlayer` /
+  `OtherPlayer` theo `playerId` của marker (id ẩn danh sau purge → `OtherPlayer`), `Unknown` khi marker không có player hoặc context
+  không đọc được marker; `Claimed` khi vừa giữ. Kit: `SeedClaim(collection, key, playerId)`.
   Document insert-only cùng key space với claim nhưng tạo ngoài command (vd. mapping của login provider lần đầu) đi
   qua `ClaimStore.InsertOrGetAsync` (transaction đọc → insert, đua → trả bản thắng) — không bao giờ ghi KV vào key
   mà transaction có thể insert (V15-T2).

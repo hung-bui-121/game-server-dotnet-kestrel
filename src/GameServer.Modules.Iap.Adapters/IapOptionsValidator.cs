@@ -20,6 +20,13 @@ internal sealed class IapOptionsValidator(GameServerOptions gameServer, GoogleSe
     {
         ArgumentNullException.ThrowIfNull(options);
         var errors = new List<string>();
+
+        if (IapOptions.ParseAccountBinding(options.AccountBinding) is null)
+        {
+            errors.Add(
+                $"{Prefix}Iap:AccountBinding is not a known mode. Fix: set Iap__AccountBinding to Off (default) or IfPresent (slice 023).");
+        }
+
         if (options.UsesFakeVerifier(gameServer))
         {
             if (!IapOptions.AllowsFakeVerifier(gameServer))

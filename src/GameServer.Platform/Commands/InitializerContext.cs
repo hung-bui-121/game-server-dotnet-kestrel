@@ -73,7 +73,12 @@ internal sealed class InitializerContext : ICommandContext
 
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey) => TryClaimAsync(collection, claimKey, null);
 
-    public async ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes)
+    public async ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes) =>
+        await ClaimAsync(collection, claimKey, attributes) == ClaimOwner.Claimed;
+
+    public ValueTask<ClaimOwner> TryClaimWithOwnerAsync(string collection, string claimKey) => ClaimAsync(collection, claimKey, null);
+
+    private async ValueTask<ClaimOwner> ClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes)
     {
         // A key this creation already holds reserves nothing new: the shared context answers false, as the runner's does, and
         // it never counts against the limit (T082 m4).
@@ -82,10 +87,10 @@ internal sealed class InitializerContext : ICommandContext
             throw new AccountCreationRuleException($"Command '{Operation}' exceeded MaxClaimMarkers = {_registration.MaxClaimMarkers} (DAT-04).");
         }
 
-        bool claimed;
+        ClaimOwner owner;
         try
         {
-            claimed = await _inner.TryClaimAsync(collection, claimKey, attributes);
+            owner = await _inner.ClaimAsync(collection, claimKey, attributes);
         }
         catch (InvalidOperationException ex) when (!CommandContext.IsStoreFailure(ex))
         {
@@ -94,12 +99,12 @@ internal sealed class InitializerContext : ICommandContext
             throw new AccountCreationRuleException($"Command '{Operation}': {ex.Message}");
         }
 
-        if (claimed)
+        if (owner == ClaimOwner.Claimed)
         {
             _claims++;
         }
 
-        return claimed;
+        return owner;
     }
 
     public void AddOutbox(string kind, object payload)

@@ -45,7 +45,7 @@ public sealed partial class CommandContextDouble : ICommandContext
     private readonly RegisteredAccountInitializer? _initializer;
     private readonly Dictionary<string, PlayerAggregateDescriptor> _aggregates;
     private readonly Dictionary<string, (object State, long Rev)> _seeds = new(StringComparer.Ordinal);
-    private readonly HashSet<DocumentKey> _seededClaims = [];
+    private readonly Dictionary<DocumentKey, string?> _seededClaims = [];
     private readonly List<RecordedWrite> _writes = [];
     private readonly List<RecordedClaim> _claims = [];
     private ActorContext _actor;
@@ -217,12 +217,28 @@ public sealed partial class CommandContextDouble : ICommandContext
         return Configure(() => _seeds[aggregateId] = (state, rev));
     }
 
-    /// <summary>A claim marker that already exists in the store: <c>TryClaimAsync</c> on it returns false.</summary>
+    /// <summary>
+    /// A claim marker that already exists in the store: <c>TryClaimAsync</c> on it returns false and <c>TryClaimWithOwnerAsync</c>
+    /// answers <see cref="ClaimOwner.Unknown"/> (no player recorded).
+    /// </summary>
     public CommandContextDouble SeedClaim(string collection, string claimKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(collection);
         ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
-        return Configure(() => _seededClaims.Add(new DocumentKey(collection, claimKey)));
+        return Configure(() => _seededClaims[new DocumentKey(collection, claimKey)] = null);
+    }
+
+    /// <summary>
+    /// A claim marker that already exists in the store, written for <paramref name="playerId"/> (slice 023 FR-050):
+    /// <c>TryClaimWithOwnerAsync</c> answers <see cref="ClaimOwner.ThisPlayer"/> when it is the actor's player, otherwise
+    /// <see cref="ClaimOwner.OtherPlayer"/>.
+    /// </summary>
+    public CommandContextDouble SeedClaim(string collection, string claimKey, string playerId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(collection);
+        ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(playerId);
+        return Configure(() => _seededClaims[new DocumentKey(collection, claimKey)] = playerId);
     }
 
     public TState Get<TState>(string aggregateId)
@@ -265,6 +281,17 @@ public sealed partial class CommandContextDouble : ICommandContext
         where TState : class => (TState?)_writes.Find(w => w.AggregateId == aggregateId)?.State;
 
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey) => TryClaimAsync(collection, claimKey, null);
+
+    public async ValueTask<ClaimOwner> TryClaimWithOwnerAsync(string collection, string claimKey)
+    {
+        var owner = await Surface.TryClaimWithOwnerAsync(collection, claimKey);
+        if (owner == ClaimOwner.Claimed)
+        {
+            _claims.Add(new RecordedClaim(collection, claimKey, new Dictionary<string, string>(StringComparer.Ordinal)));
+        }
+
+        return owner;
+    }
 
     public async ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes)
     {

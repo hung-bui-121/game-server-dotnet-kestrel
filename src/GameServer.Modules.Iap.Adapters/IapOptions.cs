@@ -36,6 +36,19 @@ public sealed class IapOptions
 
     /// <summary>Timeout of one store call (outbound HTTP, PERF-03).</summary>
     public int StoreTimeoutSeconds { get; set; } = 10;
+
+    /// <summary>
+    /// <c>Off</c> (default) or <c>IfPresent</c> (slice 023 FR-053, <see cref="IapAccountBinding"/>; case ignored): refuse a purchase whose
+    /// store account token belongs to another player (<see cref="IapAccountToken"/>). The game must set the token when it starts the
+    /// purchase for the check to apply. Text, not the enum, so any other value is one startup line instead of a binder exception.
+    /// </summary>
+    public string AccountBinding { get; set; } = nameof(IapAccountBinding.Off);
+
+    /// <summary>The mode <see cref="AccountBinding"/> names, or null for a value that names none (numbers included).</summary>
+    internal static IapAccountBinding? ParseAccountBinding(string? value) =>
+        Enum.GetNames<IapAccountBinding>().FirstOrDefault(name => string.Equals(name, value?.Trim(), StringComparison.OrdinalIgnoreCase)) is { } match
+            ? Enum.Parse<IapAccountBinding>(match)
+            : null;
 }
 
 public sealed class AppleOptions

@@ -763,7 +763,8 @@ answered `ACCOUNT_DELETED` because a previous call committed it) is not covered.
 | `STORE_UNAVAILABLE` (iap) | 503 | yes | no (receipt verification runs before the command) |
 | `PURCHASE_PARKED` (iap, slice 023) | 200 (business) | no | **yes** (paid and kept in section `iap`: acknowledge, section 17) |
 | `PRODUCT_NOT_CONFIGURED` (iap, slice 023) | 200 (business) | no | no (do not acknowledge) |
-| `ALREADY_GRANTED` (economy; iap purchase) | 200 (business) | no | no (an earlier claim was kept: acknowledge an IAP purchase) |
+| `ALREADY_GRANTED` (economy; iap purchase) | 200 (business) | no | no (an earlier claim was kept: acknowledge an IAP purchase; iap: `details.granted_to`) |
+| `PURCHASE_ACCOUNT_MISMATCH` (iap, slice 023, `Iap:AccountBinding=IfPresent`) | 200 (business) | no | no (do not acknowledge) |
 | `AGGREGATE_VERSION_AHEAD`, `AGGREGATE_UNREADABLE` | 503, 500 | yes, no | no (refused before the handler) |
 | `AGGREGATE_TOO_LARGE`, `COMMAND_OUTPUT_TOO_LARGE` | 200 (business) | no | no |
 | `COMMIT_UNKNOWN_RETRY` | 503 | yes | **unknown** |
@@ -2406,8 +2407,8 @@ answer (`OK`, `PURCHASE_PARKED`) and for `ALREADY_GRANTED`, false for every reje
 | --- | --- |
 | `OK` | acknowledge / finish; the goods are in `wallet` / `inventory` |
 | `PURCHASE_PARKED` (committed) | acknowledge / finish; show "waiting for space" from section `iap` (`FrameworkSections.Iap`); after the player makes room, send `FrameworkRoutes.IapDeliverParked` (empty `IapDeliverParkedRequest`) |
-| `ALREADY_GRANTED` | acknowledge / finish (the claim was kept earlier, e.g. a store re-presentation) |
-| `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full) | do **not** acknowledge; the store presents the purchase again |
+| `ALREADY_GRANTED` | acknowledge / finish (the claim was kept earlier). `IapPurchases.GrantedTo(result)`: `this_player` = a restore or store re-delivery of this player (nothing to show); `other_player` = another account holds it (show the support path); null = unknown |
+| `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full), `PURCHASE_ACCOUNT_MISMATCH` | do **not** acknowledge; the store presents the purchase again |
 | thrown `STORE_UNAVAILABLE` or an unknown outcome (`NETWORK_ERROR`, `COMMIT_UNKNOWN_RETRY`, …) | do **not** acknowledge; resend the pending command with the same request id (section 13.5) |
 
 A parked purchase is never delivered automatically. Keep UX rules that avoid parking (for example hide "Remove Ads" once owned); a
@@ -2473,3 +2474,16 @@ and commits nothing. `PurchaseCount` counts purchases from slice 023 on: players
 once more. Test it with `CommandContextDouble.Create("iap.purchase", …, new IapModule(o => o.UseGrantResolver<T>(…)))` and `Seed`
 (`tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs`). Do not use `ReplaceHandler` for this: it keeps the descriptor, so the
 replacement cannot read game aggregates.
+
+### 17.5 Restore and account binding
+
+There is no restore route: when the store presents a purchase again (reinstall, Unity IAP restore), send it to
+`FrameworkRoutes.IapPurchase` as usual. The same player gets `ALREADY_GRANTED` with `details.granted_to = this_player` and
+acknowledges; `other_player` means another account holds the claim (acknowledge, show the support path; moving goods between
+accounts is not supported, PCR iap "Ngoài phạm vi").
+
+To stop a leaked purchase token from being claimed by another account, pass `IapPurchases.AccountToken(playerId)` when you start the
+purchase (Google `SetObfuscatedAccountId`, Apple `appAccountToken`) and set `Iap:AccountBinding=IfPresent` on the server (default
+`Off`): a purchase whose token belongs to another player answers `PURCHASE_ACCOUNT_MISMATCH` before the claim (do not acknowledge),
+and a purchase without a token is checked as before. The token is a UUID derived from the player id only; the server computes the
+same value (`IapAccountToken.For`).

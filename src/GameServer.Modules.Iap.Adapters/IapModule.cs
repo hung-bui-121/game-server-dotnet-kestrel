@@ -77,6 +77,9 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
             services.AddTransient(typeof(IIapGrantResolver), _grantResolverType);
         }
 
+        // The validator refused any other value at startup; Off is the default of a missing key.
+        services.AddSingleton(sp => new IapPurchaseSettings(
+            IapOptions.ParseAccountBinding(sp.GetRequiredService<IOptions<IapOptions>>().Value.AccountBinding) ?? IapAccountBinding.Off));
         services.TryAddSingleton<IapMetrics>();
         services.TryAddSingleton<IIapReporter, IapReporter>();
         services.AddAggregateWireMapper<IapState, Wire.IapState>(IapAggregates.Iap, IapWireMapping.State);

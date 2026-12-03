@@ -106,6 +106,40 @@ public sealed class StoreVerifierTests
             ? new { transactionId = "2000000123", bundleId, productId, environment, revocationDate = 1 }
             : new { transactionId = "2000000123", bundleId, productId, environment };
 
+    /// <summary>Slice 023 FR-054: the account token the game set, when the store reports it ([VERIFY] V32 for the real field names).</summary>
+    [Fact]
+    public async Task Each_store_reports_the_account_token_of_the_purchase_when_present()
+    {
+        const string token = "ca2578f0-99bc-8e7a-9bb4-6d8ae52eeaa2";
+        using var chain = new AppleChain();
+        var apple = Apple(chain.RootBase64);
+        var bound = chain.Sign(new { transactionId = "2000000124", bundleId = BundleId, productId = "gems_100", environment = "Sandbox", appAccountToken = token });
+
+        (await apple.VerifyAsync("gems_100", bound, CancellationToken.None)).AccountToken.ShouldBe(token);
+        (await apple.VerifyAsync("gems_100", chain.Sign(Transaction()), CancellationToken.None)).AccountToken.ShouldBeNull();
+
+        using (var http = new StubHttp(Play(HttpStatusCode.OK, new { purchaseState = 0, orderId = "GPA.1", obfuscatedExternalAccountId = token })))
+        using (var google = Google(http))
+        {
+            (await google.VerifyAsync("gems_100", "t", CancellationToken.None)).AccountToken.ShouldBe(token);
+        }
+
+        using (var http = new StubHttp(Play(HttpStatusCode.OK, new { purchaseState = 0, orderId = "GPA.1", obfuscatedExternalAccountId = "" })))
+        using (var google = Google(http))
+        {
+            (await google.VerifyAsync("gems_100", "t", CancellationToken.None)).AccountToken.ShouldBeNull("an empty value is no token");
+        }
+
+        var fake = new FakeStoreReceiptVerifier("google");
+        var fakeBound = await fake.VerifyAsync("gems_100", $"bound:{token}:ref:with:colons", CancellationToken.None);
+        fakeBound.Valid.ShouldBeTrue();
+        fakeBound.AccountToken.ShouldBe(token);
+        fakeBound.ExternalReference.ShouldBe("ref:with:colons");
+        (await fake.VerifyAsync("gems_100", "valid:plain", CancellationToken.None)).AccountToken.ShouldBeNull();
+        (await fake.VerifyAsync("gems_100", "bound::ref", CancellationToken.None)).Valid.ShouldBeFalse();
+        (await fake.VerifyAsync("gems_100", $"bound:{token}:", CancellationToken.None)).Valid.ShouldBeFalse();
+    }
+
     [Fact]
     public async Task Apple_valid_transaction_verifies()
     {

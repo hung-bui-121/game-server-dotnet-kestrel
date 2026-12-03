@@ -11,8 +11,9 @@ SMP-04, ANA-01.
 `POST /api/v1/iap/purchase` (Player, `X-Request-Id`) → adapter gọi `IStoreReceiptVerifier` **trước** transaction →
 command `iap.purchase` (Touches `wallet`, `inventory`, `iap` từ slice 023; 1 claim marker) cấp quà theo `iap.json`.
 
-Thứ tự trong handler (slice 023 FR-042): verify hợp lệ → sản phẩm có trong `iap.json` (`PRODUCT_NOT_CONFIGURED`) → claim
-(`ALREADY_GRANTED`) → resolver của game nếu có (mục "Resolver") → kiểm **mọi** grant vừa cùng lúc (`EconomyOperations.Fits`, PCR
+Thứ tự trong handler (slice 023 FR-042): verify hợp lệ → sản phẩm có trong `iap.json` (`PRODUCT_NOT_CONFIGURED`) → account binding
+(`PURCHASE_ACCOUNT_MISMATCH`, mục "Chủ của claim") → claim (`ALREADY_GRANTED` + `granted_to`) → resolver của game nếu có (mục
+"Resolver") → kiểm **mọi** grant vừa cùng lúc (`EconomyOperations.Fits`, PCR
 economy) → vừa: cấp như trước; không vừa: **park** (mục "Purchase không vừa") → tăng `purchaseCounts` → record `payment`. Không có
 lần từ chối nào sau claim, trừ danh sách parked đầy (FR-005).
 
@@ -36,7 +37,8 @@ Mọi code `iap.purchase` có thể trả (slice 023 FR-010). Cột "Acknowledge
 | --- | --- | --- | --- | --- |
 | `OK` | 200 | có (receipt) | đã cấp quà | **có** |
 | `PURCHASE_PARKED` (12003) | 200 | **có** (receipt): claim, entry parked, `payment` | quà không vừa `maxQuantity`; giữ trong section `iap` | **có**; báo "chờ chỗ trống", gọi `iap.deliver_parked` khi có chỗ |
-| `ALREADY_GRANTED` (11005) | 200 | không (lần này) | external reference đã được claim trước đó (người chơi này hay tài khoản khác) | **có** (server đã giữ claim) |
+| `ALREADY_GRANTED` (11005) | 200 | không (lần này) | external reference đã được claim trước đó; `details.granted_to` = `this_player` / `other_player` (vắng khi không biết, slice 023) | **có** (server đã giữ claim); `other_player` → chỉ đường support |
+| `PURCHASE_ACCOUNT_MISMATCH` (12006) | 200 | không | chỉ với `Iap:AccountBinding=IfPresent`: account token của purchase là của người chơi khác (trước claim) | không |
 | `INVALID_RECEIPT` (12001) | 200 | không | store từ chối: giả, bị thu hồi, sai sản phẩm hay môi trường | không |
 | `PRODUCT_NOT_CONFIGURED` (12004) | 200 | không | store xác nhận nhưng `iap.json` không có sản phẩm (trước slice 023 là `INVALID_RECEIPT`); log Error | không (sửa config; store đưa lại purchase) |
 | `QUANTITY_LIMIT_EXCEEDED` (11003) | 200 | không | **chỉ** khi quà không vừa **và** đã có `IapState.MaxParked` = 20 entry parked; log Error + `iap_parking_full_total` | không |
@@ -286,3 +288,38 @@ purchase chưa acknowledge và nó được cấp (Google trong 3 ngày); park s
   `PreviewCommit` (granted và parked) — `tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs`; HTTP —
   `IapGrantResolverHttpTests` (in-memory và File). Resolver mẫu `tests/SampleGame.Tests/StageGrantResolver.cs` (chỉ trong test;
   sample host không đăng ký resolver).
+
+## Chủ của claim, restore và account binding (slice 023 — FG-041, FR-050..FR-057)
+
+**Chủ của claim (FR-050, FR-051).** Core: `ICommandContext.TryClaimWithOwnerAsync(collection, key)` (default interface member: context
+cũ hay double viết tay vẫn biên dịch, trả `Unknown` cho marker đã có) → `ClaimOwner.Claimed` / `ThisPlayer` / `OtherPlayer` /
+`Unknown`. `CommandContext` đọc `playerId` của marker nó đã load trong transaction (không thêm lần đọc nào); marker của tài khoản đã
+xoá mang id ẩn danh → `OtherPlayer`; marker không có `playerId` → `Unknown`. `InitializerContext` chuyển tiếp (giới hạn claim của
+initializer). Kit: `SeedClaim(collection, key, playerId)` (overload cũ không có player → `Unknown`).
+`EconomyOperations.ClaimExternalAsync`. `iap.purchase` trả `ALREADY_GRANTED` với `details.granted_to` = `this_player` /
+`other_player` (`IapGrantedTo`), vắng khi `Unknown`; tới client trong `CommandResponse.details` (SDK `IapPurchases.GrantedTo`).
+
+**Restore = gửi lại (FR-052).** Không có route `iap.restore`. Purchase của chính người chơi được store đưa lại (Unity restore, cài
+lại app) → gửi `iap.purchase` như mới → `ALREADY_GRANTED` + `this_player` → acknowledge / finish, quà đã ở tài khoản này.
+`other_player` → vẫn acknowledge (server giữ claim, không cấp lại), hiện đường support: quà nằm ở tài khoản khác.
+
+**Account binding (FR-053..FR-056).** `Iap:AccountBinding` = `Off` (mặc định **[DEFAULT]**) | `IfPresent` (không phân biệt hoa
+thường; giá trị khác, kể cả số → một dòng khởi động `[module iap] Iap:AccountBinding is not a known mode. …`; option là chuỗi để
+binder không ném). Với `IfPresent`, purchase có account token (`VerifiedPurchase.AccountToken`: Google `obfuscatedExternalAccountId`,
+Apple `appAccountToken`, fake `bound:{token}:{ref}` — **[VERIFY] V32** tên field thật) khác `IapAccountToken.For(actor.PlayerId)`
+(so không phân biệt hoa thường) → `PURCHASE_ACCOUNT_MISMATCH` **trước** claim: token rò rỉ không bị tài khoản khác claim, người chơi
+đúng vẫn nhận được. Purchase không có token → kiểm như `Off`. Token không bao giờ vào analytics (record `payment` không đổi).
+
+`IapAccountToken.For(playerId)` (business project) = 16 byte đầu của SHA-256(UTF-8 `"gameserver.iap.account:" + playerId`), nibble
+version = 8 (RFC 9562), variant RFC 4122, UUID chữ thường 36 ký tự (Google cho tới 64). SDK `IapPurchases.AccountToken(playerId)`
+cùng thuật toán; vector chung: `p_vector` → `ca2578f0-99bc-8e7a-9bb4-6d8ae52eeaa2` (test server `IapAccountBindingTests` và
+`GameServer.Client.Tests.IapPurchasesTests`, hai test so cả SDK với server). Game truyền token khi mở purchase (PCR unity-sdk).
+
+**Ngoài phạm vi (FR-057), nêu một lần ở đây:**
+
+- Chuyển claim hay quyền lợi sang tài khoản khác: cần chứng minh hai tài khoản là một người (identity take-over, **slice K**). Support
+  hiện chỉ có: xác nhận chủ (`granted_to`, GM xem `extref_claims` theo `playerId`), hoàn tiền trong store console, cấp bù bằng công cụ
+  GM có audit nếu chính sách cho phép.
+- Subscription (chỉ verify one-time product, `purchases.products`).
+- Server-side acknowledge / consume (client làm, mục "Lỗi").
+- Mode `Required` (từ chối purchase không có token).

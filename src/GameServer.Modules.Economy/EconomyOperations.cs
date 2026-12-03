@@ -49,6 +49,16 @@ public static class EconomyOperations
         context.TryClaimAsync(ClaimCollection, ExternalClaimKey(sourceType, externalReference));
 
     /// <summary>
+    /// <see cref="TryClaimExternalAsync"/> that also says who holds an existing claim (slice 023 FR-050):
+    /// <see cref="ClaimOwner.Claimed"/> when this command reserved it, otherwise the owner the marker records.
+    /// </summary>
+    public static ValueTask<ClaimOwner> ClaimExternalAsync(ICommandContext context, string sourceType, string externalReference)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.TryClaimWithOwnerAsync(ClaimCollection, ExternalClaimKey(sourceType, externalReference));
+    }
+
+    /// <summary>
     /// Claim key of an external reference: <c>extref::{sourceType}::{externalReference}</c> while it fits
     /// <see cref="MaxClaimKeyBytes"/> UTF-8 bytes (every key that worked before keeps its form), otherwise
     /// <c>extrefh::{sourceType}::{lowercase hex SHA-256 of the UTF-8 reference}</c>. One reference always maps to the same

@@ -26,6 +26,13 @@ public sealed record VerifiedPurchase(bool Valid, string Store, string ProductId
     /// <summary>Store purchase category when reported: <c>test</c>, <c>promo</c>, <c>rewarded</c> (Google <c>purchaseType</c> 0/1/2).</summary>
     public string? PurchaseCategory { get; init; }
 
+    /// <summary>
+    /// The account token the game set when it started the purchase (Google <c>obfuscatedExternalAccountId</c>, Apple
+    /// <c>appAccountToken</c>; slice 023 FR-054), when the store reports one. Checked against <see cref="IapAccountToken.For"/> with
+    /// <c>Iap:AccountBinding=IfPresent</c>. Never written to analytics.
+    /// </summary>
+    public string? AccountToken { get; init; }
+
     public static VerifiedPurchase Invalid(string store, string productId, string reason) => new(false, store, productId, string.Empty, null, reason);
 }
 
@@ -81,7 +88,30 @@ public static class IapErrors
     /// <summary>GM <c>iap.discard_parked</c>: the player has no parked purchase with this id (FR-008). Nothing written.</summary>
     public static readonly ErrorCode ParkedPurchaseNotFound = new(12005, "PARKED_PURCHASE_NOT_FOUND", 200, false, "No parked purchase has this id.");
 
-    public static ErrorCodeSet All { get; } = new(12000, 12099, InvalidReceipt, StoreUnavailable, PurchaseParked, ProductNotConfigured, ParkedPurchaseNotFound);
+    /// <summary>
+    /// <c>Iap:AccountBinding=IfPresent</c>: the purchase carries the store account token of another player (slice 023 FR-053). Refused
+    /// before the claim, nothing committed: the purchase stays claimable by its own player. Do not acknowledge.
+    /// </summary>
+    public static readonly ErrorCode PurchaseAccountMismatch = new(
+        12006, "PURCHASE_ACCOUNT_MISMATCH", 200, false, "The purchase was made for another player's account.");
+
+    public static ErrorCodeSet All { get; } = new(
+        12000, 12099, InvalidReceipt, StoreUnavailable, PurchaseParked, ProductNotConfigured, ParkedPurchaseNotFound, PurchaseAccountMismatch);
+}
+
+/// <summary>
+/// The <c>details</c> of <c>ALREADY_GRANTED</c> from <c>iap.purchase</c> (slice 023 FR-051): who holds the claim of the purchase.
+/// Absent when the owner is not known.
+/// </summary>
+public static class IapGrantedTo
+{
+    public const string Detail = "granted_to";
+
+    /// <summary>An earlier purchase of this player holds the claim: acknowledge (a restore or a store re-delivery).</summary>
+    public const string ThisPlayer = "this_player";
+
+    /// <summary>Another account holds the claim (a deleted account's included): acknowledge and show the support path.</summary>
+    public const string OtherPlayer = "other_player";
 }
 
 public static class IapModuleDefinition

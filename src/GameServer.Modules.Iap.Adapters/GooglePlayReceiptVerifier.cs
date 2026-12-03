@@ -130,9 +130,17 @@ public sealed class GooglePlayReceiptVerifier : IStoreReceiptVerifier, IDisposab
                 IsTest = isTest,
                 PurchaseCategory = purchaseType switch { 0 => "test", 1 => "promo", 2 => "rewarded", _ => null },
                 PurchasedAt = PurchaseTime(purchase),
+                // The value the game passed to setObfuscatedAccountId (slice 023 FR-054, [VERIFY] V32).
+                AccountToken = Text(purchase, "obfuscatedExternalAccountId"),
             };
         }
     }
+
+    /// <summary>A non-empty string property, else null.</summary>
+    private static string? Text(JsonElement purchase, string name) =>
+        purchase.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text
+            ? text
+            : null;
 
     /// <summary><c>purchaseTimeMillis</c> is an int64 encoded as a string; missing or unparsable → unknown.</summary>
     private static DateTimeOffset? PurchaseTime(JsonElement purchase)

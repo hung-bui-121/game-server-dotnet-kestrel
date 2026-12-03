@@ -5,9 +5,10 @@ namespace GameServer.TestKit;
 
 /// <summary>
 /// The transaction behind a <see cref="CommandContextDouble"/>: no store. The runner's context only reads claim markers
-/// through it, so seeded markers read as present and every other key as missing; writes belong to the runner and are refused.
+/// through it, so seeded markers read as present (with the seeded <c>playerId</c>, when one was given) and every other key as
+/// missing; writes belong to the runner and are refused.
 /// </summary>
-internal sealed class DetachedTransaction(IReadOnlySet<DocumentKey> existingClaims) : ITransactionContext
+internal sealed class DetachedTransaction(IReadOnlyDictionary<DocumentKey, string?> existingClaims) : ITransactionContext
 {
     public Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys)
     {
@@ -15,9 +16,15 @@ internal sealed class DetachedTransaction(IReadOnlySet<DocumentKey> existingClai
         var documents = new StoredDocument?[keys.Count];
         for (var i = 0; i < keys.Count; i++)
         {
-            if (existingClaims.Contains(keys[i]))
+            if (existingClaims.TryGetValue(keys[i], out var playerId))
             {
-                documents[i] = new StoredDocument(keys[i], new JsonObject { ["claimKey"] = keys[i].Key }, handle: null);
+                var marker = new JsonObject { ["claimKey"] = keys[i].Key };
+                if (playerId is not null)
+                {
+                    marker["playerId"] = playerId;
+                }
+
+                documents[i] = new StoredDocument(keys[i], marker, handle: null);
             }
         }
 

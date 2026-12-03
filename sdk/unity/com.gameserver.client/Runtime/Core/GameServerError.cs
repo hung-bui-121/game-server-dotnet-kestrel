@@ -152,10 +152,18 @@ namespace GameServer.Client
 
         /// <summary>
         /// Business code (HTTP 200), not committed by this call: the purchase (or external grant) was already applied, earlier by this
-        /// player or by another account (IAP: <c>details["granted_to"]</c>). For a store purchase, acknowledge / finish it: the server
-        /// keeps its claim.
+        /// player or by another account (IAP: <c>details["granted_to"]</c> = <see cref="IapPurchases.GrantedToThisPlayer"/> or
+        /// <see cref="IapPurchases.GrantedToOtherPlayer"/>, absent when unknown). For a store purchase, acknowledge / finish it: the
+        /// server keeps its claim.
         /// </summary>
         public const string AlreadyGranted = "ALREADY_GRANTED";
+
+        /// <summary>
+        /// Business code (HTTP 200) of the IAP purchase, not committed (slice 023, server setting <c>Iap:AccountBinding=IfPresent</c>):
+        /// the store purchase carries the account token of another player (<see cref="IapPurchases.AccountToken"/>). Do <b>not</b>
+        /// acknowledge: the purchase stays claimable by the player it was made for.
+        /// </summary>
+        public const string PurchaseAccountMismatch = "PURCHASE_ACCOUNT_MISMATCH";
 
         /// <summary>Client-side code: no HTTP response after every retry. Unknown: the server may have committed.</summary>
         public const string NetworkError = "NETWORK_ERROR";
