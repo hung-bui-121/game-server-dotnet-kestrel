@@ -9,7 +9,7 @@ import { isVisible, type GmPageProps } from '../navigation/registry';
 
 /**
  * A player (FR-069, US7-3): every aggregate (id, exists, client-visible, rev, schema versions, size, updated at), the deletion
- * state, each state as JSON text, then the visible player tabs (Receipts, Audit, Ledger), each its own read (A10).
+ * state, each state as JSON text, then the visible player tabs (Receipts, Audit), each its own read (A10).
  */
 export function PlayerPage({ api, me, catalog }: GmPageProps) {
   const { playerId = '' } = useParams();

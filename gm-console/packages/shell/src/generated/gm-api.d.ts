@@ -403,7 +403,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List a player's command receipts, newest first (paged). */
+        /**
+         * List a player's command receipts, newest first (paged).
+         * @description Receipts cover recent commands only: a receipt expires GameServer:Commands:ReceiptRetentionHours (default ReplayWindowHours + 1) after its commit once its outbox is relayed; a pending or dead-lettered receipt stays until it is relayed or handled.
+         */
         get: operations["gm.player_receipts"];
         put?: never;
         post?: never;
@@ -437,7 +440,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Show one command receipt. */
+        /**
+         * Show one command receipt.
+         * @description The receipt as stored, with its id. Receipts cover recent commands only: a receipt expires GameServer:Commands:ReceiptRetentionHours (default ReplayWindowHours + 1) after its commit once its outbox is relayed; a pending or dead-lettered receipt stays until it is relayed or handled.
+         */
         get: operations["gm.receipt"];
         put?: never;
         post?: never;
@@ -526,23 +532,6 @@ export interface paths {
         put?: never;
         /** Adjust a resource balance of the player (GM-03). */
         post: operations["economy.adjust"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/gm/v1/players/{playerId}/ledger": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List the resource ledger of a player, newest first (paged). */
-        get: operations["economy.ledger"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2049,45 +2038,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GmCommandResponse"];
-                };
-            };
-            /** @description Problem Details (application/problem+json) with `code` and `codeNumber` from the error-code catalog. */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Problem Details; `retryable` tells whether the same request may be retried. */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    "economy.ledger": {
-        parameters: {
-            query: {
-                pageSize: number;
-                cursor?: string;
-            };
-            header?: never;
-            path: {
-                playerId: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GmPageOfJsonObject"];
                 };
             };
             /** @description Problem Details (application/problem+json) with `code` and `codeNumber` from the error-code catalog. */

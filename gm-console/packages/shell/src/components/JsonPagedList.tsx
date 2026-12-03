@@ -10,7 +10,7 @@ export interface JsonPagedListProps {
   emptyText?: string;
 }
 
-/** A paged list of JSON objects (audit, ledger), each shown as JSON text (FR-073, FR-076). */
+/** A paged list of JSON objects (audit), each shown as JSON text (FR-073, FR-076). */
 export function JsonPagedList({ queryKey, fetchPage, itemLabel, emptyText }: JsonPagedListProps) {
   return (
     <PagedList

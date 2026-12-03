@@ -37,7 +37,6 @@ const allRoutes: Record<string, FakeRoute> = {
     { receiptId: 'r-1', operation: 'economy.adjust', actorType: 'staff', actorId: 'admin', resultCode: 'OK', committedAtUtc: 't', aggregates: [], outboxPending: false, outboxDeadLetter: false, correlationId: 'c' },
   ]),
   'GET /gm/v1/players/p-1/audit': page([{ action: 'identity.ban', staffId: 'admin' }]),
-  'GET /gm/v1/players/p-1/ledger': page([{ resource: 'gold', delta: 5 }]),
 };
 
 describe('PlayerPage (FR-069, US7-3)', () => {
@@ -54,34 +53,27 @@ describe('PlayerPage (FR-069, US7-3)', () => {
     expect(document.querySelector('b')).toBeNull();
   });
 
-  it('has Receipts, Audit and Ledger tabs, each loading its own list; receipts link to the receipt page', async () => {
+  it('has Receipts and Audit tabs, each loading its own list; receipts link to the receipt page', async () => {
     const { fake, view } = renderPlayer(allRoutes);
 
     await screen.findByRole('link', { name: 'r-1' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Receipts', 'Audit', 'Ledger']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Receipts', 'Audit']);
 
     await userEvent.click(screen.getByRole('tab', { name: 'Audit' }));
     expect((await screen.findByLabelText('Audit entry 1')).textContent).toContain('identity.ban');
-    await userEvent.click(screen.getByRole('tab', { name: 'Ledger' }));
-    expect((await screen.findByLabelText('Ledger entry 1')).textContent).toContain('gold');
-    expect(fake.calls()).toEqual([
-      'GET /gm/v1/players/p-1',
-      'GET /gm/v1/players/p-1/receipts',
-      'GET /gm/v1/players/p-1/audit',
-      'GET /gm/v1/players/p-1/ledger',
-    ]);
+    expect(fake.calls()).toEqual(['GET /gm/v1/players/p-1', 'GET /gm/v1/players/p-1/receipts', 'GET /gm/v1/players/p-1/audit']);
 
     await userEvent.click(screen.getByRole('tab', { name: 'Receipts' }));
     await userEvent.click(await screen.findByRole('link', { name: 'r-1' }));
     expect(view.path()).toBe('/receipts/r-1');
   });
 
-  it('has no Ledger tab without economy.ledger in the catalog', async () => {
-    const operations = Object.fromEntries(Object.entries(READ_ROUTES).filter(([name]) => name !== 'economy.ledger')) as typeof READ_ROUTES;
+  it('has no Audit tab without gm.player_audit in the catalog', async () => {
+    const operations = Object.fromEntries(Object.entries(READ_ROUTES).filter(([name]) => name !== 'gm.player_audit')) as typeof READ_ROUTES;
     renderPlayer(allRoutes, operations);
 
     await screen.findByRole('table', { name: 'Aggregates' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Receipts', 'Audit']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Receipts']);
   });
 
   it('keeps Receipts working when the Audit tab fails', async () => {

@@ -1,5 +1,4 @@
 import { OpsPage } from '../pages/OpsPage';
-import { LedgerTab } from '../pages/player/LedgerTab';
 import { PlayerAuditTab } from '../pages/player/PlayerAuditTab';
 import { ReceiptsTab } from '../pages/player/ReceiptsTab';
 import { PlayerPage } from '../pages/PlayerPage';
@@ -25,7 +24,6 @@ export function registerBuiltins(registry: GmConsoleRegistry): void {
 
   registry.addPlayerTab({ id: 'receipts', title: 'Receipts', requiredPermission: PLAYER_READ, requiredRoutes: ['gm.player_receipts'], component: ReceiptsTab, order: 10 });
   registry.addPlayerTab({ id: 'audit', title: 'Audit', requiredPermission: PLAYER_READ, requiredRoutes: ['gm.player_audit'], component: PlayerAuditTab, order: 20 });
-  registry.addPlayerTab({ id: 'ledger', title: 'Ledger', requiredPermission: PLAYER_READ, requiredRoutes: ['economy.ledger'], component: LedgerTab, order: 30 });
 }
 
 /** The registry of the default console. */

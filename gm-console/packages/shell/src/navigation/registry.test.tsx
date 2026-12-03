@@ -30,12 +30,12 @@ describe('navigation (FR-066, FR-067, US7-1)', () => {
     expect(menuTitles(['player.read', 'staff.read'], catalogWithout('gm.staff_list'))).toEqual(['Players/Players']);
   });
 
-  it('hides the Ledger tab without economy.ledger in the catalog and keeps the other tabs', () => {
+  it('hides a player tab whose route the catalog does not serve and keeps the other tabs', () => {
     const visibleTabs = (catalog = full) => registry.playerTabs.filter((t) => isVisible(t, me(['player.read']), catalog)).map((t) => t.id);
 
-    expect(visibleTabs()).toEqual(['receipts', 'audit', 'ledger']);
-    expect(visibleTabs(catalogWithout('economy.ledger'))).toEqual(['receipts', 'audit']);
-    expect(visibleTabs(catalogWithout('gm.player_audit'))).toEqual(['receipts', 'ledger']);
+    expect(visibleTabs()).toEqual(['receipts', 'audit']);
+    expect(visibleTabs(catalogWithout('gm.player_audit'))).toEqual(['receipts']);
+    expect(visibleTabs(catalogWithout('gm.player_receipts'))).toEqual(['audit']);
   });
 
   it('shows Operations when at least one card route is served', () => {
