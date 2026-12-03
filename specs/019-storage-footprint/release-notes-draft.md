@@ -145,17 +145,24 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
 
 ## FG-053 — one session document per player
 
-- **Key = player id**, document `{playerId, tokenHash, previousTokenHash?, epoch, createdAtUtc, lastTouchAtUtc}`, expiry
+- **Key = player id**, document `{playerId, tokenHash, epoch, createdAtUtc, lastTouchAtUtc}`, expiry
   `min(lastTouch + 30 d, created + 90 d)`. `playerId` stays: the purge finds sessions by it (also the old documents keyed by
-  token hash). `previousTokenHash` is the hash of the token the last login replaced (review r1 M3).
-- **Token** `{playerId}.{secret}`: the 28-character player id, a `.`, 43 base64url characters (256 random bits) = 72
-  characters; the server stores only its SHA-256.
+  token hash).
+- **Token** `{playerId}.{secret}`: the 28-character player id, a `.`, 43 base64url characters (32 bytes) = 72 characters;
+  the server stores only its SHA-256. The 32 bytes are 16 random bytes (nonce) and the first 16 bytes of
+  `HMAC-SHA256(key, playerId + "." + base64url(nonce))` (review r2 M1): a token proves this deployment issued it for that
+  player. The key is derived (HKDF-SHA256, info `GameServer.Identity.SessionToken.v1`) from `DataProtection:MasterKey`, no new
+  secret: signed with the current master key, verified against it and every `DataProtection:PreviousMasterKeys` entry; in
+  Development/Test without a master key it comes from fixed development material (local flavors and the TestKit need no
+  setting). **Operators:** when rotating the master key, keep the old one in `PreviousMasterKeys` for at least
+  `Identity:SessionAbsoluteDays` (90 days); a replaced token signed with a dropped key answers `UNAUTHENTICATED`.
 - **Login** reads the player's session and writes it with Insert or CAS Replace, keeping a session with a higher epoch (two
   racing logins never let the older one win). **Check order:** malformed token, no session or expired → `UNAUTHENTICATED`;
-  the token is the one the current session replaced (`previousTokenHash`, constant-time compare) → `SESSION_REPLACED` (401) +
-  `session_replaced_total`, **before** the ban and deletion checks (the holder of an old token learns nothing about a ban); any
-  other token (older, forged, or one whose login lost a race) → `UNAUTHENTICATED`, so a forged `{playerId}.{random}` cannot
-  tell whether the player has a session (review r1 M3); then the profile checks as before (deleted, suspended, epoch). The touch is a CAS; logout removes the document with a CAS remove
+  a token the session does not hold whose MAC verifies (any older login, however many logins ago, or one whose login lost a
+  race) → `SESSION_REPLACED` (401) + `session_replaced_total`, as on `v0.7.0`, **before** the ban and deletion checks (the
+  holder of an old token learns nothing about a ban); a MAC that does not verify → `UNAUTHENTICATED`, so a forged
+  `{playerId}.{random}` cannot tell whether the player has a session (review r1 M3, r2 M1; constant-time compares); then the
+  profile checks as before (deleted, suspended, epoch). The touch is a CAS; logout removes the document with a CAS remove
   (`IKeyValueStore.RemoveAsync(StoredDocument)`) only while it still holds the token sent.
 - **Old tokens** (no `.`) answer `UNAUTHENTICATED`. The SDK has no code change: it keeps the token in memory
   (`InMemorySessionStore`) and hands `UNAUTHENTICATED` to the game like an expired session; the game logs in again with its
@@ -343,8 +350,8 @@ Do not mix `v0.7.0` and 019 instances; stop the old ones first (read from the co
 
 | Spec | As built | Why |
 | --- | --- | --- |
-| FR-040: the session document holds `tokenHash`, `epoch`, `createdAtUtc`, `lastTouchAtUtc`; login upserts it | It also keeps `playerId` and `previousTokenHash` (the hash the last login replaced); login reads, then Inserts or CAS-Replaces, and keeps a session with a higher epoch (T020: no store upsert added; a CAS `IKeyValueStore.RemoveAsync(StoredDocument)` instead, for FR-043) | The purge finds sessions by `playerId` (old hash-keyed ones too); a blind upsert would let an older racing login win; `previousTokenHash` closes the presence oracle (review r1 M3) |
-| FR-041: replaced → `SESSION_REPLACED` | Only for the token the current session replaced; older and forged tokens answer `UNAUTHENTICATED`; checked before the ban and deletion checks | Answering `SESSION_REPLACED` for any other hash told a forged `{playerId}.{random}` that the player has a session (review r1 M3); the old token's holder learns nothing about a ban |
+| FR-040: the session document holds `tokenHash`, `epoch`, `createdAtUtc`, `lastTouchAtUtc`; login upserts it; 256 random bits | It also keeps `playerId`; login reads, then Inserts or CAS-Replaces, and keeps a session with a higher epoch (T020: no store upsert added; a CAS `IKeyValueStore.RemoveAsync(StoredDocument)` instead, for FR-043); the secret is 128 random bits + a 128-bit MAC (spec updated, review r2 M1) | The purge finds sessions by `playerId` (old hash-keyed ones too); a blind upsert would let an older racing login win; the MAC closes the presence oracle without remembering old tokens |
+| FR-041: replaced → `SESSION_REPLACED` | Only when the token's MAC verifies (spec updated); forged tokens answer `UNAUTHENTICATED`; checked before the ban and deletion checks | Answering `SESSION_REPLACED` for any other hash told a forged `{playerId}.{random}` that the player has a session (review r1 M3); r1's `previousTokenHash` made a token two logins old `UNAUTHENTICATED`, and the client's re-login took the session from the active device (review r2 M1); the old token's holder learns nothing about a ban |
 | FR-001: retention ≥ `ReplayWindowHours` | Retention > `ReplayWindowHours` and ≤ 8760 | Equal to the window leaves no margin for clock skew; receipts are no history (review r1 m1) |
 | FR-015 / breaking list: the purge's ledger step goes with the collection | The purge keeps anonymizing a `v0.7.0` `ledger` collection (retired entry, never provisioned, skipped when absent) | Ledger documents of a database provisioned by `v0.7.0` still hold player ids until the operator drops the collection (review r1 M4) |
 | FR-032: startup refuses `required` members; the kit checks the round trip | Startup runs the kit's round trip too, one line per member; a type it cannot sample fails startup | An initializer default corrupted compact state silently when the game skipped the kit test (review r1 M6) |
@@ -374,7 +381,7 @@ cluster (EE 7.6) before the round tag:
 | r1 M1, m2, M7 | `CouchbaseStoreConformanceTests` (the shared `StoreConformanceTests`: receipt marks on missing, finished and superseded receipts; due query in Unix milliseconds, mixed numbers and strings; format refusal) | The guards and the two-range due query on N1QL |
 | r1 M4 | `CouchbaseStoreConformanceTests.A_reference_query_on_a_missing_collection_throws_collection_not_provisioned` | N1QL error 12003 maps to `CollectionNotProvisionedException` (the code reads `IQueryErrorContext.Errors[].Code`; the error shape is from the SDK 3.10 types, not from a cluster) |
 | T015 | `CouchbaseProvisioningTests.An_existing_ledger_collection_is_reported_unused_and_left_in_place` | FR-014 report on a real cluster |
-| T024, r1 M3 | `CouchbaseSessionTests.Five_logins_leave_one_document_and_logout_removes_it` | SC-004, the CAS logout and `previousTokenHash` (only the last replaced token answers `SESSION_REPLACED`) on Couchbase |
+| T024, r2 M1 | `CouchbaseSessionTests.Five_logins_leave_one_document_and_logout_removes_it` | SC-004, the CAS logout and the MAC classification (every older token `SESSION_REPLACED`, a forged one `UNAUTHENTICATED`) on Couchbase |
 | T030 | `CouchbaseLeaseAndPurgeTests.The_gm_display_name_search_reads_its_index_in_order` | EXPLAIN uses `ix_profile_display_name_key`, no sort |
 | T021 | `CouchbaseLeaseAndPurgeTests.Reference_queries_of_every_anonymized_or_removed_collection_use_a_player_index` (existing test, not changed in 019) | EXPLAIN of the purge's session lookup by `playerId` on the new player-keyed documents (and the other reference queries) |
 | T040 | `StorageFootprintMeasurement` (Couchbase project) | The R7 table on Couchbase (stored sizes) |

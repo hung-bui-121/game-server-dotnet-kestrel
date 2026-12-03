@@ -266,10 +266,12 @@ Couchbase, and the release note lists every breaking change with its migration s
 **Sessions (US5)**
 
 - **FR-040**: The session document key is the player id; the document holds `tokenHash`, `epoch`, `createdAtUtc`,
-  `lastTouchAtUtc`; login upserts it with the session expiry. The token encodes the player id and 256 random bits
-  (format decided in research R4; ≤ 128 chars as checked by the bearer handler).
-- **FR-041**: A token whose player document exists with another `tokenHash` answers `SESSION_REPLACED` (constant-time hash
-  compare); a missing document answers `UNAUTHENTICATED`.
+  `lastTouchAtUtc`; login upserts it with the session expiry. The token encodes the player id and a 32-byte secret: 128
+  random bits and a 128-bit MAC of the player id and those bits, keyed from the Data Protection master key (format decided in
+  research R4, MAC added by review r2 M1; ≤ 128 chars as checked by the bearer handler).
+- **FR-041**: A token whose player document exists with another `tokenHash` answers `SESSION_REPLACED` when its MAC
+  verifies with the current or a previous master key, `UNAUTHENTICATED` otherwise (a forged secret must not tell whether
+  the player has a session); constant-time compares; a missing document answers `UNAUTHENTICATED`.
 - **FR-042**: The profile epoch check is unchanged.
 - **FR-043**: Logout removes the document only if its `tokenHash` matches (CAS on the read document).
 - **FR-044**: Tokens in the old format answer `UNAUTHENTICATED`; the release note says every player logs in again once.

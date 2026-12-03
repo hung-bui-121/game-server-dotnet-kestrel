@@ -1465,12 +1465,14 @@ The guest credential is made once on the device and kept there (secure storage i
 
 **Session tokens (slice 019, FG-053).** A player has one session document; each login replaces it. The token is
 `{playerId}.{secret}` (72 characters: the 28-character player id, a `.`, 43 base64url characters) and the server stores only its
-SHA-256. A replaced token answers `SESSION_REPLACED`, a token in the `v0.7.0` format (no `.`) `UNAUTHENTICATED`: after the
+SHA-256. Every token of an earlier login (or of a login that lost a race with another) answers `SESSION_REPLACED`, however
+many logins ago it was replaced: show "signed in on another device" rather than logging in again by yourself, which would take
+the session from that device. A token in the `v0.7.0` format (no `.`) or a forged one answers `UNAUTHENTICATED`: after the
 upgrade every player logs in once more. The SDK is unchanged: it keeps the token in memory (`InMemorySessionStore`) and hands
 `UNAUTHENTICATED` to the game like an expired session, which the game answers by logging in with its stored credential (a
 game that logs in at every start, like KestrelDemo, never sends an old token). A game that stores the token itself (in a save,
-a cookie, a test fixture) must accept the new length and the `.`, must not parse it, and must not keep tokens of earlier
-logins (they are refused). Logout removes the session only while it still holds the token sent.
+a cookie, a test fixture) must accept the new length and the `.`, must not parse or build it (its secret carries a MAC the
+server checks), and must not keep tokens of earlier logins (they are refused). Logout removes the session only while it still holds the token sent.
 
 A section the server cannot read is left out and listed (section 13.3). Login store failures answer typed codes instead of
 500 (016/BC-10): an ambiguous commit `COMMIT_UNKNOWN_RETRY` (503, retryable), an expired transaction or three lost insert races

@@ -1,9 +1,21 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace GameServer.Platform.Web.Security;
 
 /// <summary>Section <c>DataProtection</c>: shared key ring of the deployment (OPS-04, research R6/R7).</summary>
 public sealed class DataProtectionSettings
 {
     public const string SectionName = "DataProtection";
+
+    /// <summary>Length of every key <see cref="DerivePurposeKeys"/> returns (HMAC-SHA256 key size).</summary>
+    public const int PurposeKeyBytes = 32;
+
+    /// <summary>
+    /// Development/Test-only key material of <see cref="DerivePurposeKeys"/> when no master key is configured (startup refuses a
+    /// missing master key everywhere else), so local flavors and test hosts need no secret.
+    /// </summary>
+    private const string DevelopmentMasterKeyMaterial = "development-only-master-key-do-not-use-in-production";
 
     /// <summary>Base64 of 32 random bytes; encrypts every key at rest (AES-256-GCM). Secret provider only (OPS-08).</summary>
     public string? MasterKey { get; set; }
@@ -29,6 +41,45 @@ public sealed class DataProtectionSettings
     public int RotationDelaySeconds { get; set; } = 900;
 
     internal byte[]? MasterKeyBytes() => Decode(MasterKey);
+
+    /// <summary>
+    /// Keys for <paramref name="purpose"/> derived (HKDF-SHA256, the purpose as info) from the master keys: the signing key from the
+    /// current master key, the verification keys from it and from every previous master key in id order, so a master-key rotation
+    /// keeps what the retired key signed verifiable while it stays in <see cref="PreviousMasterKeys"/>. Without a master key the
+    /// current one is development-only material in Development/Test and missing elsewhere (no signing key: startup reports the
+    /// missing master key). Entries that are not 32 bytes are skipped (startup reports them too). Keys are never logged.
+    /// </summary>
+    public PurposeKeys DerivePurposeKeys(string purpose, GameServerOptions gameServer)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
+        ArgumentNullException.ThrowIfNull(gameServer);
+        var info = Encoding.UTF8.GetBytes(purpose);
+        var master = MasterKeyBytes();
+        var signing = master switch
+        {
+            { Length: 32 } => Derive(master, info),
+            null when gameServer.AllowsDevelopmentTools => Derive(Encoding.UTF8.GetBytes(DevelopmentMasterKeyMaterial), info),
+            _ => null,
+        };
+        var verification = new List<byte[]>();
+        if (signing is not null)
+        {
+            verification.Add(signing);
+        }
+
+        foreach (var (_, previous) in PreviousMasterKeys.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            if (Decode(previous) is { Length: 32 } previousKey)
+            {
+                verification.Add(Derive(previousKey, info));
+            }
+        }
+
+        return new PurposeKeys(signing, verification);
+    }
+
+    private static byte[] Derive(byte[] keyMaterial, byte[] info) =>
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, keyMaterial, PurposeKeyBytes, salt: [], info: info);
 
     internal static byte[]? Decode(string? base64)
     {
@@ -96,3 +147,9 @@ public sealed class DataProtectionSettings
         }
     }
 }
+
+/// <summary>
+/// Keys of one purpose (<see cref="DataProtectionSettings.DerivePurposeKeys"/>): <paramref name="SigningKey"/> from the current master
+/// key (null when none is configured outside Development/Test), <paramref name="VerificationKeys"/> current first, then previous.
+/// </summary>
+public sealed record PurposeKeys(byte[]? SigningKey, IReadOnlyList<byte[]> VerificationKeys);

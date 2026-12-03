@@ -48,17 +48,17 @@ public sealed class CouchbaseSessionTests(CouchbaseGameFixture fixture) : IClass
         var playerId = logins[^1].PlayerId;
         var session = (await SessionAsync(host, playerId)).ShouldNotBeNull();
         session.Content["tokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(logins[^1].SessionToken));
-        session.Content["previousTokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(logins[^2].SessionToken));
+        session.Content["previousTokenHash"].ShouldBeNull();
         session.Content["gameId"].ShouldBeNull();
 
-        // Review r1 M3: only the token right before the current one is replaced; older and forged ones are unknown.
-        foreach (var older in logins.Take(Logins - 2))
+        // Review r2 M1: every older login's token is replaced (its MAC verifies); a forged secret is unknown.
+        foreach (var older in logins.Take(Logins - 1))
         {
-            (await CodeOfAsync(host, older.SessionToken)).ShouldBe("UNAUTHENTICATED");
+            (await CodeOfAsync(host, older.SessionToken)).ShouldBe("SESSION_REPLACED");
         }
 
-        (await CodeOfAsync(host, logins[^2].SessionToken)).ShouldBe("SESSION_REPLACED");
-        (await CodeOfAsync(host, SessionTokens.New(playerId))).ShouldBe("UNAUTHENTICATED");
+        var forged = playerId + "." + System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(SessionTokens.SecretBytes));
+        (await CodeOfAsync(host, forged)).ShouldBe("UNAUTHENTICATED");
 
         // Lazy touch through the CAS replace, then logout through the CAS remove.
         Clock.Advance(TimeSpan.FromDays(2));

@@ -3,6 +3,7 @@ using GameServer.Platform;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Caching;
 using GameServer.Platform.Persistence;
+using GameServer.Platform.Web.Security;
 using GameServer.Time;
 using Microsoft.Extensions.Options;
 
@@ -17,14 +18,14 @@ public enum SessionStatus
     Valid,
 
     /// <summary>
-    /// The player's session document holds the next login's token and names this one as the token it replaced (FR-041, review
-    /// r1 M3). Only the token right before the current one gets this answer.
+    /// A token this deployment issued for the player (its MAC verifies) that the player's session document no longer holds: a later
+    /// login replaced it, however many logins ago, or it lost a concurrent login (FR-041, review r2 M1).
     /// </summary>
     Replaced,
 
     /// <summary>
-    /// Not a session token, no session document, the session expired, or a token the player's session neither holds nor
-    /// replaced (an older or a forged one: the answer must not tell that the player has a session).
+    /// Not a session token, no session document, the session expired, or a token the player's session does not hold and this
+    /// deployment did not issue (a forged one: the answer must not tell that the player has a session).
     /// </summary>
     Unknown,
 }
@@ -38,11 +39,14 @@ public sealed record SessionValidation(SessionStatus Status, SessionRecord? Sess
 }
 
 /// <summary>
-/// One session document per player (IDN-08, FG-053): key = player id, content <c>{playerId, tokenHash, previousTokenHash?, epoch,
-/// createdAtUtc, lastTouchAtUtc}</c>; a login overwrites it and keeps the hash it replaced as <c>previousTokenHash</c>, so the
-/// token right before the current one is answered as replaced and any other (older or forged) token as unknown: a forged
-/// <c>{playerId}.{random}</c> learns nothing about the player's session (review r1 M3). Sliding 30-day and absolute 90-day
-/// expiry, lazy touch, per-instance cache ≤ 60 s keyed by token hash. Tokens are never logged or stored in clear.
+/// One session document per player (IDN-08, FG-053): key = player id, content <c>{playerId, tokenHash, epoch, createdAtUtc,
+/// lastTouchAtUtc}</c>; a login overwrites it. A token the document does not hold is answered as replaced when its MAC verifies
+/// (<see cref="SessionTokens"/>: this deployment issued it for that player, so any older login's token, or the loser of concurrent
+/// logins, gets SESSION_REPLACED and no device silently logs in again over the active one), and as unknown otherwise: a forged
+/// <c>{playerId}.{random}</c> learns nothing about the player's session (review r1 M3, r2 M1). The MAC keys are derived from the
+/// Data Protection master keys (<see cref="TokenKeyPurpose"/>): signed with the current one, verified against the previous ones
+/// too. A <c>previousTokenHash</c> written by a review r1 build is ignored. Sliding 30-day and absolute 90-day expiry, lazy
+/// touch, per-instance cache ≤ 60 s keyed by token hash. Tokens and keys are never logged; tokens are never stored in clear.
 /// <c>playerId</c> stays in the content: the account purge finds <c>sessions</c> documents by that field (Remove treatment),
 /// which also covers the pre-019 documents keyed by token hash until they expire.
 /// </summary>
@@ -50,8 +54,10 @@ public sealed class SessionService
 {
     public const string Collection = "sessions";
 
+    /// <summary>HKDF info of the session-token MAC keys (<see cref="DataProtectionSettings.DerivePurposeKeys"/>).</summary>
+    public const string TokenKeyPurpose = "GameServer.Identity.SessionToken.v1";
+
     private const string TokenHashField = "tokenHash";
-    private const string PreviousTokenHashField = "previousTokenHash";
 
     /// <summary>
     /// Attempts of a login write or a logout removal against concurrent changes of the same document (another login, a touch).
@@ -64,26 +70,35 @@ public sealed class SessionService
     private readonly IClock _clock;
     private readonly IdentityOptions _options;
     private readonly ExpiringCache<string, SessionRecord> _cache;
+    private readonly PurposeKeys _tokenKeys;
 
-    public SessionService(IKeyValueStore store, IClock clock, IOptions<IdentityOptions> options)
+    public SessionService(
+        IKeyValueStore store,
+        IClock clock,
+        IOptions<IdentityOptions> options,
+        DataProtectionSettings dataProtection,
+        GameServerOptions gameServer)
     {
         _store = store;
         _clock = clock;
         _options = options.Value;
         _cache = new ExpiringCache<string, SessionRecord>(clock, TimeSpan.FromSeconds(_options.CacheSeconds));
+        _tokenKeys = dataProtection.DerivePurposeKeys(TokenKeyPurpose, gameServer);
     }
 
     public static DocumentKey KeyOf(string playerId) => new(Collection, playerId);
 
     /// <summary>
-    /// Writes the player's session for a login that raised the profile epoch to <paramref name="epoch"/>, keeping the hash of the
-    /// session it replaces as <c>previousTokenHash</c>. A stored session with a higher epoch belongs to a later login that already
-    /// won: it is kept and the returned token is never stored, so of two concurrent logins only the one with the current epoch ends
-    /// up usable (edge case "two logins at the same time"; the other token answers UNAUTHENTICATED).
+    /// Writes the player's session for a login that raised the profile epoch to <paramref name="epoch"/>. A stored session with a
+    /// higher epoch belongs to a later login that already won: it is kept and the returned token is never stored, so of two
+    /// concurrent logins only the one with the current epoch ends up usable (edge case "two logins at the same time"; the other
+    /// token answers SESSION_REPLACED, review r2 M1).
     /// </summary>
     public async Task<(string Token, DateTimeOffset ExpiresAt)> CreateAsync(string playerId, long epoch, CancellationToken cancellationToken)
     {
-        var token = SessionTokens.New(playerId);
+        var signingKey = _tokenKeys.SigningKey ?? throw new InvalidOperationException(
+            "No session token can be issued: DataProtection:MasterKey is not set (startup reports it). Fix: provide the master key through the secret provider.");
+        var token = SessionTokens.New(playerId, signingKey);
         var now = _clock.UtcNow;
         var expiresAt = ExpiresAt(now, now);
         var tokenHash = SessionTokens.HashOf(token);
@@ -96,15 +111,14 @@ public sealed class SessionService
                 return (token, expiresAt);
             }
 
-            var document = new JsonObject { ["playerId"] = playerId, [TokenHashField] = tokenHash };
-            if (existing is not null && HashAt(existing.Content, TokenHashField) is { } replacedHash)
+            var document = new JsonObject
             {
-                document[PreviousTokenHashField] = replacedHash;
-            }
-
-            document["epoch"] = epoch;
-            document["createdAtUtc"] = AggregateDocumentSerializer.FormatTime(now);
-            document["lastTouchAtUtc"] = AggregateDocumentSerializer.FormatTime(now);
+                ["playerId"] = playerId,
+                [TokenHashField] = tokenHash,
+                ["epoch"] = epoch,
+                ["createdAtUtc"] = AggregateDocumentSerializer.FormatTime(now),
+                ["lastTouchAtUtc"] = AggregateDocumentSerializer.FormatTime(now),
+            };
             var written = existing is null
                 ? await _store.InsertAsync(key, document, expiresAt - now, cancellationToken)
                 : await _store.ReplaceAsync(existing, document, expiresAt - now, cancellationToken);
@@ -120,8 +134,8 @@ public sealed class SessionService
 
     /// <summary>
     /// <see cref="SessionStatus.Valid"/> with the session when the token is the player's current one and has not expired (sliding
-    /// or absolute); <see cref="SessionStatus.Replaced"/> when the player's document names it as the token the current one
-    /// replaced (constant-time compares); otherwise Unknown.
+    /// or absolute); <see cref="SessionStatus.Replaced"/> when the player has a session that holds another token and this one's MAC
+    /// verifies (constant-time compares); otherwise Unknown.
     /// </summary>
     public async Task<SessionValidation> ValidateAsync(string token, CancellationToken cancellationToken)
     {
@@ -142,9 +156,7 @@ public sealed class SessionService
 
             if (!SessionTokens.HashesEqual(storedHash, tokenHash))
             {
-                return HashAt(document.Content, PreviousTokenHashField) is { } previousHash && SessionTokens.HashesEqual(previousHash, tokenHash)
-                    ? SessionValidation.Replaced
-                    : SessionValidation.Unknown;
+                return SessionTokens.IsIssuedWith(token, _tokenKeys.VerificationKeys) ? SessionValidation.Replaced : SessionValidation.Unknown;
             }
 
             record = new SessionRecord(

@@ -4,9 +4,12 @@ using System.Text.Json.Nodes;
 using GameServer.Modules.Identity;
 using GameServer.Modules.Identity.Protocol.V1;
 using GameServer.Platform.Persistence;
+using GameServer.Platform.Testing;
+using GameServer.Platform.Web.Security;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Shouldly;
 
 namespace GameServer.Platform.Web.Tests;
@@ -37,9 +40,22 @@ public sealed class SessionDocumentTests
     /// <summary>A token as <c>v0.7.0</c> issued it: 256 random bits in unpadded base64url, no player id.</summary>
     private static string OldFormatToken() => System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
 
-    /// <summary>Review r1 M3: only the token right before the current one is answered as replaced; older ones are unknown.</summary>
+    /// <summary>
+    /// A well-formed token of <paramref name="playerId"/> with a random secret: a forgery, or a token a review r1 build issued
+    /// (never shipped) — its MAC does not verify.
+    /// </summary>
+    private static string ForgedToken(string playerId) =>
+        playerId + "." + System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(SessionTokens.SecretBytes));
+
+    private static DataProtectionSettings MasterKeys(string current, string currentId = "k1", Dictionary<string, string>? previous = null) =>
+        new() { MasterKey = current, MasterKeyId = currentId, PreviousMasterKeys = previous ?? [] };
+
+    private static SessionService Sessions(InMemoryDocumentStore store, FakeClock clock, DataProtectionSettings keys) =>
+        new(store, clock, Options.Create(new IdentityOptions()), keys, new GameServerOptions { DeploymentEnvironment = "Production" });
+
+    /// <summary>Review r2 M1: every older login's token answers SESSION_REPLACED, not only the one right before the current one.</summary>
     [Fact]
-    public async Task Five_logins_leave_one_document_and_only_the_last_token_works()
+    public async Task Five_logins_leave_one_document_and_every_older_token_answers_session_replaced()
     {
         await using var host = await SampleTestHost.StartAsync();
         var localId = IdentityHttp.NewLocalId();
@@ -56,21 +72,19 @@ public sealed class SessionDocumentTests
         var session = SessionsOf(host, playerId).ShouldHaveSingleItem();
         session.Key.ShouldBe(SessionService.KeyOf(playerId));
         session.Content.Select(p => p.Key).Order(StringComparer.Ordinal).ToArray()
-            .ShouldBe(new[] { "createdAtUtc", "epoch", "lastTouchAtUtc", "playerId", "previousTokenHash", "tokenHash" });
+            .ShouldBe(new[] { "createdAtUtc", "epoch", "lastTouchAtUtc", "playerId", "tokenHash" });
         session.Content["tokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(tokens[^1]));
-        session.Content["previousTokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(tokens[^2]));
 
-        foreach (var older in tokens.Take(Logins - 2))
+        foreach (var older in tokens.Take(Logins - 1))
         {
-            (await CodeOfAsync(host, older)).ShouldBe("UNAUTHENTICATED");
+            (await CodeOfAsync(host, older)).ShouldBe("SESSION_REPLACED");
         }
 
-        (await CodeOfAsync(host, tokens[^2])).ShouldBe("SESSION_REPLACED");
         (await CodeOfAsync(host, tokens[^1])).ShouldBe("OK");
     }
 
     [Fact]
-    public async Task Token_carries_the_player_id_and_256_random_bits()
+    public async Task Token_carries_the_player_id_and_a_32_byte_secret()
     {
         await using var host = await SampleTestHost.StartAsync();
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
@@ -155,9 +169,9 @@ public sealed class SessionDocumentTests
     }
 
     /// <summary>
-    /// Review r1 M3: a forged <c>{playerId}.{random}</c> answers like a token of a player without a session, so the answer does
-    /// not disclose whether the player has one (before: SESSION_REPLACED for a player with a session, a presence oracle); also
-    /// after a second login, when the session names a replaced token.
+    /// Review r1 M3, r2 M1: a forged <c>{playerId}.{random}</c> (its MAC does not verify) answers like a token of a player without a
+    /// session, so the answer does not disclose whether the player has one (a presence oracle); also after a second login, and for
+    /// a genuine secret moved onto another player's id (the MAC covers the player id).
     /// </summary>
     [Fact]
     public async Task A_forged_secret_answers_unauthenticated_whether_or_not_the_player_has_a_session()
@@ -166,31 +180,85 @@ public sealed class SessionDocumentTests
         var localId = IdentityHttp.NewLocalId();
         var secret = IdentityHttp.NewSecret();
         var first = await host.Client().LoginAsync(localId, secret);
+        var other = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
 
-        (await CodeOfAsync(host, SessionTokens.New(first.PlayerId))).ShouldBe("UNAUTHENTICATED");
-        (await CodeOfAsync(host, SessionTokens.New(PlayerIds.New()))).ShouldBe("UNAUTHENTICATED");
+        (await CodeOfAsync(host, ForgedToken(first.PlayerId))).ShouldBe("UNAUTHENTICATED");
+        (await CodeOfAsync(host, ForgedToken(PlayerIds.New()))).ShouldBe("UNAUTHENTICATED");
 
         var second = await host.Client().LoginAsync(localId, secret);
-        (await CodeOfAsync(host, SessionTokens.New(first.PlayerId))).ShouldBe("UNAUTHENTICATED");
+        (await CodeOfAsync(host, ForgedToken(first.PlayerId))).ShouldBe("UNAUTHENTICATED");
+        (await CodeOfAsync(host, other.PlayerId + first.SessionToken[PlayerIds.Length..])).ShouldBe("UNAUTHENTICATED");
         (await CodeOfAsync(host, first.SessionToken)).ShouldBe("SESSION_REPLACED");
         (await CodeOfAsync(host, second.SessionToken)).ShouldBe("OK");
+        (await CodeOfAsync(host, other.SessionToken)).ShouldBe("OK");
     }
 
-    /// <summary>Review r1 M3: a token two logins old is unknown (UNAUTHENTICATED), the one right before the current one replaced.</summary>
+    /// <summary>
+    /// Review r2 M1: a device idle while the player logged in on other devices several times still answers SESSION_REPLACED (with
+    /// only the previous token remembered it answered UNAUTHENTICATED, and the client's re-login silently took the session over).
+    /// </summary>
     [Fact]
-    public async Task A_token_two_logins_old_answers_unauthenticated()
+    public async Task An_idle_device_token_after_several_newer_logins_answers_session_replaced()
     {
         await using var host = await SampleTestHost.StartAsync();
         var sessions = host.Services.GetRequiredService<SessionService>();
         var playerId = PlayerIds.New();
-        var (first, _) = await sessions.CreateAsync(playerId, 1, CancellationToken.None);
+        var (idle, _) = await sessions.CreateAsync(playerId, 1, CancellationToken.None);
         var (second, _) = await sessions.CreateAsync(playerId, 2, CancellationToken.None);
         var (third, _) = await sessions.CreateAsync(playerId, 3, CancellationToken.None);
 
-        (await sessions.ValidateAsync(first, CancellationToken.None)).Status.ShouldBe(SessionStatus.Unknown);
+        (await sessions.ValidateAsync(idle, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
         (await sessions.ValidateAsync(second, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
         (await sessions.ValidateAsync(third, CancellationToken.None)).Status.ShouldBe(SessionStatus.Valid);
-        (await CodeOfAsync(host, first)).ShouldBe("UNAUTHENTICATED");
+
+        var localId = IdentityHttp.NewLocalId();
+        var secret = IdentityHttp.NewSecret();
+        var device = await host.Client().LoginAsync(localId, secret);
+        for (var i = 0; i < 3; i++)
+        {
+            await host.Client().LoginAsync(localId, secret);
+        }
+
+        (await CodeOfAsync(host, device.SessionToken)).ShouldBe("SESSION_REPLACED");
+    }
+
+    /// <summary>
+    /// Review r2 M1: after a master-key rotation (new key current, old key in <c>PreviousMasterKeys</c>) a token signed with the old
+    /// key is still told replaced; once the old key is dropped it is unknown. New tokens are signed with the new key.
+    /// </summary>
+    [Fact]
+    public async Task A_master_key_rotation_keeps_old_tokens_classifiable_while_the_old_key_is_kept()
+    {
+        var oldKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var newKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var clock = new FakeClock();
+        var store = new InMemoryDocumentStore(clock);
+        var before = Sessions(store, clock, MasterKeys(oldKey));
+        var rotated = Sessions(store, clock, MasterKeys(newKey, "k2", new() { ["k1"] = oldKey }));
+        var oldKeyDropped = Sessions(store, clock, MasterKeys(newKey, "k2"));
+        var playerId = PlayerIds.New();
+
+        var (signedWithOld, _) = await before.CreateAsync(playerId, 1, CancellationToken.None);
+        var (signedWithNew, _) = await rotated.CreateAsync(playerId, 2, CancellationToken.None);
+        var (current, _) = await rotated.CreateAsync(playerId, 3, CancellationToken.None);
+
+        (await rotated.ValidateAsync(signedWithOld, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
+        (await rotated.ValidateAsync(signedWithNew, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
+        (await rotated.ValidateAsync(current, CancellationToken.None)).Status.ShouldBe(SessionStatus.Valid);
+        (await oldKeyDropped.ValidateAsync(signedWithOld, CancellationToken.None)).Status.ShouldBe(SessionStatus.Unknown);
+        (await oldKeyDropped.ValidateAsync(signedWithNew, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
+        (await before.ValidateAsync(signedWithNew, CancellationToken.None)).Status.ShouldBe(SessionStatus.Unknown);
+    }
+
+    /// <summary>Outside Development/Test without a master key no token is issued (startup refuses that configuration first).</summary>
+    [Fact]
+    public async Task No_token_is_issued_without_a_master_key_outside_development()
+    {
+        var clock = new FakeClock();
+        var sessions = Sessions(new InMemoryDocumentStore(clock), clock, new DataProtectionSettings());
+
+        (await Should.ThrowAsync<InvalidOperationException>(() => sessions.CreateAsync(PlayerIds.New(), 1, CancellationToken.None)))
+            .Message.ShouldContain("DataProtection:MasterKey");
     }
 
     [Fact]
@@ -210,11 +278,9 @@ public sealed class SessionDocumentTests
             codes.Add(await CodeOfAsync(host, login.SessionToken));
         }
 
-        // At most the token the winner replaced answers SESSION_REPLACED; a token born replaced (a lower epoch that lost the
-        // write) or replaced twice is unknown (review r1 M3).
+        // Every loser answers SESSION_REPLACED, a token born replaced (a lower epoch that lost the write) too (review r2 M1).
         codes.Count(c => c == "OK").ShouldBe(1);
-        codes.Count(c => c == "SESSION_REPLACED").ShouldBeLessThanOrEqualTo(1);
-        codes.Count(c => c == "UNAUTHENTICATED").ShouldBe(logins.Length - 1 - codes.Count(c => c == "SESSION_REPLACED"));
+        codes.Count(c => c == "SESSION_REPLACED").ShouldBe(logins.Length - 1);
     }
 
     [Fact]
@@ -228,9 +294,9 @@ public sealed class SessionDocumentTests
         var (newer, _) = await sessions.CreateAsync(playerId, 8, CancellationToken.None);
         var (older, _) = await sessions.CreateAsync(playerId, 7, CancellationToken.None);
 
-        // The older login's token was never stored: unknown, not replaced (review r1 M3).
+        // The older login's token was never stored, yet this deployment issued it: replaced (review r2 M1).
         (await sessions.ValidateAsync(newer, CancellationToken.None)).Status.ShouldBe(SessionStatus.Valid);
-        (await sessions.ValidateAsync(older, CancellationToken.None)).Status.ShouldBe(SessionStatus.Unknown);
+        (await sessions.ValidateAsync(older, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
         host.Store.Peek(SessionService.KeyOf(playerId))!["epoch"]!.GetValue<long>().ShouldBe(8);
     }
 
