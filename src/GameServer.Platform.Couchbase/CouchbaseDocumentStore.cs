@@ -31,6 +31,9 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
 
     private const int CasRetries = 5;
 
+    /// <summary>Couchbase reads an expiry of zero as "the document never expires".</summary>
+    private static readonly TimeSpan NoExpiry = TimeSpan.Zero;
+
     public async Task<T> RunTransactionAsync<T>(Func<ITransactionContext, Task<T>> body, TransactionRunOptions options)
     {
         var cluster = await connection.GetClusterAsync();
@@ -110,31 +113,70 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     /// <summary>
     /// One sub-document mutation removes the relayed fields and sets the expiry (research R1: a transaction cannot set an expiry,
     /// this mutation of the committed receipt can). Only fields present are removed: a remove of a missing path fails the whole
-    /// mutation. A receipt with nothing left to remove is touched with the expiry (a transactional rewrite dropped it).
+    /// mutation. A receipt with nothing left to remove gets the expiry through a rewrite of its own commit time under the same CAS
+    /// (a touch has no CAS and could give the expiry to a receipt that superseded this one). Durability (review r1 M5): none for a
+    /// pending receipt, whose lost strip leaves it pending for the sweeper (consumers are idempotent, the expiry goes with the
+    /// strip); majority for a finished one (the purge's re-finish), which nothing would finish again.
     /// </summary>
-    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken) =>
+    public Task<ReceiptMarkOutcome> MarkOutboxRelayedAsync(DocumentKey receiptKey, DateTimeOffset committedAt, TimeSpan expiry, CancellationToken cancellationToken) =>
         MutateCommittedReceiptAsync(
             receiptKey,
-            content => ReceiptDocument.FieldsRemovedOnRelay(content) is { Count: > 0 } fields
-                ? specs =>
+            content =>
+            {
+                if (!ReceiptDocument.IsCommittedAt(content, committedAt))
                 {
-                    foreach (var field in fields)
-                    {
-                        specs.Remove(field);
-                    }
+                    return null;
                 }
-                : null,
-            expiry,
+
+                var fields = ReceiptDocument.FieldsRemovedOnRelay(content);
+                var durability = ReceiptDocument.IsPending(content) ? DurabilityLevel.None : DurabilityLevel.Majority;
+                if (fields.Count == 0)
+                {
+                    var committedAtUtc = content["committedAtUtc"]!.GetValue<string>();
+                    return new ReceiptMutation(specs => specs.Replace("committedAtUtc", committedAtUtc), expiry, durability);
+                }
+
+                return new ReceiptMutation(
+                    specs =>
+                    {
+                        foreach (var field in fields)
+                        {
+                            specs.Remove(field);
+                        }
+                    },
+                    expiry,
+                    durability);
+            },
             cancellationToken);
 
-    public Task MarkOutboxFailedAsync(DocumentKey receiptKey, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken cancellationToken) =>
+    /// <summary>Only on the pending receipt committed at <paramref name="committedAt"/>; clears any expiry (review r1 M1, M2).</summary>
+    public Task<ReceiptMarkOutcome> MarkOutboxFailedAsync(
+        DocumentKey receiptKey,
+        DateTimeOffset committedAt,
+        int attempts,
+        DateTimeOffset nextAttemptAt,
+        bool deadLetter,
+        CancellationToken cancellationToken) =>
         MutateCommittedReceiptAsync(
             receiptKey,
-            _ => specs => specs
-                .Upsert("outboxAttempts", attempts)
-                .Upsert("outboxNextAttemptAtUtc", AggregateDocumentSerializer.FormatTime(nextAttemptAt))
-                .Upsert("outboxDeadLetter", deadLetter),
-            expiry: null,
+            content => IsPendingCommit(content, committedAt)
+                ? new ReceiptMutation(
+                    specs => specs
+                        .Upsert("outboxAttempts", attempts)
+                        .Upsert("outboxNextAttemptAtUtc", AggregateDocumentSerializer.FormatTime(nextAttemptAt))
+                        .Upsert("outboxDeadLetter", deadLetter),
+                    NoExpiry,
+                    DurabilityLevel.Majority)
+                : null,
+            cancellationToken);
+
+    /// <summary>Rewrites <c>outboxPending = true</c> with an explicit "no expiry" under the CAS (review r1 M2).</summary>
+    public Task<ReceiptMarkOutcome> ClearPendingReceiptExpiryAsync(DocumentKey receiptKey, DateTimeOffset committedAt, CancellationToken cancellationToken) =>
+        MutateCommittedReceiptAsync(
+            receiptKey,
+            content => IsPendingCommit(content, committedAt)
+                ? new ReceiptMutation(specs => specs.Replace("outboxPending", true), NoExpiry, DurabilityLevel.Majority)
+                : null,
             cancellationToken);
 
     public async Task<IReadOnlyList<StoredDocument>> QueryPendingOutboxAsync(
@@ -355,62 +397,69 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         }
     }
 
+    private static bool IsPendingCommit(JsonObject content, DateTimeOffset committedAt) =>
+        ReceiptDocument.IsPending(content) && ReceiptDocument.IsCommittedAt(content, committedAt);
+
     /// <summary>
     /// Sub-document update of a committed receipt guarded by the CAS of a fresh read (review M2): a receipt still being
-    /// unstaged is invisible (not found) and left to the sweeper; a concurrent change retries. <paramref name="specsFor"/> sees
-    /// the content read and returns null when there is nothing to change (then only <paramref name="expiry"/>, if any, is applied).
-    /// With <paramref name="expiry"/> the document expires that long from now; without it the mutation sets none (a pending
-    /// receipt never has one: the transaction that wrote it cannot).
+    /// unstaged is invisible (not found) and left to the sweeper; a concurrent change retries. <paramref name="plan"/> sees the
+    /// content read and returns null when the receipt is not the one to change (<see cref="ReceiptMarkOutcome.Skipped"/>). The
+    /// expiry is always sent and the stored one never preserved (<c>PreserveTtl(false)</c>): <see cref="NoExpiry"/> clears it, so
+    /// what the document had before (a transactional replace may keep it) never decides (review r1 M2).
     /// </summary>
-    private async Task MutateCommittedReceiptAsync(
+    private async Task<ReceiptMarkOutcome> MutateCommittedReceiptAsync(
         DocumentKey receiptKey,
-        Func<JsonObject, Action<MutateInSpecBuilder>?> specsFor,
-        TimeSpan? expiry,
+        Func<JsonObject, ReceiptMutation?> plan,
         CancellationToken cancellationToken)
     {
         var collection = await connection.GetCollectionAsync(receiptKey.Collection);
         for (var attempt = 0; attempt < CasRetries; attempt++)
         {
             ulong cas;
-            Action<MutateInSpecBuilder>? specs;
+            ReceiptMutation? mutation;
             try
             {
                 var current = await collection.GetAsync(receiptKey.Key, new GetOptions().CancellationToken(cancellationToken));
                 cas = current.Cas;
-                specs = specsFor(current.ContentAs<JsonObject>()!);
+                mutation = plan(current.ContentAs<JsonObject>()!);
             }
             catch (CbDocumentNotFound)
             {
-                return;
+                return ReceiptMarkOutcome.Missing;
             }
 
-            if (specs is null)
+            if (mutation is not { } change)
             {
-                if (expiry is { } only)
-                {
-                    await collection.TouchAsync(receiptKey.Key, only, new TouchOptions().CancellationToken(cancellationToken));
-                }
-
-                return;
+                return ReceiptMarkOutcome.Skipped;
             }
 
-            var options = new MutateInOptions().Cas(cas).Durability(DurabilityLevel.Majority).CancellationToken(cancellationToken);
-            if (expiry is { } e)
-            {
-                options.Expiry(e);
-            }
-
+            var options = new MutateInOptions()
+                .Cas(cas)
+                .Expiry(change.Expiry)
+                .PreserveTtl(false)
+                .Durability(change.Durability)
+                .CancellationToken(cancellationToken);
             try
             {
-                await collection.MutateInAsync(receiptKey.Key, specs, options);
-                return;
+                await collection.MutateInAsync(receiptKey.Key, change.Specs, options);
+                return ReceiptMarkOutcome.Applied;
             }
             catch (CbCasMismatch)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(20 * (attempt + 1)), cancellationToken);
             }
+            catch (CbDocumentNotFound)
+            {
+                // Expired or removed between the read and the mutation.
+                return ReceiptMarkOutcome.Missing;
+            }
         }
+
+        return ReceiptMarkOutcome.Conflict;
     }
+
+    /// <summary>A receipt mutation: the sub-document specs, the document expiry to set (<see cref="NoExpiry"/> = none) and the durability.</summary>
+    private readonly record struct ReceiptMutation(Action<MutateInSpecBuilder> Specs, TimeSpan Expiry, DurabilityLevel Durability);
 
     private sealed class PagedRow
     {

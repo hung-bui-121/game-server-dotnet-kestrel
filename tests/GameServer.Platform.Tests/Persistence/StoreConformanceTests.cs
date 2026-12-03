@@ -247,7 +247,7 @@ public abstract class StoreConformanceTests
         var pending = await Store.QueryPendingOutboxAsync(before, before, 1000, CancellationToken.None);
         pending.ShouldContain(d => d.Key == key);
 
-        await Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(1), CancellationToken.None);
+        (await Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         var after = await Store.QueryPendingOutboxAsync(before, before, 1000, CancellationToken.None);
         after.ShouldNotContain(d => d.Key == key);
         (await Store.GetAsync(key, CancellationToken.None))!.Content.ContainsKey("outboxPending").ShouldBeFalse();
@@ -285,11 +285,11 @@ public abstract class StoreConformanceTests
             return true;
         }, Options);
 
-        await Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(1), CancellationToken.None);
+        (await Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         var finished = (await Store.GetAsync(key, CancellationToken.None))!.Content;
         finished.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"]);
 
-        await Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(1), CancellationToken.None);
+        (await Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         (await Store.GetAsync(key, CancellationToken.None))!.Content.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"]);
     }
 
@@ -306,11 +306,11 @@ public abstract class StoreConformanceTests
         var committedBefore = new DateTimeOffset(2000, 1, 2, 0, 0, 0, TimeSpan.Zero);
         var now = new DateTimeOffset(2000, 1, 3, 0, 0, 0, TimeSpan.Zero);
 
-        await store.MarkOutboxFailedAsync(key, 1, now.AddMinutes(5), deadLetter: false, CancellationToken.None);
+        (await store.MarkOutboxFailedAsync(key, CommittedAt, 1, now.AddMinutes(5), deadLetter: false, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         (await store.QueryPendingOutboxAsync(committedBefore, now, 1000, CancellationToken.None)).ShouldNotContain(d => d.Key == key);
         (await store.QueryPendingOutboxAsync(committedBefore, now.AddMinutes(6), 1000, CancellationToken.None)).ShouldContain(d => d.Key == key);
 
-        await store.MarkOutboxFailedAsync(key, 10, now, deadLetter: true, CancellationToken.None);
+        (await store.MarkOutboxFailedAsync(key, CommittedAt, 10, now, deadLetter: true, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         (await store.QueryPendingOutboxAsync(committedBefore, now.AddDays(1), 1000, CancellationToken.None)).ShouldNotContain(d => d.Key == key);
         var stored = (await store.GetAsync(key, CancellationToken.None))!.Content;
         stored["outboxAttempts"]!.GetValue<int>().ShouldBe(10);
@@ -318,9 +318,71 @@ public abstract class StoreConformanceTests
     }
 
     [Fact]
-    public async Task Mark_relayed_on_a_missing_receipt_is_a_no_op()
+    public async Task Receipt_marks_on_a_missing_receipt_are_no_ops()
     {
-        await Store.MarkOutboxRelayedAsync(new DocumentKey("receipts", "rcpt::missing-" + Guid.NewGuid().ToString("N")), TimeSpan.FromHours(1), CancellationToken.None);
+        var missing = new DocumentKey("receipts", "rcpt::missing-" + Guid.NewGuid().ToString("N"));
+        (await Store.MarkOutboxRelayedAsync(missing, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Missing);
+        (await Store.MarkOutboxFailedAsync(missing, CommittedAt, 1, CommittedAt, deadLetter: false, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Missing);
+        (await Store.ClearPendingReceiptExpiryAsync(missing, CommittedAt, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Missing);
+    }
+
+    /// <summary>
+    /// Review r1 M1: the inline relay and the sweeper can relay one receipt at once; a failure recorded after the other one
+    /// finished the receipt changes nothing (no attempts, no dead-letter flag on a delivered receipt).
+    /// </summary>
+    [Fact]
+    public async Task A_failure_recorded_after_the_finish_changes_nothing()
+    {
+        var key = await InsertPendingReceiptAsync();
+        (await Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
+        var finished = (await Store.GetAsync(key, CancellationToken.None))!.Content.ToJsonString();
+
+        (await Store.MarkOutboxFailedAsync(key, CommittedAt, 10, CommittedAt, deadLetter: true, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await Store.ClearPendingReceiptExpiryAsync(key, CommittedAt, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+
+        (await Store.GetAsync(key, CancellationToken.None))!.Content.ToJsonString().ShouldBe(finished);
+    }
+
+    /// <summary>
+    /// Review r1 m2: a resend after the replay window commits a new receipt under the same key; a late finish or failure of the
+    /// receipt it replaced (other commit time) leaves the new, pending one alone.
+    /// </summary>
+    [Fact]
+    public async Task Marks_of_a_superseded_receipt_leave_the_new_receipt_alone()
+    {
+        var key = await InsertPendingReceiptAsync();
+        var newer = (await Store.GetAsync(key, CancellationToken.None))!.Content.ToJsonString();
+        var older = CommittedAt.AddHours(-24);
+
+        (await Store.MarkOutboxRelayedAsync(key, older, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await Store.MarkOutboxFailedAsync(key, older, 10, CommittedAt, deadLetter: true, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await Store.ClearPendingReceiptExpiryAsync(key, older, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+
+        (await Store.GetAsync(key, CancellationToken.None))!.Content.ToJsonString().ShouldBe(newer);
+        (await Store.ClearPendingReceiptExpiryAsync(key, CommittedAt, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
+        (await Store.GetAsync(key, CancellationToken.None))!.Content.ToJsonString().ShouldBe(newer);
+    }
+
+    /// <summary>Commit time of the receipts these tests insert (<c>committedAtUtc</c> 2000-01-01T00:00:00.000Z).</summary>
+    protected static readonly DateTimeOffset CommittedAt = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>A pending receipt committed at <see cref="CommittedAt"/> with one outbox entry, inserted by a transaction.</summary>
+    protected async Task<DocumentKey> InsertPendingReceiptAsync()
+    {
+        var key = new DocumentKey("receipts", "rcpt::conf-" + Guid.NewGuid().ToString("N"));
+        var receipt = new JsonObject
+        {
+            ["requestId"] = "r-1",
+            ["committedAtUtc"] = "2000-01-01T00:00:00.000Z",
+            ["outbox"] = new JsonArray(new JsonObject { ["entryId"] = "x:0", ["kind"] = "k", ["payload"] = null }),
+            ["outboxPending"] = true,
+        };
+        await Store.RunTransactionAsync(async tx =>
+        {
+            await tx.InsertAsync(key, receipt);
+            return true;
+        }, Options);
+        return key;
     }
 
     [Fact]

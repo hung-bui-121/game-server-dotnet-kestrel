@@ -21,6 +21,25 @@ public sealed class StoredDocument(DocumentKey key, JsonObject content, object? 
 
 public sealed record TransactionRunOptions(TimeSpan Expiration);
 
+/// <summary>What a receipt mutation outside a transaction did (<see cref="ITransactionalDocumentStore.MarkOutboxRelayedAsync"/> and the others).</summary>
+public enum ReceiptMarkOutcome
+{
+    /// <summary>The mutation was applied.</summary>
+    Applied,
+
+    /// <summary>No receipt under the key: it expired, was purged, or its commit is not visible yet.</summary>
+    Missing,
+
+    /// <summary>
+    /// Nothing to do on the stored receipt: it is not the one the caller holds (a later commit superseded it), or the mutation
+    /// needs a pending receipt and another relay finished it meanwhile.
+    /// </summary>
+    Skipped,
+
+    /// <summary>The receipt changed under the CAS at every attempt; nothing was changed.</summary>
+    Conflict,
+}
+
 /// <summary>
 /// Minimal transactional document store used by the command runner (research R3).
 /// Only <c>GameServer.Platform</c> may write <c>pa_*</c> and <c>receipts</c> through it (CMD-05).
@@ -47,14 +66,34 @@ public interface ITransactionalDocumentStore
     /// <summary>
     /// Finishes a committed receipt whose outbox was delivered (slice 019 FR-003), guarded by the CAS of a fresh read: removes
     /// the fields <see cref="Commands.ReceiptDocument.FieldsRemovedOnRelay"/> lists and sets the document expiry to
-    /// <paramref name="expiry"/> from now, in one mutation. A receipt with nothing left to remove only gets the expiry: a
-    /// transactional rewrite of a finished receipt (the account purge's anonymization) drops the expiry, as transactions cannot
-    /// write one. A missing receipt, or one not visible yet (commit not fully unstaged), is left for the sweeper.
+    /// <paramref name="expiry"/> from now, in one mutation. A receipt with nothing left to remove only gets the expiry (a
+    /// transactional rewrite of a finished receipt, the account purge's anonymization, may have dropped it). Only the receipt
+    /// committed at <paramref name="committedAt"/> is changed: a receipt that superseded it under the same key (a resend after
+    /// the replay window) is <see cref="ReceiptMarkOutcome.Skipped"/> (review r1 m2).
     /// </summary>
-    Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken);
+    Task<ReceiptMarkOutcome> MarkOutboxRelayedAsync(DocumentKey receiptKey, DateTimeOffset committedAt, TimeSpan expiry, CancellationToken cancellationToken);
 
-    /// <summary>Records a failed relay: attempts, next attempt time and dead-letter flag (CAS-guarded like above).</summary>
-    Task MarkOutboxFailedAsync(DocumentKey receiptKey, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken cancellationToken);
+    /// <summary>
+    /// Records a failed relay (attempts, next attempt time, dead-letter flag) on the receipt committed at
+    /// <paramref name="committedAt"/> while it is still pending; a receipt another relay finished meanwhile, or one that
+    /// superseded it, is <see cref="ReceiptMarkOutcome.Skipped"/> (review r1 M1). The mutation sets "no expiry" explicitly: a
+    /// pending or dead-lettered receipt never expires (review r1 M2).
+    /// </summary>
+    Task<ReceiptMarkOutcome> MarkOutboxFailedAsync(
+        DocumentKey receiptKey,
+        DateTimeOffset committedAt,
+        int attempts,
+        DateTimeOffset nextAttemptAt,
+        bool deadLetter,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Removes any expiry from the receipt committed at <paramref name="committedAt"/> while it is still pending. The command
+    /// runner calls it right after a commit that replaced an older, finished receipt under the same key (a resend after the replay
+    /// window, before that receipt expired): whether a transactional replace keeps the old document expiry is store-specific,
+    /// and the new receipt must not expire before its outbox is delivered (review r1 M2).
+    /// </summary>
+    Task<ReceiptMarkOutcome> ClearPendingReceiptExpiryAsync(DocumentKey receiptKey, DateTimeOffset committedAt, CancellationToken cancellationToken);
 
     /// <summary>
     /// Receipts with <c>outboxPending = true</c>, not dead-lettered, committed before <paramref name="committedBefore"/>

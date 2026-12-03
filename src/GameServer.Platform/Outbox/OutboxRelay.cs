@@ -50,6 +50,13 @@ public interface IOutboxRelay
     /// returns false and logs when the store refused.
     /// </summary>
     Task<bool> TryRefinishAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Clears any expiry of a just committed receipt that replaced an older, finished receipt under the same key (a resend after
+    /// the replay window): the transactional replace may keep the old document expiry, and the new receipt must stay until its
+    /// relay finishes it (slice 019 review r1 M2). Best effort: logs when the store refused.
+    /// </summary>
+    Task KeepPendingAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken);
 }
 
 public sealed class OutboxRelay : IOutboxRelay
@@ -129,10 +136,10 @@ public sealed class OutboxRelay : IOutboxRelay
             return false;
         }
 
+        ReceiptMarkOutcome outcome;
         try
         {
-            await _store.MarkOutboxRelayedAsync(receiptKey, RemainingRetention(receipt), cancellationToken);
-            return true;
+            outcome = await _store.MarkOutboxRelayedAsync(receiptKey, receipt.CommittedAt, RemainingRetention(receipt), cancellationToken);
         }
         catch (Exception ex)
         {
@@ -140,20 +147,83 @@ public sealed class OutboxRelay : IOutboxRelay
             _logger.LogWarning(ex, "Could not mark receipt {ReceiptId} relayed; the sweeper will retry.", receipt.ReceiptId);
             return false;
         }
+
+        switch (outcome)
+        {
+            case ReceiptMarkOutcome.Applied:
+                return true;
+            case ReceiptMarkOutcome.Skipped:
+                // Every entry was delivered; the receipt under the key now belongs to a later commit, which its own relay finishes.
+                _logger.LogDebug("Receipt {ReceiptId} was superseded by a later commit before it was marked relayed.", receipt.ReceiptId);
+                return true;
+            case ReceiptMarkOutcome.Missing:
+                _logger.LogDebug("Receipt {ReceiptId} was not found when marked relayed (expired, purged or not visible yet).", receipt.ReceiptId);
+                return false;
+            default:
+                _metrics.OutboxRelayFailed("mark_relayed");
+                _logger.LogWarning("Receipt {ReceiptId} kept changing while it was marked relayed; the sweeper will retry.", receipt.ReceiptId);
+                return false;
+        }
     }
 
     public async Task<bool> TryRefinishAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken)
     {
+        ReceiptMarkOutcome outcome;
         try
         {
-            await _store.MarkOutboxRelayedAsync(receiptKey, RemainingRetention(receipt), cancellationToken);
-            return true;
+            outcome = await _store.MarkOutboxRelayedAsync(receiptKey, receipt.CommittedAt, RemainingRetention(receipt), cancellationToken);
         }
         catch (Exception ex)
         {
             _metrics.OutboxRelayFailed("mark_relayed");
-            _logger.LogError(ex, "Could not set the expiry of rewritten receipt {ReceiptId} again; it stays until removed by hand.", receipt.ReceiptId);
+            _logger.LogError(
+                ex,
+                "Could not set the expiry of rewritten receipt {ReceiptId} again; it may stay without one until removed by hand.",
+                receipt.ReceiptId);
             return false;
+        }
+
+        switch (outcome)
+        {
+            case ReceiptMarkOutcome.Applied:
+                return true;
+            case ReceiptMarkOutcome.Missing:
+                // Expired (or removed) since the rewrite: nothing is left to expire.
+                _logger.LogDebug("Rewritten receipt {ReceiptId} was gone before its expiry was set again.", receipt.ReceiptId);
+                return true;
+            case ReceiptMarkOutcome.Skipped:
+                _logger.LogDebug("Rewritten receipt {ReceiptId} was superseded by a later commit; that receipt's relay sets its expiry.", receipt.ReceiptId);
+                return true;
+            default:
+                _metrics.OutboxRelayFailed("mark_relayed");
+                _logger.LogError(
+                    "Rewritten receipt {ReceiptId} kept changing while its expiry was set again; it may stay without one until removed by hand.",
+                    receipt.ReceiptId);
+                return false;
+        }
+    }
+
+    public async Task KeepPendingAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken)
+    {
+        ReceiptMarkOutcome outcome;
+        try
+        {
+            outcome = await _store.ClearPendingReceiptExpiryAsync(receiptKey, receipt.CommittedAt, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Could not clear the expiry receipt {ReceiptId} may have kept from the receipt it superseded; it may expire before its relay.",
+                receipt.ReceiptId);
+            return;
+        }
+
+        if (outcome == ReceiptMarkOutcome.Conflict)
+        {
+            _logger.LogError(
+                "Receipt {ReceiptId} kept changing while the expiry it may have kept from the receipt it superseded was cleared; it may expire before its relay.",
+                receipt.ReceiptId);
         }
     }
 
@@ -167,24 +237,40 @@ public sealed class OutboxRelay : IOutboxRelay
         return remaining < MinimumExpiry ? MinimumExpiry : remaining;
     }
 
-    /// <summary>Exponential backoff per receipt so failing receipts never block newer ones (review M1).</summary>
+    /// <summary>
+    /// Exponential backoff per receipt so failing receipts never block newer ones (review M1). Recorded only while the receipt is
+    /// still pending (slice 019 review r1 M1): the inline relay and the sweeper can relay one receipt at the same time, and a
+    /// late failure must not put attempts, a next attempt time or a dead-letter flag on a receipt the other one finished.
+    /// </summary>
     private async Task RecordFailureAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken)
     {
         var attempts = receipt.OutboxAttempts + 1;
         var delaySeconds = Math.Min(_settings.MaxRetryDelaySeconds, _settings.RetryDelaySeconds * Math.Pow(2, attempts - 1));
         var deadLetter = attempts >= _settings.MaxRelayAttempts;
+        ReceiptMarkOutcome outcome;
         try
         {
-            await _store.MarkOutboxFailedAsync(receiptKey, attempts, _clock.UtcNow.AddSeconds(delaySeconds), deadLetter, cancellationToken);
-            if (deadLetter)
-            {
-                _metrics.OutboxDeadLettered();
-                _logger.LogError("Receipt {ReceiptId} dead-lettered after {Attempts} relay attempts.", receipt.ReceiptId, attempts);
-            }
+            outcome = await _store.MarkOutboxFailedAsync(
+                receiptKey, receipt.CommittedAt, attempts, _clock.UtcNow.AddSeconds(delaySeconds), deadLetter, cancellationToken);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not record relay failure of receipt {ReceiptId}.", receipt.ReceiptId);
+            return;
+        }
+
+        switch (outcome)
+        {
+            case ReceiptMarkOutcome.Applied when deadLetter:
+                _metrics.OutboxDeadLettered();
+                _logger.LogError("Receipt {ReceiptId} dead-lettered after {Attempts} relay attempts.", receipt.ReceiptId, attempts);
+                break;
+            case ReceiptMarkOutcome.Skipped or ReceiptMarkOutcome.Missing:
+                _logger.LogDebug("Relay failure of receipt {ReceiptId} not recorded: it was finished, superseded or removed meanwhile.", receipt.ReceiptId);
+                break;
+            case ReceiptMarkOutcome.Conflict:
+                _logger.LogWarning("Could not record relay failure of receipt {ReceiptId}: it kept changing.", receipt.ReceiptId);
+                break;
         }
     }
 }

@@ -78,27 +78,55 @@ public sealed class InMemoryPersistenceSeamTests
         (await _store.InsertIfAbsentAsync(Doc, new JsonObject { ["v"] = 2 }, CancellationToken.None)).ShouldBeFalse();
         _persistence.Calls.Count.ShouldBe(1);
 
-        _store.Seed(Receipt, new JsonObject { ["outboxPending"] = true });
+        var committedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        _store.Seed(Receipt, new JsonObject { ["outboxPending"] = true, ["committedAtUtc"] = "2026-01-01T00:00:00.000Z" });
         _persistence.Calls.Count.ShouldBe(2);
 
-        await _store.MarkOutboxFailedAsync(Receipt, 1, _clock.UtcNow, deadLetter: false, CancellationToken.None);
+        (await _store.MarkOutboxFailedAsync(Receipt, committedAt, 1, _clock.UtcNow, deadLetter: false, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         _persistence.Calls[2].ShouldHaveSingleItem().Content!["outboxAttempts"]!.GetValue<int>().ShouldBe(1);
 
         // Slice 019 FR-003: the relayed fields go and the persisted change carries the expiry.
-        await _store.MarkOutboxRelayedAsync(Receipt, TimeSpan.FromHours(25), CancellationToken.None);
+        (await _store.MarkOutboxRelayedAsync(Receipt, committedAt, TimeSpan.FromHours(25), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         var relayed = _persistence.Calls[3].ShouldHaveSingleItem();
         relayed.Content!.ContainsKey("outboxPending").ShouldBeFalse();
         relayed.Content.ContainsKey("outboxAttempts").ShouldBeFalse();
         relayed.ExpiresAt.ShouldBe(_clock.UtcNow + TimeSpan.FromHours(25));
 
-        // A missing receipt is no change; a finished one only gets its expiry again (a transactional rewrite drops it).
-        await _store.MarkOutboxRelayedAsync(new DocumentKey("receipts", "rcpt::missing"), TimeSpan.FromHours(25), CancellationToken.None);
+        // A missing receipt, a failure recorded after the finish (review r1 M1) and another commit time (review r1 m2) are no change;
+        // a finished one only gets its expiry again (a transactional rewrite may drop it).
+        (await _store.MarkOutboxRelayedAsync(new DocumentKey("receipts", "rcpt::missing"), committedAt, TimeSpan.FromHours(25), CancellationToken.None))
+            .ShouldBe(ReceiptMarkOutcome.Missing);
+        (await _store.MarkOutboxFailedAsync(Receipt, committedAt, 10, _clock.UtcNow, deadLetter: true, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await _store.MarkOutboxRelayedAsync(Receipt, committedAt.AddHours(-24), TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await _store.ClearPendingReceiptExpiryAsync(Receipt, committedAt, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
         _persistence.Calls.Count.ShouldBe(4);
         _clock.Advance(TimeSpan.FromHours(1));
-        await _store.MarkOutboxRelayedAsync(Receipt, TimeSpan.FromHours(24), CancellationToken.None);
+        await _store.MarkOutboxRelayedAsync(Receipt, committedAt, TimeSpan.FromHours(24), CancellationToken.None);
         var refinished = _persistence.Calls[4].ShouldHaveSingleItem();
         refinished.Content!.ToJsonString().ShouldBe(relayed.Content.ToJsonString());
         refinished.ExpiresAt.ShouldBe(relayed.ExpiresAt);
+    }
+
+    /// <summary>Review r1 m6: expired entries leave memory and the persistence on a write once the sweep interval passed.</summary>
+    [Fact]
+    public async Task Expired_entries_are_removed_from_the_persistence_on_a_later_write()
+    {
+        var other = new DocumentKey("docs", "b");
+        await Kv.InsertAsync(Doc, new JsonObject { ["v"] = 1 }, TimeSpan.FromSeconds(10), CancellationToken.None);
+        await Kv.InsertAsync(other, new JsonObject { ["v"] = 2 }, null, CancellationToken.None);
+        _persistence.Calls.Clear();
+
+        // Expired, but the interval since the first write's pass has not passed: nothing is persisted yet.
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        (await _store.InsertIfAbsentAsync(new DocumentKey("docs", "c"), new JsonObject(), CancellationToken.None)).ShouldBeTrue();
+        _persistence.Calls.ShouldHaveSingleItem().ShouldHaveSingleItem().Key.Key.ShouldBe("c");
+
+        _clock.Advance(InMemoryDocumentStore.ExpiredEntrySweepInterval);
+        (await _store.InsertIfAbsentAsync(new DocumentKey("docs", "d"), new JsonObject(), CancellationToken.None)).ShouldBeTrue();
+        _persistence.Calls.Count.ShouldBe(3);
+        _persistence.Calls[1].ShouldHaveSingleItem().ShouldBe(new DocumentChange(Doc, null, null));
+        _persistence.Calls[2].ShouldHaveSingleItem().Key.Key.ShouldBe("d");
+        _store.Peek(other).ShouldNotBeNull();
     }
 
     [Fact]

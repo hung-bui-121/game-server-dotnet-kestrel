@@ -117,6 +117,61 @@ public sealed class ReceiptRetentionTests
         Receipt(h, again.ReceiptId!).ShouldNotBeNull();
     }
 
+    /// <summary>
+    /// Review r1 M2: a resend after the replay window but before the receipt expired replaces it in a transaction, which may keep
+    /// the old expiry (the store is told to keep it here). The runner clears it, so the new pending receipt outlives the old
+    /// expiry until its relay finishes it with its own.
+    /// </summary>
+    [Fact]
+    public async Task A_receipt_that_supersedes_an_expiring_one_stays_until_its_relay()
+    {
+        using var h = new RunnerHarness(o => o.Outbox.InlineRelayEnabled = false);
+        h.Store.TransactionalReplaceKeepsExpiry = true;
+        var requestId = Guid.NewGuid().ToString("D");
+        var first = await h.RunAsync(IncrementHandler.Operation, new IncrementCommand(5, null), requestId: requestId);
+        h.Clock.Advance(TimeSpan.FromSeconds(11));
+        (await h.Sweeper.SweepOnceAsync(CancellationToken.None)).ShouldBe(1);
+        h.Clock.Advance(TimeSpan.FromHours(24.5) - TimeSpan.FromSeconds(11));
+
+        var again = await h.RunAsync(IncrementHandler.Operation, new IncrementCommand(5, null), requestId: requestId);
+
+        again.Replayed.ShouldBeFalse();
+        again.ReceiptId.ShouldBe(first.ReceiptId);
+        h.Clock.Advance(TimeSpan.FromHours(1));
+        Receipt(h, again.ReceiptId!).ShouldNotBeNull()["outboxPending"]!.GetValue<bool>().ShouldBeTrue();
+        (await h.Sweeper.SweepOnceAsync(CancellationToken.None)).ShouldBe(1);
+        Receipt(h, again.ReceiptId!)!.ContainsKey("outboxPending").ShouldBeFalse();
+        h.Clock.Advance(TimeSpan.FromHours(24) - JustBefore);
+        Receipt(h, again.ReceiptId!).ShouldNotBeNull();
+        h.Clock.Advance(JustBefore);
+        Receipt(h, again.ReceiptId!).ShouldBeNull();
+    }
+
+    /// <summary>Review r1 M1: a failure recorded by a slow relay after the sweeper finished the receipt changes nothing.</summary>
+    [Fact]
+    public async Task A_late_relay_failure_does_not_dead_letter_a_finished_receipt()
+    {
+        using var h = new RunnerHarness(o =>
+        {
+            o.Outbox.InlineRelayEnabled = false;
+            o.Outbox.MaxRelayAttempts = 1;
+        });
+        var execution = await h.RunAsync("probe.outboxflood", 3);
+        var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
+        var stale = ReceiptDocument.FromStored((await h.Store.GetAsync(key, CancellationToken.None))!);
+
+        // Another relay delivered and finished it (the sweeper of another instance with a probe_log consumer).
+        (await h.Store.MarkOutboxRelayedAsync(key, stale.CommittedAt, TimeSpan.FromHours(25), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
+        var finished = Receipt(h, execution.ReceiptId!)!.ToJsonString();
+
+        // This relay has no probe_log consumer: its delivery fails on the last allowed attempt.
+        (await h.Relay.TryRelayAsync(key, stale, CancellationToken.None)).ShouldBeFalse();
+
+        Receipt(h, execution.ReceiptId!)!.ToJsonString().ShouldBe(finished);
+        h.Clock.Advance(TimeSpan.FromHours(25));
+        Receipt(h, execution.ReceiptId!).ShouldBeNull();
+    }
+
     [Fact]
     public async Task A_dead_lettered_receipt_keeps_its_outbox_and_never_expires()
     {

@@ -40,6 +40,10 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     private readonly IClock _clock = clock ?? new SystemClock();
     private HashSet<string>? _collections;
     private long _versionSequence;
+    private DateTimeOffset _nextExpiredEntrySweep = DateTimeOffset.MinValue;
+
+    /// <summary>Store time between two removals of expired entries (<see cref="RemoveExpiredIfDue"/>).</summary>
+    internal static readonly TimeSpan ExpiredEntrySweepInterval = TimeSpan.FromMinutes(1);
 
     public Task<Page> QueryPageAsync(PagedQuery query, CancellationToken cancellationToken)
     {
@@ -125,26 +129,39 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
-    public Task MarkOutboxFailedAsync(DocumentKey receiptKey, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken cancellationToken)
-    {
-        EnsureOpen();
-        lock (_lock)
+    /// <summary>Like Couchbase: only on the pending receipt committed at <paramref name="committedAt"/>, and the entry keeps no expiry.</summary>
+    public Task<ReceiptMarkOutcome> MarkOutboxFailedAsync(
+        DocumentKey receiptKey,
+        DateTimeOffset committedAt,
+        int attempts,
+        DateTimeOffset nextAttemptAt,
+        bool deadLetter,
+        CancellationToken cancellationToken) =>
+        MutateReceipt(receiptKey, stored =>
         {
-            if (Live(receiptKey) is { } entry)
+            if (!IsPendingCommit(stored, committedAt))
             {
-                var content = Clone(entry.Content);
-                content["outboxAttempts"] = attempts;
-                content["outboxNextAttemptAtUtc"] = AggregateDocumentSerializer.FormatTime(nextAttemptAt);
-                content["outboxDeadLetter"] = deadLetter;
-                PersistOne(receiptKey, content, entry.ExpiresAt);
-                _documents[receiptKey] = new Entry(content, ++_versionSequence, entry.ExpiresAt);
+                return null;
             }
 
-            return Task.CompletedTask;
-        }
-    }
+            var content = Clone(stored);
+            content["outboxAttempts"] = attempts;
+            content["outboxNextAttemptAtUtc"] = AggregateDocumentSerializer.FormatTime(nextAttemptAt);
+            content["outboxDeadLetter"] = deadLetter;
+            return (content, null);
+        });
+
+    /// <summary>Like Couchbase: the pending receipt committed at <paramref name="committedAt"/> loses any expiry.</summary>
+    public Task<ReceiptMarkOutcome> ClearPendingReceiptExpiryAsync(DocumentKey receiptKey, DateTimeOffset committedAt, CancellationToken cancellationToken) =>
+        MutateReceipt(receiptKey, stored => IsPendingCommit(stored, committedAt) ? (Clone(stored), null) : null);
 
     public StoreFaultInjector Faults { get; } = new();
+
+    /// <summary>
+    /// Test knob (slice 019 review r1 M2): a transactional replace keeps the expiry of the document it replaces, as a store may do
+    /// (unverified for Couchbase). Off by default: a transactional write leaves no expiry.
+    /// </summary>
+    internal bool TransactionalReplaceKeepsExpiry { get; set; }
 
     /// <summary>Number of transaction attempts started (including retries).</summary>
     public int TransactionAttempts { get; private set; }
@@ -220,8 +237,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
 
             var stored = Clone(content);
             var expiresAt = ExpiresAt(expiry);
-            PersistOne(key, stored, expiresAt);
-            _documents[key] = new Entry(stored, ++_versionSequence, expiresAt);
+            Write(key, stored, expiresAt);
             return Task.FromResult(true);
         }
     }
@@ -240,8 +256,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
 
             var stored = Clone(content);
             var expiresAt = ExpiresAt(expiry);
-            PersistOne(existing.Key, stored, expiresAt);
-            _documents[existing.Key] = new Entry(stored, ++_versionSequence, expiresAt);
+            Write(existing.Key, stored, expiresAt);
             return Task.FromResult(true);
         }
     }
@@ -255,8 +270,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
             // An expired entry still in memory still has a file: its removal is persisted too.
             if (_documents.ContainsKey(key))
             {
-                PersistOne(key, null, null);
-                _documents.Remove(key);
+                Write(key, null, null);
             }
 
             return Task.CompletedTask;
@@ -275,8 +289,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
                 return Task.FromResult(false);
             }
 
-            PersistOne(existing.Key, null, null);
-            _documents.Remove(existing.Key);
+            Write(existing.Key, null, null);
             return Task.FromResult(true);
         }
     }
@@ -303,35 +316,57 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
             }
 
             var stored = Clone(content);
-            PersistOne(key, stored, null);
-            _documents[key] = new Entry(stored, ++_versionSequence, null);
+            Write(key, stored, null);
             return Task.FromResult(true);
         }
     }
 
     /// <summary>
-    /// Like Couchbase (one CAS sub-document mutation, or a touch when nothing is left to remove): the relayed fields go and the
-    /// entry gets its expiry. A transactional commit writes no expiry here either (<see cref="TryCommit"/>).
+    /// Like Couchbase (one CAS sub-document mutation): the relayed fields go and the entry gets its expiry, also when nothing is
+    /// left to remove. A receipt that superseded the one relayed is left alone. A transactional commit writes no expiry here
+    /// (<see cref="TryCommit"/>).
     /// </summary>
-    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken)
+    public Task<ReceiptMarkOutcome> MarkOutboxRelayedAsync(DocumentKey receiptKey, DateTimeOffset committedAt, TimeSpan expiry, CancellationToken cancellationToken) =>
+        MutateReceipt(receiptKey, stored =>
+        {
+            if (!ReceiptDocument.IsCommittedAt(stored, committedAt))
+            {
+                return null;
+            }
+
+            var content = Clone(stored);
+            foreach (var field in ReceiptDocument.FieldsRemovedOnRelay(stored))
+            {
+                content.Remove(field);
+            }
+
+            return (content, ExpiresAt(expiry));
+        });
+
+    private static bool IsPendingCommit(JsonObject stored, DateTimeOffset committedAt) =>
+        ReceiptDocument.IsPending(stored) && ReceiptDocument.IsCommittedAt(stored, committedAt);
+
+    /// <summary>
+    /// The in-memory counterpart of Couchbase's CAS-guarded receipt mutation (the lock replaces the CAS): <paramref name="plan"/>
+    /// returns the new content and absolute expiry (null = none), or null to leave the receipt alone.
+    /// </summary>
+    private Task<ReceiptMarkOutcome> MutateReceipt(DocumentKey receiptKey, Func<JsonObject, (JsonObject Content, DateTimeOffset? ExpiresAt)?> plan)
     {
         EnsureOpen();
         lock (_lock)
         {
-            if (Live(receiptKey) is { } entry)
+            if (Live(receiptKey) is not { } entry)
             {
-                var content = Clone(entry.Content);
-                foreach (var field in ReceiptDocument.FieldsRemovedOnRelay(entry.Content))
-                {
-                    content.Remove(field);
-                }
-
-                var expiresAt = ExpiresAt(expiry);
-                PersistOne(receiptKey, content, expiresAt);
-                _documents[receiptKey] = new Entry(content, ++_versionSequence, expiresAt);
+                return Task.FromResult(ReceiptMarkOutcome.Missing);
             }
 
-            return Task.CompletedTask;
+            if (plan(entry.Content) is not { } change)
+            {
+                return Task.FromResult(ReceiptMarkOutcome.Skipped);
+            }
+
+            Write(receiptKey, change.Content, change.ExpiresAt);
+            return Task.FromResult(ReceiptMarkOutcome.Applied);
         }
     }
 
@@ -342,6 +377,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         {
             IReadOnlyList<StoredDocument> result = _documents
                 .Where(d => d.Key.Collection == "receipts"
+                            && IsLive(d.Value)
                             && d.Value.Content["outboxPending"]?.GetValue<bool>() == true
                             && d.Value.Content["outboxDeadLetter"]?.GetValue<bool>() != true
                             && (d.Value.Content["outboxNextAttemptAtUtc"]?.GetValue<string>() is not { } next
@@ -363,8 +399,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         lock (_lock)
         {
             var stored = Clone(content);
-            PersistOne(key, stored, null);
-            _documents[key] = new Entry(stored, ++_versionSequence, null);
+            Write(key, stored, null);
         }
     }
 
@@ -434,9 +469,60 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
-    /// <summary>Persists one change before it becomes visible; a no-op without persistence (allocates nothing then).</summary>
-    private void PersistOne(DocumentKey key, JsonObject? content, DateTimeOffset? expiresAt) =>
+    /// <summary>
+    /// Applies one change (null content = removal), persisted before it becomes visible (a no-op without persistence). Expired
+    /// entries are removed first when <see cref="ExpiredEntrySweepInterval"/> has passed (caller holds the lock).
+    /// </summary>
+    private void Write(DocumentKey key, JsonObject? content, DateTimeOffset? expiresAt)
+    {
+        RemoveExpiredIfDue();
         _persistence?.Persist([new DocumentChange(key, content, expiresAt)]);
+        if (content is null)
+        {
+            _documents.Remove(key);
+        }
+        else
+        {
+            _documents[key] = new Entry(content, ++_versionSequence, expiresAt);
+        }
+    }
+
+    /// <summary>
+    /// Removes the expired entries from memory and from the persistence, at most once per <see cref="ExpiredEntrySweepInterval"/>
+    /// of store time, on a write (review r1 m6): an expired entry is invisible at once, and a host running for days would otherwise
+    /// keep every expired receipt and session in memory and, with the file store, on disk until its next start. A removal the
+    /// persistence refuses is left for the next pass or the next start (<c>FileStoreLoader</c> drops expired files); it never fails
+    /// the write that triggered the pass (caller holds the lock).
+    /// </summary>
+    private void RemoveExpiredIfDue()
+    {
+        var now = _clock.UtcNow;
+        if (now < _nextExpiredEntrySweep)
+        {
+            return;
+        }
+
+        _nextExpiredEntrySweep = now + ExpiredEntrySweepInterval;
+        var expired = _documents.Where(d => !IsLive(d.Value)).Select(d => d.Key).ToArray();
+        if (expired.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _persistence?.Persist(expired.Select(k => new DocumentChange(k, null, null)).ToArray());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        foreach (var key in expired)
+        {
+            _documents.Remove(key);
+        }
+    }
 
     private StoredDocument? ReadCommitted(DocumentKey key) =>
         Live(key) is { } entry ? new StoredDocument(key, Clone(entry.Content), entry.Version) : null;
@@ -449,22 +535,14 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
-    /// <summary>Entry that has not expired; expired entries are removed (caller holds the lock).</summary>
+    /// <summary>
+    /// Entry that has not expired (caller holds the lock). An expired entry stays until <see cref="RemoveExpiredIfDue"/> removes it
+    /// from memory and from the persistence together.
+    /// </summary>
     private Entry? Live(DocumentKey key)
     {
         EnsureCollection(key);
-        if (!_documents.TryGetValue(key, out var entry))
-        {
-            return null;
-        }
-
-        if (entry.ExpiresAt is { } expiresAt && expiresAt <= _clock.UtcNow)
-        {
-            _documents.Remove(key);
-            return null;
-        }
-
-        return entry;
+        return _documents.TryGetValue(key, out var entry) && IsLive(entry) ? entry : null;
     }
 
     /// <summary>Expiry check without removal (safe while enumerating the documents).</summary>
@@ -501,11 +579,12 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
                 }
             }
 
+            RemoveExpiredIfDue();
             if (_persistence is not null && attempt.Writes.Count > 0)
             {
                 try
                 {
-                    _persistence.Persist(attempt.Writes.Select(w => new DocumentChange(w.Key, w.Value.Content, null)).ToArray());
+                    _persistence.Persist(attempt.Writes.Select(w => new DocumentChange(w.Key, w.Value.Content, CommittedExpiry(w.Key, w.Value))).ToArray());
                 }
                 catch (Exception ex)
                 {
@@ -522,7 +601,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
                 }
                 else
                 {
-                    _documents[key] = new Entry(write.Content, ++_versionSequence, null);
+                    _documents[key] = new Entry(write.Content, ++_versionSequence, CommittedExpiry(key, write));
                 }
             }
 
@@ -531,6 +610,10 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     }
 
     private static JsonObject Clone(JsonObject content) => (JsonObject)content.DeepClone();
+
+    /// <summary>Expiry of a committed transactional write: none, or the replaced entry's with <see cref="TransactionalReplaceKeepsExpiry"/>.</summary>
+    private DateTimeOffset? CommittedExpiry(DocumentKey key, PendingWrite write) =>
+        TransactionalReplaceKeepsExpiry && write.ExpectedVersion != 0 && _documents.TryGetValue(key, out var replaced) ? replaced.ExpiresAt : null;
 
     private sealed record Entry(JsonObject Content, long Version, DateTimeOffset? ExpiresAt);
 

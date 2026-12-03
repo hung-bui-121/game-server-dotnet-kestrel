@@ -11,11 +11,17 @@ namespace GameServer.Platform.Couchbase.IntegrationTests;
 /// <summary>
 /// Slice 019 T006, VERIFY research R1 (FR-003, FR-004): a receipt committed by a transaction (which cannot set an expiry) is
 /// finished by one sub-document mutation that removes the relay fields and sets the document expiry; Couchbase then serves the
-/// expiry on a read and drops the document once it is reached. A dead letter keeps no expiry.
+/// expiry on a read and drops the document once it is reached. A dead letter keeps no expiry. Review r1 M2: what the code relies
+/// on is asserted, not reported: every receipt mutation sends its expiry (zero = none, the stored one never preserved), so a
+/// failure mark and the supersede path clear an expiry the receipt carries, and a re-finish sets it again whatever a
+/// transactional replace did to it.
 /// </summary>
 public sealed class CouchbaseReceiptExpiryTests(CouchbaseFixture fixture) : IClassFixture<CouchbaseFixture>
 {
     private static readonly TransactionRunOptions Transaction = new(TimeSpan.FromSeconds(10));
+
+    /// <summary>Commit time of <see cref="PendingReceipt"/>.</summary>
+    private static readonly DateTimeOffset CommittedAt = new(2026, 11, 2, 10, 0, 0, TimeSpan.Zero);
 
     /// <summary>Longest wait for an expired document to read as missing (the expiry is checked on access).</summary>
     private static readonly TimeSpan ExpiryDeadline = TimeSpan.FromSeconds(20);
@@ -78,7 +84,7 @@ public sealed class CouchbaseReceiptExpiryTests(CouchbaseFixture fixture) : ICla
         (await ExpiryOfAsync(key)).ShouldBeNull();
 
         var marked = DateTime.UtcNow;
-        await fixture.Store.MarkOutboxRelayedAsync(key, TimeSpan.FromSeconds(3), CancellationToken.None);
+        (await fixture.Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromSeconds(3), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
 
         var expiry = (await ExpiryOfAsync(key)).ShouldNotBeNull();
         expiry.ShouldBeInRange(marked.AddSeconds(1), marked.AddSeconds(6));
@@ -108,7 +114,8 @@ public sealed class CouchbaseReceiptExpiryTests(CouchbaseFixture fixture) : ICla
         var key = NewKey();
         await InsertInTransactionAsync(key, PendingReceipt(key));
 
-        await fixture.Store.MarkOutboxFailedAsync(key, 10, DateTimeOffset.UtcNow, deadLetter: true, CancellationToken.None);
+        (await fixture.Store.MarkOutboxFailedAsync(key, CommittedAt, 10, DateTimeOffset.UtcNow, deadLetter: true, CancellationToken.None))
+            .ShouldBe(ReceiptMarkOutcome.Applied);
 
         (await ExpiryOfAsync(key)).ShouldBeNull();
         var stored = (await fixture.Store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull().Content;
@@ -117,9 +124,66 @@ public sealed class CouchbaseReceiptExpiryTests(CouchbaseFixture fixture) : ICla
     }
 
     /// <summary>
-    /// A later transactional rewrite of a finished receipt (the account purge's anonymization) may drop its expiry, as a
-    /// transaction cannot write one; marking it relayed again (nothing left to remove: a touch) sets it back. What the replace
-    /// itself did is reported, not asserted: the purge sets the expiry again either way.
+    /// Review r1 M2 (a): a sub-document mutation that sends "no expiry" (zero, <c>PreserveTtl(false)</c>) clears an expiry the
+    /// document carries, so a failure mark on a pending receipt that inherited one (supersede path) leaves it without any.
+    /// </summary>
+    [Fact]
+    public async Task A_failure_mark_clears_an_expiry_the_pending_receipt_carries()
+    {
+        fixture.RequireCouchbase();
+        var key = NewKey();
+        await InsertInTransactionAsync(key, PendingReceipt(key));
+        await TouchAsync(key, TimeSpan.FromHours(1));
+        (await ExpiryOfAsync(key)).ShouldNotBeNull();
+
+        (await fixture.Store.MarkOutboxFailedAsync(key, CommittedAt, 2, DateTimeOffset.UtcNow, deadLetter: false, CancellationToken.None))
+            .ShouldBe(ReceiptMarkOutcome.Applied);
+
+        (await ExpiryOfAsync(key)).ShouldBeNull();
+    }
+
+    /// <summary>
+    /// Review r1 M2 (b), M1, m2: a resend after the replay window replaces a finished, expiring receipt in a transaction. Whatever
+    /// the replace did to the old expiry (reported), the runner's follow-up clears it, and a late finish or failure of the
+    /// replaced receipt (its own commit time) changes nothing on the new one.
+    /// </summary>
+    [Fact]
+    public async Task A_receipt_that_supersedes_an_expiring_one_keeps_no_expiry()
+    {
+        fixture.RequireCouchbase();
+        var key = NewKey();
+        await InsertInTransactionAsync(key, PendingReceipt(key));
+        (await fixture.Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
+        (await ExpiryOfAsync(key)).ShouldNotBeNull();
+
+        var newer = CommittedAt.AddHours(24.5);
+        await fixture.Store.RunTransactionAsync(async tx =>
+        {
+            var current = (await tx.GetManyAsync([key])).Single().ShouldNotBeNull();
+            var superseding = PendingReceipt(key);
+            superseding["committedAtUtc"] = "2026-11-03T10:30:00.000Z";
+            await tx.ReplaceAsync(current, superseding);
+            return true;
+        }, Transaction);
+        var inherited = await ExpiryOfAsync(key);
+        TestContext.Current.SendDiagnosticMessage($"Expiry after a transactional replace: {(inherited is null ? "none" : inherited.Value.ToString("O"))}.");
+
+        (await fixture.Store.ClearPendingReceiptExpiryAsync(key, newer, CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
+        (await ExpiryOfAsync(key)).ShouldBeNull();
+
+        (await fixture.Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromSeconds(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await fixture.Store.MarkOutboxFailedAsync(key, CommittedAt, 10, DateTimeOffset.UtcNow, deadLetter: true, CancellationToken.None))
+            .ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await ExpiryOfAsync(key)).ShouldBeNull();
+        var stored = (await fixture.Store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull().Content;
+        stored["outboxPending"]!.GetValue<bool>().ShouldBeTrue();
+        stored["outboxDeadLetter"]!.GetValue<bool>().ShouldBeFalse();
+    }
+
+    /// <summary>
+    /// A later transactional rewrite of a finished receipt (the account purge's anonymization) may keep or drop its expiry (what
+    /// it did is reported); re-finishing it (nothing left to remove: a rewrite of its commit time under the CAS) sets the expiry
+    /// the purge asks for either way, and a failure mark recorded late on the finished receipt changes nothing (review r1 M1).
     /// </summary>
     [Fact]
     public async Task A_transactionally_rewritten_finished_receipt_gets_its_expiry_back()
@@ -127,7 +191,7 @@ public sealed class CouchbaseReceiptExpiryTests(CouchbaseFixture fixture) : ICla
         fixture.RequireCouchbase();
         var key = NewKey();
         await InsertInTransactionAsync(key, PendingReceipt(key));
-        await fixture.Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(1), CancellationToken.None);
+        (await fixture.Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         (await ExpiryOfAsync(key)).ShouldNotBeNull();
 
         await fixture.Store.RunTransactionAsync(async tx =>
@@ -143,9 +207,20 @@ public sealed class CouchbaseReceiptExpiryTests(CouchbaseFixture fixture) : ICla
         TestContext.Current.SendDiagnosticMessage($"Expiry after a transactional replace: {(afterReplace is null ? "none" : afterReplace.Value.ToString("O"))}.");
 
         var marked = DateTime.UtcNow;
-        await fixture.Store.MarkOutboxRelayedAsync(key, TimeSpan.FromHours(2), CancellationToken.None);
+        (await fixture.Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(2), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
 
         (await ExpiryOfAsync(key)).ShouldNotBeNull().ShouldBeInRange(marked.AddHours(2).AddSeconds(-5), marked.AddHours(2).AddSeconds(5));
         (await fixture.Store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull().Content["playerId"]!.GetValue<string>().ShouldBe("anon_1");
+
+        (await fixture.Store.MarkOutboxFailedAsync(key, CommittedAt, 10, DateTimeOffset.UtcNow, deadLetter: true, CancellationToken.None))
+            .ShouldBe(ReceiptMarkOutcome.Skipped);
+        (await ExpiryOfAsync(key)).ShouldNotBeNull().ShouldBeInRange(marked.AddHours(2).AddSeconds(-5), marked.AddHours(2).AddSeconds(5));
+        (await fixture.Store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull().Content.ContainsKey("outboxDeadLetter").ShouldBeFalse();
+    }
+
+    private async Task TouchAsync(DocumentKey key, TimeSpan expiry)
+    {
+        var collection = await fixture.CollectionAsync(key.Collection);
+        await collection.TouchAsync(key.Key, expiry);
     }
 }

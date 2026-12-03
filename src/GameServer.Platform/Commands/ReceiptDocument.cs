@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -135,6 +136,30 @@ public sealed class ReceiptDocument
 
         // A finished receipt has no relay field left; legacy fields alone never make it unfinished.
         return fields.Any(f => RelayFields.Contains(f, StringComparer.Ordinal)) ? fields : [];
+    }
+
+    /// <summary>True while <paramref name="stored"/> still waits for its relay (<c>outboxPending = true</c>, dead letters included).</summary>
+    public static bool IsPending(JsonObject stored)
+    {
+        ArgumentNullException.ThrowIfNull(stored);
+        return stored["outboxPending"] is JsonValue pending && pending.GetValueKind() == JsonValueKind.True;
+    }
+
+    /// <summary>
+    /// True when <paramref name="stored"/> is the receipt committed at <paramref name="committedAt"/>: a later command with the same
+    /// receipt id (a resend after the replay window) replaces the document with another commit time (review r1 m2).
+    /// </summary>
+    public static bool IsCommittedAt(JsonObject stored, DateTimeOffset committedAt)
+    {
+        ArgumentNullException.ThrowIfNull(stored);
+        return stored["committedAtUtc"] is JsonValue value
+               && value.GetValueKind() == JsonValueKind.String
+               && DateTimeOffset.TryParse(
+                   value.GetValue<string>(),
+                   CultureInfo.InvariantCulture,
+                   DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                   out var storedAt)
+               && storedAt == committedAt;
     }
 }
 

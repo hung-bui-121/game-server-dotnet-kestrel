@@ -47,11 +47,20 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
     public Task<bool> InsertIfAbsentAsync(DocumentKey key, JsonObject content, CancellationToken cancellationToken) =>
         inner.InsertIfAbsentAsync(key, content, cancellationToken);
 
-    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken) =>
-        inner.MarkOutboxRelayedAsync(receiptKey, expiry, cancellationToken);
+    public Task<ReceiptMarkOutcome> MarkOutboxRelayedAsync(DocumentKey receiptKey, DateTimeOffset committedAt, TimeSpan expiry, CancellationToken cancellationToken) =>
+        inner.MarkOutboxRelayedAsync(receiptKey, committedAt, expiry, cancellationToken);
 
-    public Task MarkOutboxFailedAsync(DocumentKey receiptKey, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken cancellationToken) =>
-        inner.MarkOutboxFailedAsync(receiptKey, attempts, nextAttemptAt, deadLetter, cancellationToken);
+    public Task<ReceiptMarkOutcome> MarkOutboxFailedAsync(
+        DocumentKey receiptKey,
+        DateTimeOffset committedAt,
+        int attempts,
+        DateTimeOffset nextAttemptAt,
+        bool deadLetter,
+        CancellationToken cancellationToken) =>
+        inner.MarkOutboxFailedAsync(receiptKey, committedAt, attempts, nextAttemptAt, deadLetter, cancellationToken);
+
+    public Task<ReceiptMarkOutcome> ClearPendingReceiptExpiryAsync(DocumentKey receiptKey, DateTimeOffset committedAt, CancellationToken cancellationToken) =>
+        inner.ClearPendingReceiptExpiryAsync(receiptKey, committedAt, cancellationToken);
 
     public Task<IReadOnlyList<StoredDocument>> QueryPendingOutboxAsync(DateTimeOffset committedBefore, DateTimeOffset now, int limit, CancellationToken cancellationToken) =>
         inner.QueryPendingOutboxAsync(committedBefore, now, limit, cancellationToken);

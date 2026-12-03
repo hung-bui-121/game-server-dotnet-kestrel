@@ -258,6 +258,13 @@ public sealed class CommandRunner(
             metrics.AggregateWritten(write.Before.Descriptor.AggregateId, write.SizeBytes, write.SizeBytes >= write.Before.Descriptor.WarnBytes);
         }
 
+        if (result.Superseded)
+        {
+            // The replaced receipt was finished and expiring; the transaction cannot say whether its replace kept that expiry,
+            // and the new receipt must stay until its relay finishes it (slice 019 review r1 M2).
+            await relay.KeepPendingAsync(receiptKey, receipt, CancellationToken.None);
+        }
+
         // Every receipt goes through the relay, also one without entries: it sets the expiry (slice 019 FR-004).
         if (options.Outbox.InlineRelayEnabled)
         {
@@ -382,7 +389,7 @@ public sealed class CommandRunner(
             await tx.ReplaceAsync(receiptDocument, receiptJson);
         }
 
-        return AttemptResult.Commit(receipt, receiptSize, writes, resultBytes);
+        return AttemptResult.Commit(receipt, receiptSize, writes, resultBytes, superseded: receiptDocument is not null);
     }
 
     /// <summary>
@@ -524,10 +531,13 @@ public sealed class CommandRunner(
 
         public byte[] ResultBytes { get; private init; } = [];
 
+        /// <summary>The commit replaced an existing receipt (outside the replay window) instead of inserting one.</summary>
+        public bool Superseded { get; private init; }
+
         public static AttemptResult Replay(ReceiptDocument committed) => new() { AlreadyCommitted = committed };
 
-        public static AttemptResult Commit(ReceiptDocument receipt, int size, IReadOnlyList<AggregateWrite> writes, byte[] result) =>
-            new() { Receipt = receipt, ReceiptSize = size, Writes = writes, ResultBytes = result };
+        public static AttemptResult Commit(ReceiptDocument receipt, int size, IReadOnlyList<AggregateWrite> writes, byte[] result, bool superseded) =>
+            new() { Receipt = receipt, ReceiptSize = size, Writes = writes, ResultBytes = result, Superseded = superseded };
     }
 
     /// <summary>
