@@ -468,7 +468,7 @@ khi biến môi trường ghi đè) → startup fail; dùng biến môi trườn
 
 | Mục | Giá trị (semantic với client) |
 | --- | --- |
-| Phạm vi | Endpoint có `GateMetadata`: mọi Player API + login. GM, health, Dev không bị chặn. Chạy **trước** authentication |
+| Phạm vi | Endpoint có `GateMetadata`: mọi Player API + login + endpoint Dev (từ slice 021: ở Staging + công tắc mọi player gọi được). GM, health không bị chặn. Chạy **trước** authentication |
 | Bảo trì | 503 `MAINTENANCE`, details `message`, `expectedEndUtc` (ISO UTC); `retryAfterMs` = thời gian tới giờ dự kiến (30 s … 1 h), không có giờ → 300 000 |
 | Phiên bản | Header `X-Platform` (so khớp không phân biệt hoa thường) có `minVersion` → `X-Client-Version` (`a.b[.c[.d]]`, số) nhỏ hơn, thiếu hoặc sai → 426 `UPDATE_REQUIRED`, details `minClientVersion`, `updateUrl`. Thiếu `X-Platform` hoặc platform không có minimum → không kiểm phiên bản. Bảo trì ưu tiên |
 | Cache | `GameServer:Gate:CacheSeconds` (mặc định 10, tối đa 10) per instance; instance xử lý thay đổi áp dụng ngay (thay đổi xảy ra trong lúc đang đọc không bị mất); lỗi đọc store → giữ bản cũ (fail-open, log Warning); lần đọc đầu lỗi → cho qua và thử lại sau 1 s; đồng hồ lùi → coi như hết hạn |
@@ -921,7 +921,8 @@ macOS/Linux, IDE, điện thoại thật qua `-Lan`, Unity E2E trên 5080.
 | Production hoặc deployment khác Development/Test/Staging + công tắc bật | lỗi khởi động một dòng `[deployment] GameServer:Staging:AllowCheatModule is true in deployment environment '<env>' …` (mọi chế độ: serve, `--provision`, `--export-wire-contract`, `--check-config`) |
 | Development/Test + công tắc | bỏ qua, không lỗi (Dev luôn được phép) |
 | Vẫn chỉ Development/Test | xác thực thử nghiệm (SEC-16), seed staff GM và đăng nhập GM local, trang GM OpenAPI / `gm.ui`, verifier IAP giả, pepper và master key dev, store InMemory/File — mỗi mục có test ở Staging + công tắc (`StagingCheatSwitchTests`) |
-| Audit | mọi command Dev đã commit (mọi môi trường) ghi event analytics `dev_command` v1 (mục 18) |
+| Audit | mọi command Dev đã commit (mọi môi trường) ghi event analytics `dev_command` v1 (mục 18). Staging + công tắc mà analytics không hoạt động (`GameServer:Analytics:Enabled=false` hoặc không có sink) → lỗi khởi động `[deployment] GameServer:Staging:AllowCheatModule is true … but analytics is not active …` (serve và `--check-config`; review 021 M1) |
+| Endpoint Dev | mọi môi trường nhận đúng vỏ của endpoint Player: gate bảo trì / phiên bản (`GateMetadata`, `MAINTENANCE` / `UPDATE_REQUIRED`), timeout Player, limiter `gs-command`; limiter theo player của runner vẫn chạy (review 021 M2). Chỉ command Dev (`MapDevCommand`) ghi `dev_command`; route Dev khác không có audit |
 | Thông báo lỗi Dev | phần Fix nêu `GameServerOptions.AllowsDevProfile: Development/Test, flavors local and dev; Staging with GameServer:Staging:AllowCheatModule=true` |
 
 ### Không cung cấp
@@ -987,7 +988,7 @@ của deployment, theo yêu cầu owner); muốn lịch UTC dùng `{time}Utc`. M
 
 `dev_command` v1 (slice 021 FR-006; owner: `userID` = player bị tác động, `commandTime`): `commandTime`/`commandTimeUtc` (giờ commit),
 `receiptId`, `operation` (ví dụ `cheat.grant`), `actorType` (`player`, `gm`, `system`), `actorId` (chỉ khi actor khác player, ví dụ
-GM). Deployment = `gameId` + `environmentId` của envelope. Record thêm khoảng 150 byte vào receipt của command Dev (outbox).
+GM). Deployment = `gameId` + `environmentId` của envelope. Entry outbox thêm 203–222 byte vào receipt của command Dev (đo với `cheat.grant`, actor player / GM) cho tới khi relay xong.
 
 `login` (owner: `userID`, `activeTime`): `activeTime`/`activeTimeUtc` (giờ login thành công hoặc request được xác thực),
 `source` (`login` | `resume`), `provider` (chỉ `source=login`: `guest`, `pgs`, `gamecenter` hoặc provider của game),

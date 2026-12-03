@@ -9,7 +9,7 @@ namespace GameServer.Platform.Web.Validation;
 /// <summary>
 /// Inspects every mapped endpoint before traffic (SEC-08, API-02, ARC-07, SEC-09, OPS-09):
 /// exactly one security profile, versioned route, no duplicate route+method, Public only from the
-/// allowlist, Dev endpoints only where development tools are allowed (Development/Test).
+/// allowlist, Dev endpoints only where the Dev profile is allowed (Development/Test; Staging with the cheat switch).
 /// </summary>
 public static partial class EndpointSecurityValidator
 {

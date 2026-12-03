@@ -77,11 +77,17 @@ public static class ApiRouteExtensions
     /// <summary>
     /// Development-only endpoint (OPS-09): allowed only where the Dev profile is allowed (<c>GameServerOptions.AllowsDevProfile</c>:
     /// Development/Test, Staging with <c>GameServer:Staging:AllowCheatModule</c>); refused by the startup validator and the request
-    /// pipeline everywhere else.
+    /// pipeline everywhere else. It gets the Player envelope in every environment (slice 021 review M2: in Staging every player may
+    /// call it): maintenance/version gate, Player timeout and command limiter; the runner's per-player limiter applies on top.
     /// </summary>
     public static TBuilder AsDevEndpoint<TBuilder>(this TBuilder builder)
-        where TBuilder : IEndpointConventionBuilder =>
-        builder.WithMetadata(new SecurityProfileMetadata(SecurityProfile.Dev));
+        where TBuilder : IEndpointConventionBuilder
+    {
+        builder.WithMetadata(new SecurityProfileMetadata(SecurityProfile.Dev), GateMetadata.Instance);
+        builder.WithRequestTimeout(PlayerTimeoutPolicy);
+        builder.RequireRateLimiting(CommandLimiterPolicy);
+        return builder;
+    }
 
     internal static SecurityProfile? GetProfile(this Endpoint endpoint) =>
         endpoint.Metadata.GetMetadata<SecurityProfileMetadata>()?.Profile;

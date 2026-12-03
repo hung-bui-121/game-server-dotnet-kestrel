@@ -15,6 +15,7 @@ using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Sample.Counter.Adapters;
 using Shouldly;
@@ -97,6 +98,51 @@ public sealed class StagingCheatSwitchTests
 
         host.LogEntries.Count(e => e.Category == GameServerApplicationExtensions.StartupLogCategory && e.Level == LogLevel.Warning
             && e.Message.StartsWith(Warning, StringComparison.Ordinal)).ShouldBe(expected);
+    }
+
+    /// <summary>
+    /// Review M1: the <c>dev_command</c> record is the audit of a Staging cheat, so the switch needs active analytics — also in a
+    /// host without the economy module (whose ledger requirement would otherwise be the only one): disabled analytics or no sink
+    /// fails startup with one <c>[deployment]</c> line naming the switch.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Staging_with_the_switch_and_inactive_analytics_fails_startup(bool analyticsEnabled, bool withSink)
+    {
+        var ex = await Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await SampleTestHost.StartAsync(
+                modules: b => b.AddModule<IdentityModule>(),
+                settings: s =>
+                {
+                    foreach (var (key, value) in StagingSecrets.Create())
+                    {
+                        s[key] = value;
+                    }
+
+                    s["GameServer:DeploymentEnvironment"] = "Staging";
+                    s["GameServer:EnvironmentId"] = "beta";
+                    s["GameServer:Analytics:Enabled"] = analyticsEnabled ? "true" : "false";
+                    s[Switch] = "true";
+                },
+                testAuthentication: false,
+                services: services =>
+                {
+                    StagingInMemoryStore.Replace(services);
+                    if (!withSink)
+                    {
+                        services.RemoveAll<IAnalyticsSink>();
+                    }
+                },
+                storeKind: TestStoreKind.InMemory);
+        });
+
+        ex.Violations.ShouldContain(
+            $"[deployment] {Switch} is true in deployment environment 'Staging' (environment id 'beta') but analytics is not active " +
+            "(GameServer:Analytics:Enabled is false or no analytics sink is registered), so Dev commands would run without their dev_command " +
+            "audit record (FG-039). Fix: call AddAnalyticsFiles() on the game server builder (or register an IAnalyticsSink) and keep " +
+            $"GameServer:Analytics:Enabled=true, or turn {Switch} off.");
     }
 
     [Fact]

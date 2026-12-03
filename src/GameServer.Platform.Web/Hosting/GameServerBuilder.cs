@@ -315,6 +315,9 @@ public static class GameServerBuilderExtensions
         services.AddOptions<AnalyticsOptions>().BindConfiguration(AnalyticsOptions.SectionName).ValidateOnStart();
         services.AddSingleton<IValidateOptions<AnalyticsOptions>, AnalyticsOptionsValidator>();
 
+        // A Staging cheat switch needs active analytics: the dev_command record is the cheat's audit (021 review M1).
+        services.AddSingleton<IValidateOptions<AnalyticsOptions>, DevAuditAnalyticsRequirement>();
+
         // Counted from the final registrations when first resolved (after Build), so sinks added later still count and
         // deciding "active" never constructs a sink.
         services.AddSingleton(_ => new AnalyticsActivation(services.Count(d => d.ServiceType == typeof(IAnalyticsSink))));

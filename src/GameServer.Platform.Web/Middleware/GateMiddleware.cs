@@ -203,7 +203,10 @@ public sealed class StoreGateEvaluator(IKeyValueStore store, IClock clock, GameS
     }
 }
 
-/// <summary>Runs before authentication on gated endpoints (Player API and login); GM, health and Dev keep working.</summary>
+/// <summary>
+/// Runs before authentication on gated endpoints (Player API, login and Dev endpoints, which every Staging player may call with the
+/// cheat switch on, slice 021 review M2); GM and health keep working.
+/// </summary>
 public sealed class GateMiddleware(RequestDelegate next, IGateEvaluator evaluator, ErrorResponseWriter writer)
 {
     public async Task InvokeAsync(HttpContext context)

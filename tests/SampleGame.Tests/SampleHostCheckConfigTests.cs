@@ -29,6 +29,32 @@ public sealed class SampleHostCheckConfigTests(ITestOutputHelper log)
         error.ShouldBeEmpty();
     }
 
+    /// <summary>Review M1: the Staging cheat switch with analytics off is reported by the config check too (exit 1, one line).</summary>
+    [Fact]
+    public async Task The_staging_cheat_switch_without_active_analytics_exits_1()
+    {
+        var environment = new Dictionary<string, string>
+        {
+            ["GameServer__Staging__AllowCheatModule"] = "true",
+            ["GameServer__Analytics__Enabled"] = "false",
+        };
+
+        var (code, output, error, _) = await RunAsync("Beta", environment, "--check-config");
+
+        code.ShouldBe(HostExitCodes.InvalidConfiguration, output + error);
+        error.ShouldContain(" - [deployment] GameServer:Staging:AllowCheatModule is true in deployment environment 'Staging' (environment id 'beta') but analytics is not active");
+        output.ShouldNotContain("Config check: OK");
+    }
+
+    [Fact]
+    public async Task The_staging_cheat_switch_with_active_analytics_passes_the_check()
+    {
+        var (code, output, error, _) = await RunAsync("Beta", new Dictionary<string, string> { ["GameServer__Staging__AllowCheatModule"] = "true" }, "--check-config");
+
+        code.ShouldBe(HostExitCodes.Ok, output + error);
+        output.ShouldContain("Config check: OK (");
+    }
+
     [Fact]
     public async Task A_faulty_config_root_given_as_the_path_exits_1_with_the_report()
     {
@@ -43,7 +69,13 @@ public sealed class SampleHostCheckConfigTests(ITestOutputHelper log)
         output.ShouldNotContain("Now listening on");
     }
 
-    private static async Task<(int Code, string Output, string Error, TimeSpan Elapsed)> RunAsync(string flavor, params string[] args)
+    private static Task<(int Code, string Output, string Error, TimeSpan Elapsed)> RunAsync(string flavor, params string[] args) =>
+        RunAsync(flavor, new Dictionary<string, string>(), args);
+
+    private static async Task<(int Code, string Output, string Error, TimeSpan Elapsed)> RunAsync(
+        string flavor,
+        IReadOnlyDictionary<string, string> environment,
+        params string[] args)
     {
         var start = new ProcessStartInfo(FileStoreProcessKillTests.DotnetHost())
         {
@@ -64,6 +96,11 @@ public sealed class SampleHostCheckConfigTests(ITestOutputHelper log)
         foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("Couchbase__", StringComparison.OrdinalIgnoreCase)).ToArray())
         {
             start.Environment.Remove(key);
+        }
+
+        foreach (var (key, value) in environment)
+        {
+            start.Environment[key] = value;
         }
 
         var watch = Stopwatch.StartNew();
