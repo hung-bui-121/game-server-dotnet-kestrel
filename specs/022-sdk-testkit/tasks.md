@@ -284,3 +284,6 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   HTTP 200 rule, so only these two needed a new rule. Tests: `CommandRunnerTests.Commit_with_a_runner_rejection_code_…` (both codes,
   nothing written) and the kit's `CommandContextDoubleTests.Check_commit_refuses_a_commit_with_a_runner_rejection_code`. BC-6 in
   the release draft (no known caller); docs: PCR platform §3 row, module-authoring, consumer guide §9.
+- [x] Review r1 verification: Release `--no-incremental` build 0 warnings / 0 errors at `c406f8c`; full suite in-memory 3523 / 3390
+  passed / 0 failed / 133 skipped, File 3523 / 3390 / 0 / 133 (first run each; +39 tests over phase 6). Unity-define compile check
+  of the Unity files re-run: OK. No flaky test. Re-review (T063) left to the owner.

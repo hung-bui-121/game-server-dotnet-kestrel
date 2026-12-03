@@ -255,11 +255,27 @@ results here.
 
 | Item | Result (2026-12-03) |
 | --- | --- |
-| Release build `--no-incremental` | 0 warnings, 0 errors |
-| Full suite, in-memory | 3484 total, 3351 passed, 0 failed, 133 skipped (baseline 3370 / 3237 / 133) |
-| Full suite, `GAMESERVER_TEST_STORE=File` | 3484 total, 3351 passed, 0 failed, 133 skipped |
-| `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests | 99 / 99 passed |
-| Unity-define compile check of the changed Unity files (C# 9, netstandard2.1, `UNITY_5_3_OR_NEWER`, stub `UnityEngine`) | OK (phase 3; not part of the suite) |
+| Release build `--no-incremental` (after review r1, `c406f8c`) | 0 warnings, 0 errors |
+| Full suite, in-memory (after review r1) | 3523 total, 3390 passed, 0 failed, 133 skipped (before r1: 3484 / 3351 / 133; baseline 3370 / 3237 / 133) |
+| Full suite, `GAMESERVER_TEST_STORE=File` (after review r1) | 3523 total, 3390 passed, 0 failed, 133 skipped |
+| `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests (before r1, `b7d0df4`) | 99 / 99 passed; not re-run after r1 (no script or architecture input changed; the regular Architecture.Tests run 99 / 89 / 10) |
+| Unity-define compile check of the changed Unity files (C# 9, netstandard2.1, `UNITY_5_3_OR_NEWER`, stub `UnityEngine`) | OK (phase 3, re-run after review r1; not part of the suite) |
+
+## Review r1 (2026-12-03, CONDITIONAL → fixed in `401716a`, `c406f8c`)
+
+| Finding | Fix |
+| --- | --- |
+| C1 `IsDefinitelyNotCommitted` described the last attempt only | whole-call meaning: `GameServerError.EarlierAttemptMayHaveCommitted`; pending entry kept after an uncertain attempt (BC-5); `WholeCallCommitTests` |
+| M1 "business codes never commit" | sentence replaced; `CommandResult<T>.Committed` (non-empty `ReceiptId`); unit + sample-game `BATTLE_EXPIRED` test |
+| M2 throwing `HandlerFailed` subscriber broke the batch and escaped | each subscriber guarded in `SectionStore` and `GameServerClient`; login and committed-command tests |
+| m1 "a retried first login stays new" | "…unless another login of the same identity committed in between", XML and every table copy |
+| m2 login table rows | unreadable initializer aggregate = mapping only; provider claim failure = mapping only |
+| m3 guest 409 retries used up the login rate budget | at most `MaxLoginConflictRetries` (2) per call; BC-3 updated; tests |
+| m4 `PreviewCommit(outcome)` without encoder | `CommitPreview.OutputLimitsChecked` |
+| m5 "exactly the factory's exception message" | "the message passed to the `ArgumentException`" |
+| m6 second half of an interleaved read | rechecks open / unavailable; test |
+| m7 release draft counts and example | 21 test files; `STORE_UNAVAILABLE` login example dropped |
+| m8 guard list hand-written; committable "not committed" codes | code sets discovered by reflection (+ non-vacuous check); `AGGREGATE_TOO_LARGE` / `COMMAND_OUTPUT_TOO_LARGE` refused at commit (BC-6) |
 
 ### VERIFY on Couchbase (round gate, T062 — not run: no Couchbase or Docker on the build machine)
 
