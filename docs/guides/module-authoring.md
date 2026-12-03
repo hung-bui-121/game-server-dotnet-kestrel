@@ -340,7 +340,9 @@ services.AddAggregateWireMapper<MyState, Wire.MyState>("mything", ToWire, o => o
 - Overload một kiểu `AddAggregateWireMapper<TState>(id, Func<TState, IMessage>)` đã obsolete (CS0618 = lỗi build với
   `TreatWarningsAsErrors`): section vẫn chạy nhưng có Warning lúc startup và Unity không có parser.
 - Một aggregate một mapper: đăng ký lần hai cùng id → startup fail. Game thay mapper của framework bằng
-  `ConfigureExtensions(e => e.ReplaceWireMapper<TState, TWire>(id, map, o => …))` (mục 6).
+  `ConfigureExtensions(e => e.ReplaceWireMapper<TState, TWire>(id, map, o => …))` (mục 6). Mapper thay **thừa hưởng** các member
+  hidden của mapper bị thay (gộp với `o.Hidden(…)` của nó): quên khai lại thì `Ban`/`Deleted`/`Identities` của `profile` vẫn bị bỏ
+  khỏi state người chơi khác trong query; map một member hidden thừa hưởng lên wire thì conformance check báo.
 
 ### 5.3 Kiểm tra endpoint lúc startup
 

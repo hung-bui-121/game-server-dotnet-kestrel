@@ -813,8 +813,10 @@ services.AddAggregateWireMapper<CardState, Wire.CardState>(FixtureModuleDefiniti
   replacement **must keep the message** of the mapper it replaces (`TWire`): the Unity client parses the section with that
   message's parser (for a framework section, the one in the package), so another message fails startup with
   `[aggregate wallet] ReplaceWireMapper must keep gameserver.economy.v1.WalletState; a new payload needs a new aggregate (FG-021).`
-  A new payload needs a new client-visible aggregate of the game. Conformance of an override is checked by
-  `WireConformance.CheckAll` on the built host only (section 5.5).
+  A new payload needs a new client-visible aggregate of the game. The replacement **inherits the hidden members** of the
+  mapper it replaces, joined with its own `o.Hidden(…)` (`profile` keeps `Ban`, `Deleted` and `Identities` hidden from other
+  players' queries even when the override forgets them); mapping an inherited hidden member onto the wire is reported by the
+  conformance check. Conformance of an override is checked by `WireConformance.CheckAll` on the built host only (section 5.5).
 
 ### 10.3 Generator config — `wiregen.json`
 
@@ -2103,7 +2105,7 @@ routes.MapPlayerQuery<StringValue, CardTitleQuery, CardTitleResult>(
 | profile Player only (GM reads use the GM API) | `… uses profile {P} …` |
 | `QueryTarget.AnyPlayer`: every aggregate in `Reads` is client-visible | `… may read any player but declares server-only aggregate 'id' …` |
 | a query route maps a registered query with the same operation, a command route a command | `[endpoint …] runs command 'x' but route … declares query 'x' …` and the reverse |
-| handler constructor reaches no store, reader, writer, runner or `IServiceProvider` (review r1 M2) | `… handler H takes IKeyValueStore 'store': a query reads only through IQueryContext …` |
+| handler constructor reaches no store, reader, writer, runner, store initializer, raw store access or `IServiceProvider`, also through `IEnumerable<T>`, `Lazy<T>`, `Func<T>` or an array (review r1 M2, r2 m2) | `… handler H takes IKeyValueStore 'store': a query reads only through IQueryContext …` |
 | hidden members of an aggregate an `AnyPlayer` query reads can come back as defaults (review r1 M1) | `[aggregate id] hidden member 'X' is required, and query 'op' reads the aggregate of other players …` |
 
 `QueryTarget.Self` (the default) reads the caller only, server-only aggregates included. `AnyPlayer` reads anyone, client-visible
@@ -2120,7 +2122,10 @@ aggregates only.
   e.g. `profile`'s `Ban`, `Deleted`, `Identities`) are removed before the handler sees another player's state and come back as their
   defaults: a handler cannot leak what the framework hides even from the owner's own client. The caller's own state (a `Self` query, or
   an `AnyPlayer` query reading the caller) is whole. Startup refuses a hidden member that cannot come back as its default (a `required`
-  member, or a constructor parameter of a non-nullable reference type without a default value) on an aggregate an `AnyPlayer` query reads.
+  member, a constructor parameter of a non-nullable reference type without a default value, or a non-nullable reference member whose
+  default is null, e.g. `string Secret { get; init; } = null!`) on an aggregate an `AnyPlayer` query reads. The last case is found by
+  deserializing the declaring type from `{}`; when its constructor refuses default arguments the rule cannot tell, and the member comes
+  back as whatever that constructor gives it.
 - `GetPlayerStatusAsync(playerId)` gives the same status without reading an aggregate. The caller is always `Active`.
 - Reading an aggregate not in `Reads`, or another player from a `Self` query, is a module bug: the client gets `INTERNAL`.
 - A broken stored aggregate throws the typed read failure (`AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD`, `details.aggregate`);
@@ -2135,8 +2140,10 @@ aggregates only.
   the command queue: a player's queued commands do not block its queries. They do share the per-instance `gs-command` limiter with
   commands (`RATE_LIMITED`, retry after 1000 ms). A caller banned from commands may still query.
 - **Handler constructor:** the handler is created from the host's root services, so startup refuses a constructor parameter that is or
-  reaches (through a concrete class's constructor) a store, `PlayerSnapshotReader`, `IPlayerAggregateWriter`, a runner, the outbox,
-  analytics or `IServiceProvider`: everything a query reads goes through `IQueryContext`. An interface the game implements itself
+  reaches (through a concrete class's constructor, or as the type argument of `IEnumerable<T>`, `Lazy<T>`, `Func<T>` or an array's
+  element type) a store, `PlayerSnapshotReader`, `IPlayerAggregateWriter`, a runner, the outbox, analytics, `IStoreInitializer`, a raw
+  store access type (`IRawStoreAccess`: `CouchbaseConnection`, `FileDocumentStore`) or `IServiceProvider`: everything a query reads
+  goes through `IQueryContext`. A logger's category (`ILogger<T>`) is not followed. An interface the game implements itself
   cannot be followed before DI exists; keep store access out of it.
 
 ### 16.4 Unit test — `QueryContextDouble` and `QueryCheck`

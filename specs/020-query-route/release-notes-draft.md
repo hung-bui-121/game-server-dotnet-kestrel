@@ -33,12 +33,14 @@ shape change, no change to commands. `core.proto` gains one message (additive, A
   declares `Hidden`: they are removed from the stored JSON before it is deserialized and come back as their defaults (`profile`:
   `Ban`, `Deleted`, `Identities`). The caller's own state is whole. The paths come from the new Platform extension point
   `IHiddenStateMembers` (web host: `WireMapperHiddenMembers`, from the registered wire mappers; nothing hidden without a mapper).
-  The catalog check refuses, at serve, export and provision, a hidden member that cannot come back as a default (`required`, or a
-  constructor parameter of a non-nullable reference type without a default) on an aggregate an `AnyPlayer` query reads.
+  The catalog check refuses, at serve, export and provision, a hidden member that cannot come back as a default (`required`, a
+  constructor parameter of a non-nullable reference type without a default, or a non-nullable reference member whose default is null)
+  on an aggregate an `AnyPlayer` query reads. A `ReplaceWireMapper` override inherits the hidden members of the mapper it replaces.
 - **Handler constructor (review r1 M2):** a handler is created from the root provider, so startup refuses a constructor parameter
-  that is (or, through the constructors of concrete classes, reaches) a store, `PlayerSnapshotReader`, `IPlayerAggregateWriter`,
-  `IAccountWriter`, `ClaimStore`, `ReceiptReader`, a runner, the outbox relay, analytics, `IServiceProvider` or
-  `IServiceScopeFactory`: one line per parameter. An interface the game implements itself cannot be followed before DI exists.
+  that is (or, through the constructors of concrete classes or as the type argument of `IEnumerable<T>`, `Lazy<T>`, `Func<T>` or an
+  array, reaches) a store, `IStoreInitializer`, a raw store access type (new marker `IRawStoreAccess`: `CouchbaseConnection`,
+  `FileDocumentStore`), `PlayerSnapshotReader`, `IPlayerAggregateWriter`, `IAccountWriter`, `ClaimStore`, `ReceiptReader`, a runner,
+  the outbox relay, analytics, `IServiceProvider` or `IServiceScopeFactory`: one line per parameter. An interface the game implements itself cannot be followed before DI exists.
 - **Player status (FR-023):** `IQueryContext.GetPlayerStatusAsync` and `ReadAsync` give `Unavailable` for an unknown player,
   a malformed id, a pending deletion and a purged account alike. The platform asks `IPlayerStatusSource` (new extension
   point): the default without identity checks that the profile document exists; the identity module replaces it with a
@@ -100,7 +102,8 @@ shape change, no change to commands. `core.proto` gains one message (additive, A
 | BC-2 | The wire-contract export writes `kind` before `operation` | Tests or tools that pin the export JSON | Golden mismatch | Update the golden; parsers that ignore unknown members are unaffected |
 | BC-3 | `CommandRouteValidator.Validate` takes an optional set of query operations; `EndpointCatalogValidator` reports a command/query kind mismatch | Code calling the validators directly (none known outside the framework) | A new startup line for a route mapped with the wrong kind | Map query routes with `MapPlayerQuery` |
 | BC-4 | Another player's state reaches a query handler without its hidden members (review r1 M1) | A query that shows another player's hidden member (the sample's card Name, `profile` `Ban`/`Identities`) | The member is its default (empty, null, false) | Do not hide what other players may see, or return it from a `Self` query |
-| BC-5 | New startup lines: handler constructor (M2), hidden member without a default on an `AnyPlayer`-read aggregate (M1) | A handler injecting a store, reader, writer or the provider; a `required` hidden member | Startup exit 1 with the line and its Fix | Read through `IQueryContext`; give the member a default |
+| BC-5 | New startup lines: handler constructor (M2, r2 m2), hidden member without a default on an `AnyPlayer`-read aggregate (M1, r2 m3) | A handler injecting a store, reader, writer or the provider (also wrapped); a `required` or null-by-default hidden member | Startup exit 1 with the line and its Fix | Read through `IQueryContext`; give the member a default |
+| BC-6 | A `ReplaceWireMapper` override inherits the replaced mapper's hidden members (r2 m1) | An override that deliberately maps a member the replaced mapper hid | `WireConformance.CheckAll` reports `HiddenMemberOnWire`; the member stays hidden from other players' queries | Stop mapping it, or show it through a new aggregate |
 
 ## zh-pvp-server migration checklist (after the round tag)
 
@@ -158,6 +161,17 @@ Written from the spec and the framework code; not run in a temp clone in this sl
 
 Verified: build 0 warnings; 3255 tests, in-memory 3122 passed / 133 skipped / 0 failed, File 3122 / 133 / 0.
 
+## Review r2 (tech-lead, CONDITIONAL on the Couchbase gate only → minors fixed)
+
+| Finding | Change |
+| --- | --- |
+| m1 `ReplaceWireMapper` dropped the replaced mapper's hidden members | The override inherits them, joined with its own `o.Hidden(…)` (BC-6) |
+| m2 handler-constructor rule bypassable (wrappers, `IStoreInitializer`, `CouchbaseConnection`) | Type arguments and array elements followed (not `ILogger<T>`); `IStoreInitializer` and the new marker `IRawStoreAccess` (`CouchbaseConnection`, `FileDocumentStore`) forbidden |
+| m3 hidden non-nullable member without initializer came back null silently | Startup line `is a non-nullable reference member whose default is null` (found by deserializing the declaring type from `{}`); a type whose constructor refuses defaults cannot be checked (documented) |
+
+Verified: build 0 warnings; 3268 tests, in-memory 3135 passed / 133 skipped / 0 failed, File 3135 / 133 / 0. Open: the Couchbase
+gate only.
+
 ## Couchbase verification pending
 
 No Couchbase on the implementing machine (2026-12-03). The query path uses only key-value reads that 019's Couchbase suite
@@ -172,7 +186,9 @@ gate: one `sample.player_card` call against a Couchbase host (KV only, no N1QL i
   handler. No framework module declares a query yet, so nothing needs it now.
 - No cap on how many players one query reads: a handler may loop over many ids (each one KV read per declared aggregate).
   Batch queries and leaderboards are out of scope (spec).
-- The handler-constructor rule follows concrete classes only: an interface the game implements itself (e.g. a repository over
+- The hidden-member default rule cannot check a type whose constructor refuses default arguments (documented): such a member
+  comes back as whatever that constructor gives it.
+- The handler-constructor rule follows concrete classes and wrapper type arguments only: an interface the game implements itself (e.g. a repository over
   `IKeyValueStore`) cannot be followed before DI exists. Documented in consumer guide §16.3 and PCR platform §26.
 - `profile.Deleted` never reaches a handler for another player: the status check answers `Unavailable` first, and the member
   is hidden anyway.

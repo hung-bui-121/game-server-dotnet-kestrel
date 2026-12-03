@@ -37,7 +37,9 @@ wire export `kind`; proto `core.proto` `QueryResponse`; WireGen `CatalogSource`/
 ## Phase 5 — Verify
 
 - [x] T040 Build 0 warnings; full suite in-memory + File — 0 warnings; 3233 tests, in-memory 3100 passed / 133 skipped / 0 failed, File 3100 / 133 / 0 (one run each fully green; two timing tests failed once under full-suite load and pass alone and on rerun: `AnalyticsContractTests.The_guides_rules_give_ul_per_local_month_and_active_days_per_player` in-memory, `TelemetryTests.A_command_is_one_trace_from_http_to_the_runner_with_the_request_id` File); Couchbase not run (no cluster)
-- [ ] T041 tech-lead review; fix; re-review — r1 CONDITIONAL, all findings fixed (below); re-review pending
+- [ ] T041 tech-lead review; fix; re-review — r1 CONDITIONAL (fixed), r2 CONDITIONAL on the Couchbase gate only (its three minors
+  fixed, below). Open only for the Couchbase gate: one `sample.player_card` call on a Couchbase host and the full suite with
+  `COUCHBASE_CONNSTR` (no cluster on the implementing machine)
 
 ## Review r1 (tech-lead, CONDITIONAL) — all findings fixed
 
@@ -84,3 +86,28 @@ wire export `kind`; proto `core.proto` `QueryResponse`; WireGen `CatalogSource`/
   the per-instance `gs-command` limiter (429 `RATE_LIMITED`, `retryAfterMs` 1000)
 - [x] R1-V Build 0 warnings; full suite 3255 tests: in-memory 3122 passed / 133 skipped / 0 failed, File 3122 / 133 / 0 (both
   runs fully green, no reruns); Couchbase not run (no cluster)
+
+## Review r2 (tech-lead, CONDITIONAL on the Couchbase gate only) — three minors fixed
+
+- [x] R2-m1 `ReplaceWireMapper` dropped the replaced mapper's hidden members (an override of `profile` without `o.Hidden(…)` re-exposed
+  `Ban`/`Deleted`/`Identities` to `AnyPlayer` handlers) — the override inherits the hidden members of the typed mapper it replaces,
+  joined with its own; the conformance check still reports `HiddenMemberOnWire` (its Fix text now says the list is inherited). Test:
+  `QueryPipelineTests.A_profile_mapper_override_without_hidden_members_keeps_the_replaced_mappers_hidden` (`Bob|ban:False|ids:0`;
+  hidden list = inherited ∪ own). Docs: consumer guide §10.2, module-authoring §5.2, PCR platform (ReplaceWireMapper)
+- [x] R2-m2 Handler-constructor rule bypasses — `Reaches` unwraps generic type arguments (`IEnumerable<T>`, `Lazy<T>`, `Func<T>`, any
+  generic except the `ILogger<T>` category) and array element types; `IStoreInitializer` forbidden; new Platform marker
+  `IRawStoreAccess` (Persistence) on the public raw-access types `CouchbaseConnection` and `FileDocumentStore` (exposes its backing
+  `InMemoryDocumentStore`), forbidden. Checked the other public types of Platform.Couchbase / Platform.Testing: the stores and
+  `CouchbaseProvisioner` already implement forbidden interfaces; `StoreFaultInjector`, options, `FakeClock` give no store read;
+  `InMemoryAnalyticsSink` is an `IAnalyticsSink` (forbidden). Lines name the type as C# writes it (`IEnumerable<IKeyValueStore>`) with
+  ", whose type argument / element type reaches X". Test:
+  `A_query_handler_that_reaches_the_store_through_a_wrapper_an_initializer_or_raw_access_fails_startup`; `FineHandler` gains
+  `ILogger<StoreHandler>` (category not followed). Docs: consumer guide §16.2/§16.3, PCR platform §26
+- [x] R2-m3 A hidden non-nullable reference member without an initializer came back null without a startup line — the rule now
+  deserializes the declaring type from `{}` (no member required) and names a non-nullable reference member that is null there
+  (`is a non-nullable reference member whose default is null`); the host catalog rule and the TestKit double share it. When the
+  constructor refuses default arguments the rule cannot tell: documented (consumer guide §16.3, PCR platform §26). Tests:
+  `HiddenStateStripperTests.Members_that_cannot_come_back_as_a_usable_default_are_named` (10 cases),
+  `A_nested_member_whose_default_is_null_is_named_and_an_unbuildable_type_is_not_guessed`, startup test extended (`qr_uninitialized`)
+- [x] R2-V Build 0 warnings; full suite 3268 tests: in-memory 3135 passed / 133 skipped / 0 failed, File 3135 / 133 / 0 (both runs
+  fully green, no reruns); Couchbase not run

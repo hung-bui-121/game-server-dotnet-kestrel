@@ -1338,7 +1338,9 @@ major khác.
   đó cho id bằng `AddAggregateWireMapper` (instance) rồi đăng ký mapper có kiểu; id chưa có mapper → chỉ đăng ký (không lỗi).
   Mapper đăng ký bằng kiểu hoặc factory không bị xoá và vẫn bị báo trùng. **Mapper thay phải giữ message** (`TWire`) của mapper
   có kiểu mà nó thay: Unity parse section bằng parser của message đó (section framework: parser trong gói), nên đổi message làm
-  startup fail (dòng ở trên); payload mới cần aggregate mới. `TState` của mapper (thay hoặc không) phải nhận được state của
+  startup fail (dòng ở trên); payload mới cần aggregate mới. Mapper thay **thừa hưởng member hidden** của mapper có kiểu mà nó
+  thay, gộp với `configure` của nó (review r2 m1, slice 020): override quên `o.Hidden(…)` không làm lộ `Ban`/`Deleted`/`Identities`
+  của `profile` cho handler query; map member hidden thừa hưởng lên wire → `HiddenMemberOnWire` của conformance check. `TState` của mapper (thay hoặc không) phải nhận được state của
   aggregate (`IsAssignableFrom`), nếu không startup fail thay vì 500 ở mỗi snapshot.
 - `WireConformance.Check`/`CheckModules` chỉ thấy mapper do module đăng ký; override `ReplaceWireMapper` của host chỉ được
   kiểm qua `CheckAll(services)` trên host đã build. Sample dựng từ state type của **aggregate** (không phải `TState` của
@@ -2091,8 +2093,8 @@ không ghi (SC-001, test bằng store decorator đếm). Không N1QL, không sca
 [module {m}] query '{op}' reads {n} aggregates. Fix: declare 1..8 distinct aggregates in Reads (FR-001).
 [module {m}] query '{op}' reads unknown aggregate '{id}'. Fix: register the aggregate or fix Reads.
 [module {m}] query '{op}' may read any player but declares server-only aggregate '{id}'. Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).
-[module {m}] query '{op}' handler {H} takes {Type} '{param}'[, which reaches {Forbidden} through its constructor]: a query reads only through IQueryContext (declared reads, target rule, hidden members, no writes). Fix: read through the context; inject only services that never reach the store (review r1 M2).
-[aggregate {id}] hidden member '{path}' {is required | is a constructor parameter of a non-nullable reference type without a default value}, and query '{op}' reads the aggregate of other players without its hidden members. Fix: give the member a default (an optional property, or a nullable or defaulted constructor parameter), or read the aggregate with QueryTarget.Self (FG-027, review r1 M1).
+[module {m}] query '{op}' handler {H} takes {Type} '{param}'[, which reaches {Forbidden} through its constructor | , whose type argument reaches {Forbidden} | , whose element type reaches {Forbidden}]: a query reads only through IQueryContext (declared reads, target rule, hidden members, no writes). Fix: read through the context; inject only services that never reach the store (review r1 M2).
+[aggregate {id}] hidden member '{path}' {is required | is a constructor parameter of a non-nullable reference type without a default value | is a non-nullable reference member whose default is null}, and query '{op}' reads the aggregate of other players without its hidden members. Fix: give the member a default (an initializer, a nullable type, or a defaulted constructor parameter), or read the aggregate with QueryTarget.Self (FG-027, review r1 M1).
 [deployment] GameServer:Queries:PerPlayerConcurrency is {v}; allowed 1..8 (FR-030).
 [deployment] GameServer:Queries:PerPlayerQueueLimit is {v}; allowed 0..16 (FR-030).
 ```
@@ -2120,7 +2122,9 @@ route không phải query, hay `MapPlayerCommand` với route query, ném `Argum
    **Member hidden (review r1 M1):** state của người chơi khác bị bỏ các member mà wire mapper của aggregate khai `Hidden` (FG-027,
    `IHiddenStateMembers`, web host: `WireMapperHiddenMembers`) khỏi JSON trước khi deserialize, nên chúng về giá trị mặc định
    (`profile`: `Ban`, `Deleted`, `Identities`); state của chính caller giữ nguyên. Startup từ chối member hidden không về được mặc
-   định (`required`, tham số constructor kiểu tham chiếu non-null không có default) trên aggregate mà một query `AnyPlayer` đọc.
+   định (`required`, tham số constructor kiểu tham chiếu non-null không có default, member kiểu tham chiếu non-null mà giá trị mặc
+   định là null — review r2 m3, tìm bằng cách deserialize kiểu khai báo từ `{}`; constructor từ chối tham số mặc định thì không
+   kiểm được) trên aggregate mà một query `AnyPlayer` đọc.
 3. Trạng thái người chơi khác (`IPlayerStatusSource`, FR-023) được hỏi trước khi đọc: id sai dạng (ngoài 1..64 ký tự
    `[A-Za-z0-9_-]`) là `Unavailable` không cần tra; `Unavailable` thì `ReadAsync` trả status, không dữ liệu. Caller luôn `Active`.
 4. Đọc hỏng (FG-029): lỗi có kiểu `AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD` với `details.aggregate`, handler bắt được;
@@ -2136,8 +2140,11 @@ route không phải query, hay `MapPlayerCommand` với route query, ném `Argum
    Lỗi phiên của chính caller (token bị thay, tài khoản caller bị xoá) và gate (bảo trì, bắt buộc cập nhật) vẫn do middleware trả như
    mọi route, trước khi query chạy.
 7. **Constructor của handler (review r1 M2):** handler tạo từ root provider; startup từ chối tham số là (hay qua constructor của
-   một class cụ thể dẫn tới) store, `PlayerSnapshotReader`, `IPlayerAggregateWriter`, `IAccountWriter`, `ClaimStore`, `ReceiptReader`,
-   runner, outbox, analytics, `IServiceProvider`/`IServiceScopeFactory`. Interface do game tự cài không lần theo được trước khi có DI.
+   một class cụ thể dẫn tới, hay là type argument của `IEnumerable<T>`/`Lazy<T>`/`Func<T>`/phần tử mảng — review r2 m2) store,
+   `IStoreInitializer`, kiểu truy cập store thô (`IRawStoreAccess`: `CouchbaseConnection`, `FileDocumentStore`), `PlayerSnapshotReader`,
+   `IPlayerAggregateWriter`, `IAccountWriter`, `ClaimStore`, `ReceiptReader`, runner, outbox, analytics,
+   `IServiceProvider`/`IServiceScopeFactory`. Category của `ILogger<T>` không bị lần theo. Interface do game tự cài không lần theo được
+   trước khi có DI.
 
 ### Trạng thái người chơi (extension point — `GameServer.Platform.Queries.IPlayerStatusSource`)
 
