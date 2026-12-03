@@ -126,7 +126,7 @@ public static class SampleGameErrors
     public static ErrorCodeSet All { get; } = new(40000, 40099, StageLocked, BattleInProgress, NoActiveBattle, BattleExpired, UnknownShopItem, ResultRejected);
 }
 
-// <summary>
+/// <summary>
 /// Both aggregates keep the standard state format (slice 019 T036): <see cref="ProgressionState"/> initializes Level and Stage to 1
 /// (compact would leave a 0 out and read it back as 1), and <see cref="ActiveBattle"/> has required members (refused at startup).
 /// </summary>
