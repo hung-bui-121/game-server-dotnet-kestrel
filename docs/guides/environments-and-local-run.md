@@ -442,12 +442,31 @@ báo cáo provisioning là nguồn đúng. Flavor `Dev` (Development) vẫn tự
 
 ## 6. Exit code của host
 
-| Code | Chạy bình thường | `--provision` |
-| --- | --- | --- |
-| 0 | dừng êm sau khi phục vụ | mọi thứ đã có |
-| 1 | cấu hình sai hoặc bị từ chối trước traffic: lỗi validation (cả giá trị sai kiểu), file store bị khoá / hỏng / sai format / không đọc-ghi được (I/O, quyền), scope Couchbase thiếu collection, switch `--provision` viết sai | cấu hình sai, secret trong file, switch viết sai hoặc store không phải Couchbase |
-| 2 | — | provisioning lỗi hoặc timeout |
-| khác | lỗi runtime không xử lý (mặc định .NET) | lỗi không xử lý |
+| Code | Chạy bình thường | `--provision` | `--check-config` (slice 021) |
+| --- | --- | --- | --- |
+| 0 | dừng êm sau khi phục vụ | mọi thứ đã có | config sạch: một dòng `Config check: OK (<label>, <n> files, <r> rules, <c> catalogs)` trên stdout |
+| 1 | cấu hình sai hoặc bị từ chối trước traffic: lỗi validation (cả giá trị sai kiểu), file store bị khoá / hỏng / sai format / không đọc-ghi được (I/O, quyền), scope Couchbase thiếu collection, switch `--provision` viết sai | cấu hình sai, secret trong file, switch viết sai hoặc store không phải Couchbase | config lỗi (mọi lỗi một lần), deployment identity sai, switch viết sai hoặc ghép với switch khác |
+| 2 | — | provisioning lỗi hoặc timeout | — |
+| khác | lỗi runtime không xử lý (mặc định .NET) | lỗi không xử lý | lỗi không xử lý |
+
+### 6.1 Kiểm config không phục vụ: `--check-config [<path>]` (slice 021, FG-037)
+
+Chạy chính binary của host (trong image, trong pipeline, trước khi thay container) để kiểm game config mà không cần store hay
+secret:
+
+```bash
+dotnet SampleHost.dll --check-config                      # config của content root (GameServer:ConfigPath), flavor theo ASPNETCORE_ENVIRONMENT
+dotnet SampleHost.dll --check-config /mnt/config-candidate  # thư mục config khác (chứa base/ và env/), tương đối với thư mục hiện tại
+```
+
+- Chạy: deployment identity, manifest và file, luật registry (kể cả công tắc Staging), file bắt buộc, luật khai báo của mọi module,
+  catalog, cỡ bundle `GetConfig` (khi player API được map). Mỗi lỗi một dòng như báo cáo startup, cảnh báo config in
+  `warning: …` trên stderr.
+- Không làm: mở store (không cần `Couchbase:*`), kiểm nguồn secret, kiểm options của module (SSO GM, pepper, IAP, master key),
+  chạy `IStartupCheck` (có thể cần store hoặc secret — kiểm nội dung config bằng luật khai báo), map endpoint, start hosted service,
+  mở cổng. Đo trên máy dev: < 2 s cho cả process của SampleHost.
+- Đường dẫn: tham số ngay sau switch (không bắt đầu bằng `-`) thay `GameServer:ConfigPath`. `--check-config=<x>`, `-check-config`,
+  `/check-config`, hai lần, hoặc ghép với `--provision` / `--export-wire-contract` → exit 1 một dòng.
 
 Code 1 in ra stderr `Game server startup validation failed:` rồi mỗi lỗi một dòng ` - <lỗi>`, ví dụ thiếu flavor:
 `dotnet SampleHost.dll` không đặt `ASPNETCORE_ENVIRONMENT` (tên môi trường mặc định của .NET là Production) → lỗi
@@ -513,6 +532,7 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
 - **Metric cần cảnh báo**: `analytics_sink_errors_total` > 0, `analytics_events_dropped_total{event="login"}` kéo dài > 5 phút,
   `analytics_delivery_failures_total` kéo dài, `analytics_queue_entries` > 50 % capacity, `outbox_dead_letter_total` > 0.
 - `--provision` không cần setting analytics, không tạo thư mục, lock hay file.
+- Image tham chiếu, volume, probe và bước `--check-config` trong pipeline: `docs/guides/container.md` (slice 021).
 
 ### 7.3 Rolling deploy, rollback, dead letter
 

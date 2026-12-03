@@ -859,6 +859,20 @@ trước khi nghe cổng: `[couchbase] scope g_<id> in bucket <b> is missing col
 file store khoá/hỏng/sai format/không đọc-ghi được, thiếu collection, switch `--provision` viết sai), stderr
 `Game server startup validation failed:` + mỗi lỗi một dòng ` - …`; khác = lỗi runtime không xử lý. `RunGameServerAsync` trả code, không gọi `Environment.Exit` (`WebApplicationFactory<Program>` chạy cùng entry point).
 
+### Kiểm config (semantic với pipeline — slice 021, FG-037)
+
+```text
+<host> --check-config [<path>] [--<Section>:<Key>=<value> …]
+```
+
+| Mục | Giá trị |
+| --- | --- |
+| Switch | `--check-config`, không phân biệt hoa thường; `HostMode.CheckConfig`. Tham số kế tiếp không bắt đầu bằng `-` = thư mục config (thay `GameServer:ConfigPath`, đổi thành đường dẫn đầy đủ theo thư mục hiện tại). `--check-config=…`, `-check-config`, `/check-config[=…]`, hai lần, ghép với `--provision` hoặc `--export-wire-contract` → exit 1 một dòng `[check-config] …` |
+| Chạy | deployment identity (FR-003/FR-004 của slice 011), giai đoạn config của `UseGameServer`: manifest + file, luật registry (deployment, module, công tắc Staging), file bắt buộc, luật khai báo, catalog, cỡ bundle khi `MapPlayerApi` |
+| Không chạy | store (không resolve, không cần `Couchbase:*`), nguồn secret, options module (SSO GM, IAP, pepper, master key), `IStartupCheck`, endpoint, hosted service, cổng |
+| Output | stdout `Config check: OK (<label>, <n> files, <r> rules, <c> catalogs)`; lỗi: stderr báo cáo startup (`Game server startup validation failed:` + ` - <dòng>`), cảnh báo config `warning: <dòng>` |
+| Exit code | 0 sạch; 1 lỗi (`HostExitCodes.InvalidConfiguration`) |
+
 ### Chạy local (vận hành)
 
 | Mục | Giá trị |

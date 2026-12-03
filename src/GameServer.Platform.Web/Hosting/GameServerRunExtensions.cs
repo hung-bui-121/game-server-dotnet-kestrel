@@ -18,7 +18,8 @@ public static class GameServerRunExtensions
     /// Runs the host in the given mode and returns the process exit code (<see cref="HostExitCodes"/>). Serve:
     /// <see cref="GameServerApplicationExtensions.UseGameServer"/> then <c>RunAsync</c>; a <see cref="GameServerStartupException"/>
     /// from validation or from a hosted service's start prints the violations on stderr and returns 1. Provision: see
-    /// contracts/operations-cli.md §2. ExportWireContract: see <see cref="ExportAsync"/>. Never calls <c>Environment.Exit</c>
+    /// contracts/operations-cli.md §2. ExportWireContract: see <see cref="ExportAsync"/>. CheckConfig: see <see cref="ConfigCheckRunner"/>
+    /// (slice 021, exit 0/1). Never calls <c>Environment.Exit</c>
     /// (WebApplicationFactory runs the same entry point).
     /// </summary>
     public static Task<int> RunGameServerAsync(this WebApplication app, HostMode mode)
@@ -28,6 +29,7 @@ public static class GameServerRunExtensions
         {
             HostMode.Provision => ProvisionAsync(app),
             HostMode.ExportWireContract => ExportAsync(app, Console.Out, Console.Error),
+            HostMode.CheckConfig => ConfigCheckRunner.RunAsync(app, Console.Out, Console.Error),
             _ => ServeAsync(app, Console.Error),
         };
     }

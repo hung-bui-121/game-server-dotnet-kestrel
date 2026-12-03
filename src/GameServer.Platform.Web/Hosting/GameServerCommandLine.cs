@@ -11,16 +11,28 @@ public enum HostMode
 
     /// <summary>Write the catalog export and exit (<c>--export-wire-contract &lt;path&gt;</c>); never serves or opens the store.</summary>
     ExportWireContract,
+
+    /// <summary>
+    /// Check the game config and exit 0/1 (<c>--check-config [&lt;path&gt;]</c>, slice 021 FG-037): never opens the store, needs no
+    /// secret, maps no endpoint, starts no hosted service and binds no port.
+    /// </summary>
+    CheckConfig,
 }
 
 /// <summary>The host's own switches, split from the arguments given to <c>WebApplication.CreateBuilder</c>.</summary>
-/// <param name="Mode">Serve, Provision when <see cref="ProvisionSwitch"/> was given, ExportWireContract for <see cref="ExportWireContractSwitch"/>.</param>
+/// <param name="Mode">
+/// Serve, Provision when <see cref="ProvisionSwitch"/> was given, ExportWireContract for <see cref="ExportWireContractSwitch"/>,
+/// CheckConfig for <see cref="CheckConfigSwitch"/>.
+/// </param>
 /// <param name="HostArgs">Every other argument, in order (ordinary command-line configuration).</param>
 public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
 {
     public const string ProvisionSwitch = "--provision";
 
     public const string ExportWireContractSwitch = "--export-wire-contract";
+
+    /// <summary><c>--check-config [&lt;path&gt;]</c> (slice 021 FR-010): the optional path replaces <c>GameServer:ConfigPath</c>.</summary>
+    public const string CheckConfigSwitch = "--check-config";
 
     /// <summary>
     /// Configuration key carrying the export path from <see cref="Parse"/> to <c>RunGameServerAsync(mode)</c> through
@@ -32,10 +44,23 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
 
     private const string ExportName = "export-wire-contract";
 
+    private const string CheckConfigName = "check-config";
+
     private const string ExportContract = "contracts/wiregen-cli.md §1";
+
+    private const string CheckConfigContract = "docs/guides/environments-and-local-run.md §6.1";
+
+    /// <summary>Configuration key the check-config path is passed through (same key as the setting it replaces).</summary>
+    private const string ConfigPathKey = GameServerOptions.SectionName + ":" + nameof(GameServerOptions.ConfigPath);
 
     /// <summary>Target file of <see cref="HostMode.ExportWireContract"/>; null otherwise.</summary>
     public string? ExportPath { get; init; }
+
+    /// <summary>
+    /// Config root given to <see cref="CheckConfigSwitch"/>, as a full path (a relative path is resolved against the current
+    /// directory, as any command-line path); null without a path or in another mode.
+    /// </summary>
+    public string? CheckConfigPath { get; init; }
 
     /// <summary>
     /// Removes the switches (any letter case) from the arguments passed to <c>WebApplication.CreateBuilder</c>: the command-line
@@ -44,7 +69,9 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
     /// (exit 1) for the forms the configuration provider would read as a key instead (<c>--provision=…</c>, <c>-provision</c>,
     /// <c>/provision</c>, <c>--export-wire-contract=…</c>, <c>-export-wire-contract</c>, <c>/export-wire-contract</c>): the host
     /// would otherwise serve traffic when the caller asked for another mode. Also refused: the export switch without a path
-    /// (none, or the next argument starts with <c>-</c>), given twice, or combined with <c>--provision</c>.
+    /// (none, or the next argument starts with <c>-</c>), given twice, or combined with <c>--provision</c>. The check-config switch
+    /// takes the next argument as its config root when one follows that does not start with <c>-</c>; it is refused when misspelled,
+    /// given twice or combined with another mode switch (slice 021 FR-013).
     /// </summary>
     public static GameServerCommandLine Parse(string[] args)
     {
@@ -54,6 +81,8 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
         var provision = false;
         var exportSwitches = 0;
         string? exportPath = null;
+        var checkSwitches = 0;
+        string? checkPath = null;
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
@@ -74,6 +103,14 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
                         $"{ExportWireContractSwitch} <path> ({ExportContract}).");
                 }
             }
+            else if (IsSwitch(arg, CheckConfigSwitch))
+            {
+                checkSwitches++;
+                if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                {
+                    checkPath = args[++i];
+                }
+            }
             else
             {
                 if (IsMisspelledSwitch(arg, ProvisionSwitch, ProvisionName))
@@ -85,6 +122,11 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
                 {
                     refused.Add($"[export] '{Redacted(arg)}' is not the export switch. Fix: write {ExportWireContractSwitch} <path>, the path as the " +
                         $"next argument ({ExportContract}).");
+                }
+                else if (IsMisspelledSwitch(arg, CheckConfigSwitch, CheckConfigName))
+                {
+                    refused.Add($"[check-config] '{Redacted(arg)}' is not the config check switch. Fix: write {CheckConfigSwitch}, optionally followed " +
+                        $"by the config folder as the next argument ({CheckConfigContract}).");
                 }
 
                 hostArgs.Add(arg);
@@ -101,9 +143,33 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
             refused.Add($"[export] {ExportWireContractSwitch} cannot be combined with {ProvisionSwitch}. Fix: run the host once per mode ({ExportContract}).");
         }
 
+        if (checkSwitches > 1)
+        {
+            refused.Add($"[check-config] {CheckConfigSwitch} is given {checkSwitches} times. Fix: give it once ({CheckConfigContract}).");
+        }
+
+        if (checkSwitches > 0 && (provision || exportSwitches > 0))
+        {
+            var other = provision ? ProvisionSwitch : ExportWireContractSwitch;
+            refused.Add($"[check-config] {CheckConfigSwitch} cannot be combined with {other}. Fix: run the host once per mode ({CheckConfigContract}).");
+        }
+
         if (refused.Count > 0)
         {
             throw new GameServerStartupException(refused);
+        }
+
+        if (checkSwitches > 0)
+        {
+            string? root = null;
+            if (checkPath is not null)
+            {
+                // Last, so it wins over a GameServer:ConfigPath given earlier on the command line (FR-010).
+                root = Path.GetFullPath(checkPath);
+                hostArgs.Add($"--{ConfigPathKey}={root}");
+            }
+
+            return new GameServerCommandLine(HostMode.CheckConfig, [.. hostArgs]) { CheckConfigPath = root };
         }
 
         if (exportPath is not null)

@@ -15,9 +15,12 @@
 
 ## Phase 2 — `--check-config` (US2, FG-037)
 
-- [ ] T010 `HostMode.CheckConfig` parsing (+ path, exclusivity, misspellings)
-- [ ] T011 Runner: config + rules + catalogs + bundle size, no store/secrets/options/endpoints/hosted services; summary/fault lines; exit 0/1
-- [ ] T012 Tests: clean config, faulty config (several faults one run), missing manifest, no Couchbase/no secrets, timing (SC-002)
+- [x] T010 `HostMode.CheckConfig` parsing (+ path, exclusivity, misspellings)
+  — `GameServerCommandLine.CheckConfigPath`; the path is made absolute against the current directory and appended as `--GameServer:ConfigPath=` (last, wins).
+- [x] T011 Runner: config + rules + catalogs + bundle size, no store/secrets/options/endpoints/hosted services; summary/fault lines; exit 0/1
+  — `ConfigCheckRunner` = `DeploymentIdentityCheck` + `ConfigStartup.Run` (the config phase of `UseGameServer`, unchanged). Deviation: no `IStartupCheck` runs (they may need the store or secrets, e.g. `CouchbaseSettingsCheck`); documented.
+- [x] T012 Tests: clean config, faulty config (several faults one run), missing manifest, no Couchbase/no secrets, timing (SC-002)
+  — `ConfigCheckModeTests` (parser + runner, store/hosted-service probe, < 5 s in-process) and `SampleHostCheckConfigTests` (SampleHost.dll process, Beta/Live with no Couchbase settings or secrets: exit 0 in 0.5–1.5 s; faulty path: exit 1). Docs: environments guide §6/§6.1, PCR §17.
 
 ## Phase 3 — LocalStore assembly (US4, FG-005)
 
