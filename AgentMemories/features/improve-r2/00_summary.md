@@ -24,8 +24,8 @@ holds 017 + 018 (GM) without a tag: the round's tag carries them too.
 | # | Slice | FG | Status |
 | --- | --- | --- | --- |
 | 019 | storage-footprint (E) | FG-050, FG-051, FG-052, FG-053, FG-040, FG-017 audit part | CODE DONE, review r3 CONDITIONAL (Couchbase gate only, minors fixed `7f64d22`): spec `9a31602`; A/B/C/D + GM ledger tab/LoadTest merged; review r1 CONDITIONAL (7M+6m, fixed 4c1831f..cdecf03), r2 CONDITIONAL (1M session-token regression + 5m, fixed 247f126..43b0751: HMAC self-authenticating tokens). 3163 tests 0 fail in-memory + File. Footprint sample account 17988 B → 6276 B → 1182 B after expiry. **Gate before tag: Couchbase runs** (no Couchbase on this machine; owner installing 2026-12-03) — list in `release-notes-draft.md` + tasks.md (receipt expiry 5 tests, 12003 mapping, sessions, provisioning, EXPLAIN, footprint, full suite, LoadTest p99). Not merged to main yet |
-| 020 | query-route (F) | FG-048, FG-014, FG-047c | IN PROGRESS: branch `020-query-route` from 019 (019 waits on the Couchbase gate) |
-| 021 | ops-devtools (G) | FG-039 (security), FG-037, FG-038, FG-009, FG-005, FG-008 | — |
+| 020 | query-route (F) | FG-048, FG-014, FG-047c | CODE DONE on branch `020-query-route` (from 019): spec `fb2f7e2`, impl ab09cc2..bd9c2ed, review r1 CONDITIONAL (2M+7m, fixed c033b86/9464b81: hidden members stripped on other-player reads, handler ctor dependency check), r2 CONDITIONAL (Couchbase gate only; 3m fixed 277deb5/eecdd9d). 3268 tests 0 fail in-memory + File. Gate: `sample.player_card` on Couchbase + full suite |
+| 021 | ops-devtools (G) | FG-039 (security), FG-037, FG-038, FG-009, FG-005, FG-008 | IN PROGRESS: branch `021-ops-devtools` from 020 |
 | 022 | sdk-testkit (H) | FG-033, FG-034, FG-032, FG-035, FG-036, FG-031 | — |
 | 023 | iap (I) | FG-042, FG-044, FG-045, FG-043, FG-041 | — |
 
