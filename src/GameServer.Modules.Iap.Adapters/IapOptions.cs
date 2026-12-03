@@ -49,9 +49,24 @@ public sealed class AppleOptions
     public bool RequireAppleCertificateOids { get; set; } = true;
 }
 
+/// <summary>
+/// Google Play settings. The service account is set exactly one way (slice 023 FR-031): <see cref="ServiceAccountJson"/> (or a host
+/// alias, <see cref="IapModuleOptions.GoogleServiceAccountJsonKeys"/>), <see cref="ServiceAccountJsonFile"/>, or the pair
+/// <see cref="ServiceAccountEmail"/> + <see cref="ServiceAccountPrivateKeyPem"/>.
+/// </summary>
 public sealed class GoogleOptions
 {
     public string PackageName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The JSON key file Google Cloud issued for the service account: its text, or its base64 / base64url (whitespace ignored, UTF-8
+    /// BOM accepted). A secret (OPS-08). Only <c>client_email</c> and <c>private_key</c> are used; <c>token_uri</c> is ignored
+    /// (<see cref="TokenUri"/> is the only source).
+    /// </summary>
+    public string ServiceAccountJson { get; set; } = string.Empty;
+
+    /// <summary>Path of that key file (a mounted secret), read once at startup.</summary>
+    public string ServiceAccountJsonFile { get; set; } = string.Empty;
 
     public string ServiceAccountEmail { get; set; } = string.Empty;
 

@@ -94,7 +94,20 @@ public static class DeploymentChecks
             return;
         }
 
-        foreach (var key in options.SecretKeys)
+        AddSecretFileErrors(root, options.SecretKeys, errors);
+    }
+
+    /// <summary>
+    /// The OPS-08 file check of <paramref name="keys"/>: one error per JSON settings file holding a value. For a module that keeps its own
+    /// secret keys beside <see cref="GameServerOptions.SecretKeys"/> (slice 023 FR-036); the caller decides where it applies (outside
+    /// Development/Test) and skips the keys <see cref="ValidateSecretSources"/> already checks.
+    /// </summary>
+    public static void AddSecretFileErrors(IConfigurationRoot root, IEnumerable<string> keys, List<string> errors)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(keys);
+        ArgumentNullException.ThrowIfNull(errors);
+        foreach (var key in keys)
         {
             // Any file holding the secret is a leak, even when an environment variable overrides it.
             foreach (var file in root.Providers.OfType<FileConfigurationProvider>().Where(p => p.TryGet(key, out var value) && !string.IsNullOrEmpty(value)))

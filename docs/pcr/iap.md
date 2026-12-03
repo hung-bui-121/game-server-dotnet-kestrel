@@ -88,9 +88,40 @@ ném `STORE_UNAVAILABLE` trong `src/` là `IapVerification` (grep, slice 023 T02
 | Điều kiện | Lỗi |
 | --- | --- |
 | ngoài Development/Test và `Iap:UseFakeVerifier=true` | `[module iap] Iap:UseFakeVerifier is true in '<env>'. …` |
-| dùng verifier thật (mặc định ngoài Development/Test, hoặc `Iap:UseFakeVerifier=false`) và thiếu `Iap:Google:PackageName`, `Iap:Google:ServiceAccountEmail`, `Iap:Google:ServiceAccountPrivateKeyPem`, `Iap:Apple:BundleId` hoặc `Iap:Apple:RootCertificateBase64` | một lỗi mỗi key: `[module iap] <key> is not set. Fix: set the environment variable <Key__Name> (IAP-01).` |
-| PEM không import được bằng `RSA.ImportFromPem` hoặc không ký được (ví dụ public key) | `[module iap] Iap:Google:ServiceAccountPrivateKeyPem is not a PEM RSA private key. …` |
+| dùng verifier thật (mặc định ngoài Development/Test, hoặc `Iap:UseFakeVerifier=false`) và thiếu `Iap:Google:PackageName`, `Iap:Apple:BundleId` hoặc `Iap:Apple:RootCertificateBase64` | một lỗi mỗi key: `[module iap] <key> is not set. Fix: set the environment variable <Key__Name> (IAP-01).` |
+| dùng verifier thật và **không cách nào** đặt service account Google (slice 023) | **một** lỗi nêu mọi cách, alias của host trước, mỗi key bằng tên biến môi trường: `[module iap] the Google service account is not set. Fix: set exactly one of these environment variables: <alias…> or Iap__Google__ServiceAccountJson (the JSON key file of the service account, or its base64), Iap__Google__ServiceAccountJsonFile (the path of that file), or the pair Iap__Google__ServiceAccountEmail and Iap__Google__ServiceAccountPrivateKeyPem (IAP-01).` |
+| đặt **hơn một** cách (kể cả alias + `Iap:Google:ServiceAccountJson`, hay JSON + một nửa cặp) | `[module iap] the Google service account is set more than one way: <các biến đã đặt>. Fix: keep exactly one of them (IAP-01).` |
+| chỉ đặt một nửa cặp email + PEM | `[module iap] <key còn thiếu> is not set. Fix: set the environment variable <Key__Name> (IAP-01).` |
+| JSON (hay alias) không dùng được | `[module iap] <key> is not a usable service account key file: <lý do>. Fix: …` — lý do: `the value is neither JSON nor base64`, `the content is not a JSON object`, `its "type" is not "service_account"`, `its "client_email" / "private_key" is missing, empty or not a string`, `its "private_key" is not a PEM RSA private key` |
+| file không đọc được hoặc không dùng được | `[module iap] Iap:Google:ServiceAccountJsonFile ('<path>') is not a usable service account key file: the file cannot be read. …` (hoặc một lý do ở dòng trên) |
+| PEM của cặp không import được bằng `RSA.ImportFromPem` hoặc không ký được (ví dụ public key) | `[module iap] Iap:Google:ServiceAccountPrivateKeyPem is not a PEM RSA private key. …` |
 | root Apple không phải base64 của certificate DER | `[module iap] Iap:Apple:RootCertificateBase64 is not a base64 DER X.509 certificate. …` |
+
+**Service account Google (slice 023 — FG-045, FR-030..FR-036).** Đặt **đúng một** trong ba cách:
+
+| Cách | Key | Giá trị |
+| --- | --- | --- |
+| JSON | `Iap:Google:ServiceAccountJson` (biến `Iap__Google__ServiceAccountJson`), hoặc alias của host | nội dung file key Google Cloud cấp, hoặc base64 / base64url của nó (bỏ qua khoảng trắng và xuống dòng, padding tuỳ ý, chấp nhận UTF-8 BOM) |
+| File | `Iap:Google:ServiceAccountJsonFile` | đường dẫn file key (secret mount), đọc **một lần** khi khởi động; nội dung như cách JSON |
+| Cặp | `Iap:Google:ServiceAccountEmail` + `Iap:Google:ServiceAccountPrivateKeyPem` | như trước |
+
+File key hợp lệ: JSON object, `type` = `service_account` khi có, `client_email` và `private_key` khác rỗng, `private_key` là PEM RSA
+private key ký được. Chỉ dùng `client_email` (thành `iss` của assertion OAuth) và `private_key`; `token_uri` của file bị bỏ qua
+(`Iap:Google:TokenUri` là nguồn duy nhất) **[DEFAULT]**. Validator và verifier dùng chung một lần đọc (cùng instance options).
+
+**Alias (code, không phải cấu hình):** `new IapModule(o => o.GoogleServiceAccountJsonKeys("IAP_GOOGLE_SERVICEACCOUNTJSONBASE64"))`
+— các key thêm cho cách JSON, đọc theo thứ tự trước `Iap:Google:ServiceAccountJson`; key gốc với một dấu `_` là tên biến môi
+trường của chính nó. Alias rỗng, trùng (không phân biệt hoa thường) hoặc trùng một key `Iap:Google` của module →
+`ArgumentException`. Constructor không tham số vẫn còn.
+
+**OPS-08:** `Iap:Google:ServiceAccountJson` nằm trong `GameServer:SecretKeys` mặc định; ngoài ra `IapSecretSourcesCheck` (startup
+check của module, chạy cả `--provision`) kiểm mọi alias và key JSON chưa có trong `SecretKeys` (game đã thay danh sách vẫn được
+kiểm) với đúng câu của `DeploymentChecks`: `[deployment] secret '<key>' is present in <file>. …`. Một key một file một dòng.
+
+**Không lộ secret:** dòng lỗi nêu key, đường dẫn file và loại lỗi, không bao giờ một phần giá trị; thông báo của parser JSON và
+crypto không bao giờ được đưa ra (test `GoogleServiceAccountSecretHygieneTests`: sentinel trong mọi field, cả cách JSON, base64,
+file, không có trong violation, exception, log). `GooglePlayReceiptVerifier` tạo trực tiếp từ options (constructor public) ném
+`InvalidOperationException` với cùng câu khi options không cho service account dùng được.
 
 Thông báo nêu key, không bao giờ nêu giá trị. Trước T055 verifier được tạo khi cần: thiếu khoá chỉ lộ ra ở lần mua đầu tiên
 (`UseFakeVerifier=true` ở Production → 500 mỗi request). `Iap:Apple:RootCertificateBase64` (Apple Root CA G3) giờ là bắt buộc

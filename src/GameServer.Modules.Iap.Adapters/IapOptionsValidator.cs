@@ -10,8 +10,9 @@ namespace GameServer.Modules.Iap;
 /// <c>--provision</c>, which needs no IAP credentials). The fake verifier is refused outside Development/Test. Whenever the real
 /// verifiers are used (default outside Development/Test, or <c>Iap:UseFakeVerifier=false</c>), their keys must be set and the key
 /// material must parse, so a deployment never starts with purchases that can only fail. Messages name the key, never its value.
+/// The Google service account gives one line whatever way it is set (slice 023 FR-033, <see cref="GoogleServiceAccountSource"/>).
 /// </summary>
-internal sealed class IapOptionsValidator(GameServerOptions gameServer) : IValidateOptions<IapOptions>
+internal sealed class IapOptionsValidator(GameServerOptions gameServer, GoogleServiceAccountSource googleAccount) : IValidateOptions<IapOptions>
 {
     private const string Prefix = "[module iap] ";
 
@@ -32,13 +33,9 @@ internal sealed class IapOptionsValidator(GameServerOptions gameServer) : IValid
         }
 
         Required(errors, "Iap:Google:PackageName", options.Google.PackageName);
-        Required(errors, "Iap:Google:ServiceAccountEmail", options.Google.ServiceAccountEmail);
-        if (Required(errors, "Iap:Google:ServiceAccountPrivateKeyPem", options.Google.ServiceAccountPrivateKeyPem)
-            && !IsRsaPrivateKey(options.Google.ServiceAccountPrivateKeyPem))
+        if (googleAccount.Resolve(options.Google).Problem is { } problem)
         {
-            errors.Add(
-                $"{Prefix}Iap:Google:ServiceAccountPrivateKeyPem is not a PEM RSA private key. Fix: set the private key of the service " +
-                "account (PKCS#8 PEM, -----BEGIN PRIVATE KEY-----) through the secret provider (OPS-08).");
+            errors.Add(Prefix + problem);
         }
 
         Required(errors, "Iap:Apple:BundleId", options.Apple.BundleId);
@@ -66,25 +63,6 @@ internal sealed class IapOptionsValidator(GameServerOptions gameServer) : IValid
 
         errors.Add($"{Prefix}{key} is not set. Fix: set the environment variable {key.Replace(":", "__", StringComparison.Ordinal)} (IAP-01).");
         return false;
-    }
-
-    /// <summary>
-    /// Same import and signature as <c>GooglePlayReceiptVerifier</c> (RS256). A public key imports too: signing one byte proves the
-    /// private part is there.
-    /// </summary>
-    private static bool IsRsaPrivateKey(string pem)
-    {
-        try
-        {
-            using var rsa = RSA.Create();
-            rsa.ImportFromPem(pem);
-            _ = rsa.SignData([0], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or CryptographicException)
-        {
-            return false;
-        }
     }
 
     /// <summary>Same load as <c>AppleJwsReceiptVerifier</c>.</summary>

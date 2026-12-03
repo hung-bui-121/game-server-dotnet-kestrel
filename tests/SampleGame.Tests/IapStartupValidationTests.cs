@@ -10,7 +10,8 @@ namespace SampleGame.Tests;
 /// T055 M4: the IAP settings are part of the one startup report (IAP-01, FR-009). Outside Development/Test the fake verifier is
 /// refused and every key of the real verifiers must be set and parse; a Development host that opts into the real verifiers gets
 /// the same checks. No message echoes a key value. The hosts run on the in-memory store, so a Production start still fails for
-/// that reason; the assertions look at the IAP lines only.
+/// that reason; the assertions look at the IAP lines only. Slice 023 (FR-033): the Google service account gives one line naming
+/// every accepted way instead of one line per key of the email + PEM pair (<see cref="GoogleServiceAccountTests"/>).
 /// </summary>
 public sealed class IapStartupValidationTests
 {
@@ -22,7 +23,8 @@ public sealed class IapStartupValidationTests
     private const string AppleRoot = "Iap:Apple:RootCertificateBase64";
     private const int RsaKeyBits = 2048;
 
-    private static readonly string[] Keys = [PackageName, ServiceAccountEmail, PrivateKey, BundleId, AppleRoot];
+    /// <summary>The keys that still get their own "not set" line (FR-034).</summary>
+    private static readonly string[] Keys = [PackageName, BundleId, AppleRoot];
 
     private static async Task<string[]> IapErrorsAsync(string environment, Action<Dictionary<string, string?>> settings)
     {
@@ -61,11 +63,7 @@ public sealed class IapStartupValidationTests
     {
         var errors = await IapErrorsAsync(environment, _ => { });
 
-        errors.Length.ShouldBe(Keys.Length, string.Join(Environment.NewLine, errors));
-        foreach (var key in Keys)
-        {
-            errors.ShouldContain($"{Prefix}{key} is not set. Fix: set the environment variable {key.Replace(":", "__", StringComparison.Ordinal)} (IAP-01).");
-        }
+        errors.ShouldBe(ExpectedNotSet(), string.Join(Environment.NewLine, errors));
     }
 
     [Fact]
@@ -117,6 +115,18 @@ public sealed class IapStartupValidationTests
     {
         var errors = await IapErrorsAsync("Development", s => s["Iap:UseFakeVerifier"] = "false");
 
-        errors.Length.ShouldBe(Keys.Length, string.Join(Environment.NewLine, errors));
+        errors.ShouldBe(ExpectedNotSet(), string.Join(Environment.NewLine, errors));
     }
+
+    /// <summary>Package name, the one Google service account line, then the Apple keys (validator order).</summary>
+    private static string[] ExpectedNotSet() =>
+    [
+        NotSetLine(PackageName),
+        GoogleServiceAccountTests.NotSet,
+        NotSetLine(BundleId),
+        NotSetLine(AppleRoot),
+    ];
+
+    private static string NotSetLine(string key) =>
+        $"{Prefix}{key} is not set. Fix: set the environment variable {key.Replace(":", "__", StringComparison.Ordinal)} (IAP-01).";
 }

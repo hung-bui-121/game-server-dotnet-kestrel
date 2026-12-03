@@ -2423,3 +2423,15 @@ like the framework's purchase route, and both mean "nothing committed" only beca
 public: `iapOptions.UsesFakeVerifier(gameServerOptions)` (`UseFakeVerifier ?? IapOptions.AllowsFakeVerifier(gameServerOptions)`), so
 a host check needs no copy of it. `FakeStoreReceiptVerifier` can no longer be constructed outside the framework. PCR iap "Verifier"
 has the recipe.
+
+### 17.3 The Google service account
+
+Set it exactly one way: the key file Google Cloud issues (its JSON text or base64) in `Iap:Google:ServiceAccountJson`, the path of
+that file (a mounted secret) in `Iap:Google:ServiceAccountJsonFile`, or the old pair `Iap:Google:ServiceAccountEmail` +
+`Iap:Google:ServiceAccountPrivateKeyPem`. A deployment that already uses another variable name declares it in code:
+`builder.AddModule(new IapModule(o => o.GoogleServiceAccountJsonKeys("IAP_GOOGLE_SERVICEACCOUNTJSONBASE64")))`; a root key with
+single underscores is its own environment variable. The startup lines then name that variable first. Two ways set at once fail the
+start with one line naming the keys; a broken value gives one line with the key (and path) and the reason, never the value. The JSON
+key and every alias get the OPS-08 check outside Development/Test (not in an `appsettings*.json`). `token_uri` in the file is
+ignored: `Iap:Google:TokenUri` stays the only source. A host workaround that decoded the key file and fed the pair (zh-pvp
+`GoogleServiceAccountJson.cs`) is no longer needed; see the slice 023 release notes.

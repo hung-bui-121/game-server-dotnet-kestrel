@@ -14,13 +14,9 @@ namespace GameServer.Modules.Iap;
 /// Google Play verification (IAP-01, [VERIFY] V20): service-account JWT (RS256) → OAuth access token →
 /// <c>purchases.products.get(packageName, productId, token)</c>; valid when <c>purchaseState = 0</c>. Test purchases
 /// (<c>purchaseType = 0</c>) are refused in Production. External reference = purchase token; <c>orderId</c> kept in the ledger.
+/// The service account is the one <see cref="GoogleOptions"/> resolves to (key file JSON, key file path, or email + PEM; slice 023).
 /// </summary>
-public sealed class GooglePlayReceiptVerifier(
-    IHttpClientFactory httpClients,
-    IOptions<IapOptions> options,
-    GameServerOptions gameServer,
-    IClock clock,
-    ILogger<GooglePlayReceiptVerifier> logger) : IStoreReceiptVerifier, IDisposable
+public sealed class GooglePlayReceiptVerifier : IStoreReceiptVerifier, IDisposable
 {
     public const string StoreName = "google";
     public const string HttpClientName = "iap-google";
@@ -29,9 +25,49 @@ public sealed class GooglePlayReceiptVerifier(
     /// <summary>9999-12-31T23:59:59.999Z, the last instant DateTimeOffset can hold.</summary>
     private const long MaxUnixMilliseconds = 253_402_300_799_999;
 
-    private readonly GoogleOptions _options = options.Value.Google;
+    private readonly IHttpClientFactory _httpClients;
+    private readonly GameServerOptions _gameServer;
+    private readonly IClock _clock;
+    private readonly ILogger<GooglePlayReceiptVerifier> _logger;
+    private readonly GoogleOptions _options;
+    private readonly GoogleServiceAccount _account;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private (string Token, DateTimeOffset ExpiresAt)? _accessToken;
+
+    /// <summary>A verifier whose service account comes from <paramref name="options"/> alone (no host alias).</summary>
+    /// <exception cref="InvalidOperationException">The options set no usable service account (the message names keys, never values).</exception>
+    public GooglePlayReceiptVerifier(
+        IHttpClientFactory httpClients,
+        IOptions<IapOptions> options,
+        GameServerOptions gameServer,
+        IClock clock,
+        ILogger<GooglePlayReceiptVerifier> logger)
+        : this(httpClients, options, gameServer, clock, logger, AccountOf(options))
+    {
+    }
+
+    /// <summary>The module's verifier, with the service account its startup validation resolved.</summary>
+    internal GooglePlayReceiptVerifier(
+        IHttpClientFactory httpClients,
+        IOptions<IapOptions> options,
+        GameServerOptions gameServer,
+        IClock clock,
+        ILogger<GooglePlayReceiptVerifier> logger,
+        GoogleServiceAccount account)
+    {
+        ArgumentNullException.ThrowIfNull(httpClients);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(gameServer);
+        ArgumentNullException.ThrowIfNull(clock);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(account);
+        _httpClients = httpClients;
+        _gameServer = gameServer;
+        _clock = clock;
+        _logger = logger;
+        _options = options.Value.Google;
+        _account = account;
+    }
 
     public string Store => StoreName;
 
@@ -43,7 +79,7 @@ public sealed class GooglePlayReceiptVerifier(
         }
 
         var token = await GetAccessTokenAsync(cancellationToken);
-        var client = httpClients.CreateClient(HttpClientName);
+        var client = _httpClients.CreateClient(HttpClientName);
         var uri = $"{_options.ApiBaseUri.TrimEnd('/')}/androidpublisher/v3/applications/{Uri.EscapeDataString(_options.PackageName)}" +
                   $"/purchases/products/{Uri.EscapeDataString(productId)}/tokens/{Uri.EscapeDataString(receiptPayload)}";
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -82,9 +118,9 @@ public sealed class GooglePlayReceiptVerifier(
             // purchaseType is only set outside the standard billing flow: 0 test, 1 promo, 2 rewarded ([VERIFY] V5).
             int? purchaseType = purchase.TryGetProperty("purchaseType", out var type) && type.ValueKind == JsonValueKind.Number ? type.GetInt32() : null;
             var isTest = purchaseType == 0;
-            if (state != 0 || (isTest && gameServer.IsProduction))
+            if (state != 0 || (isTest && _gameServer.IsProduction))
             {
-                logger.LogInformation("Google purchase rejected: state {State}, test {IsTest}.", state, isTest);
+                _logger.LogInformation("Google purchase rejected: state {State}, test {IsTest}.", state, isTest);
                 return VerifiedPurchase.Invalid(StoreName, productId, "purchase state");
             }
 
@@ -120,7 +156,7 @@ public sealed class GooglePlayReceiptVerifier(
 
     private async Task<string> GetAccessTokenAsync(CancellationToken cancellationToken)
     {
-        if (_accessToken is { } cached && cached.ExpiresAt > clock.UtcNow.AddSeconds(60))
+        if (_accessToken is { } cached && cached.ExpiresAt > _clock.UtcNow.AddSeconds(60))
         {
             return cached.Token;
         }
@@ -128,12 +164,12 @@ public sealed class GooglePlayReceiptVerifier(
         await _tokenLock.WaitAsync(cancellationToken);
         try
         {
-            if (_accessToken is { } again && again.ExpiresAt > clock.UtcNow.AddSeconds(60))
+            if (_accessToken is { } again && again.ExpiresAt > _clock.UtcNow.AddSeconds(60))
             {
                 return again.Token;
             }
 
-            var client = httpClients.CreateClient(HttpClientName);
+            var client = _httpClients.CreateClient(HttpClientName);
             using var content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["grant_type"] = "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -159,7 +195,7 @@ public sealed class GooglePlayReceiptVerifier(
                 using var json = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(cancellationToken));
                 var accessToken = json.RootElement.GetProperty("access_token").GetString()!;
                 var expiresIn = json.RootElement.TryGetProperty("expires_in", out var e) ? e.GetInt32() : 3600;
-                _accessToken = (accessToken, clock.UtcNow.AddSeconds(expiresIn));
+                _accessToken = (accessToken, _clock.UtcNow.AddSeconds(expiresIn));
                 return accessToken;
             }
         }
@@ -172,23 +208,30 @@ public sealed class GooglePlayReceiptVerifier(
     /// <summary>RS256 JWT assertion of the service account (RFC 7523).</summary>
     private string CreateAssertion()
     {
-        var now = clock.UtcNow.ToUnixTimeSeconds();
+        var now = _clock.UtcNow.ToUnixTimeSeconds();
         var header = Base64Url(JsonSerializer.SerializeToUtf8Bytes(new { alg = "RS256", typ = "JWT" }));
         var claims = Base64Url(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            iss = _options.ServiceAccountEmail,
+            iss = _account.ClientEmail,
             scope = Scope,
             aud = _options.TokenUri,
             iat = now,
             exp = now + 3600,
         }));
         using var rsa = RSA.Create();
-        rsa.ImportFromPem(_options.ServiceAccountPrivateKeyPem);
+        rsa.ImportFromPem(_account.PrivateKeyPem);
         var signature = rsa.SignData(Encoding.ASCII.GetBytes(header + "." + claims), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         return header + "." + claims + "." + Base64Url(signature);
     }
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static GoogleServiceAccount AccountOf(IOptions<IapOptions> options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var resolution = new GoogleServiceAccountSource(null, []).Resolve(options.Value.Google);
+        return resolution.Account ?? throw new InvalidOperationException("Google Play verifier: " + resolution.Problem);
+    }
 
     public void Dispose() => _tokenLock.Dispose();
 }

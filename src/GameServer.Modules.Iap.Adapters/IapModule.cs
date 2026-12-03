@@ -6,11 +6,13 @@ using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Commands;
 using GameServer.Platform.Web.Endpoints;
 using GameServer.Platform.Web.Routing;
+using GameServer.Time;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Wire = GameServer.Modules.Iap.Protocol.V1;
 
@@ -28,6 +30,22 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
     public const string DeliverParkedRoute = IapRoutes.DeliverParkedTemplate;
     public const string DiscardParkedRoute = IapRoutes.DiscardParkedTemplate;
 
+    private readonly string[] _googleJsonKeyAliases;
+
+    public IapModule()
+        : this(_ => { })
+    {
+    }
+
+    /// <summary>The module with host options (slice 023 FR-032), e.g. the aliases of the Google service account JSON.</summary>
+    public IapModule(Action<IapModuleOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new IapModuleOptions();
+        configure(options);
+        _googleJsonKeyAliases = [.. options.GoogleServiceAccountJsonKeyAliases];
+    }
+
     public ModuleDescriptor Describe() => IapModuleDefinition.Describe();
 
     public void ConfigureServices(IServiceCollection services, ModuleContext context)
@@ -35,6 +53,12 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
         // Validated at startup (IapOptionsValidator): missing or unreadable verifier keys fail the start, not the first purchase.
         services.AddOptions<IapOptions>().BindConfiguration(IapOptions.SectionName).ValidateOnStart();
         services.AddSingleton<IValidateOptions<IapOptions>, IapOptionsValidator>();
+        var aliases = _googleJsonKeyAliases;
+        services.AddSingleton(sp => new GoogleServiceAccountSource(sp.GetRequiredService<IConfiguration>(), aliases));
+        services.AddSingleton<IStartupCheck>(sp => new IapSecretSourcesCheck(
+            sp.GetRequiredService<IConfiguration>(),
+            sp.GetRequiredService<GameServerOptions>(),
+            sp.GetRequiredService<GoogleServiceAccountSource>().JsonKeys));
         // IapCatalog is a declared catalog (IapModuleDefinition): the platform builds and registers it (FG-018).
         services.AddHttpClient(GooglePlayReceiptVerifier.HttpClientName, (sp, client) =>
             client.Timeout = TimeSpan.FromSeconds(sp.GetRequiredService<IOptions<IapOptions>>().Value.StoreTimeoutSeconds));
@@ -87,7 +111,7 @@ internal sealed class StoreVerifiers : IStoreReceiptVerifiers, IDisposable
 {
     private readonly Dictionary<string, IStoreReceiptVerifier> _verifiers = new(StringComparer.Ordinal);
 
-    public StoreVerifiers(IServiceProvider services, IOptions<IapOptions> options, GameServerOptions gameServer)
+    public StoreVerifiers(IServiceProvider services, IOptions<IapOptions> options, GameServerOptions gameServer, GoogleServiceAccountSource googleAccount)
     {
         var useFake = options.Value.UsesFakeVerifier(gameServer);
         if (useFake && !IapOptions.AllowsFakeVerifier(gameServer))
@@ -98,7 +122,7 @@ internal sealed class StoreVerifiers : IStoreReceiptVerifiers, IDisposable
 
         IStoreReceiptVerifier[] verifiers = useFake
             ? [new FakeStoreReceiptVerifier(GooglePlayReceiptVerifier.StoreName), new FakeStoreReceiptVerifier(AppleJwsReceiptVerifier.StoreName)]
-            : [ActivatorUtilities.CreateInstance<GooglePlayReceiptVerifier>(services), ActivatorUtilities.CreateInstance<AppleJwsReceiptVerifier>(services)];
+            : [Google(services, options, gameServer, googleAccount), ActivatorUtilities.CreateInstance<AppleJwsReceiptVerifier>(services)];
         foreach (var verifier in verifiers)
         {
             _verifiers[verifier.Store] = verifier;
@@ -113,6 +137,24 @@ internal sealed class StoreVerifiers : IStoreReceiptVerifiers, IDisposable
     public bool UsesFakeVerifiers { get; }
 
     public IStoreReceiptVerifier? Find(string store) => _verifiers.GetValueOrDefault(store);
+
+    /// <summary>The service account the startup validation resolved; the validator already failed the start when there is none.</summary>
+    private static GooglePlayReceiptVerifier Google(
+        IServiceProvider services,
+        IOptions<IapOptions> options,
+        GameServerOptions gameServer,
+        GoogleServiceAccountSource googleAccount)
+    {
+        var resolution = googleAccount.Resolve(options.Value.Google);
+        var account = resolution.Account ?? throw new GameServerStartupException("[module iap] " + resolution.Problem);
+        return new GooglePlayReceiptVerifier(
+            services.GetRequiredService<IHttpClientFactory>(),
+            options,
+            gameServer,
+            services.GetRequiredService<IClock>(),
+            services.GetRequiredService<ILogger<GooglePlayReceiptVerifier>>(),
+            account);
+    }
 
     public void Dispose()
     {

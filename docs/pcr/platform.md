@@ -729,8 +729,10 @@ Overlay config game `config/env/<DeploymentEnvironment>`: beta và uat dùng chu
 xác thực thử nghiệm, seed staff GM, GM OpenAPI, verifier/provider giả (chặt hơn OPS-09). Từ slice 013 framework tự chặn
 profile Dev ngoài Development/Test ở ba lớp (startup, pipeline, runner — mục 12), không chỉ dựa vào `if` trong host.
 
-`GameServer:SecretKeys` mặc định (6 key): `Identity:GuestPepper`, `Couchbase:Password`, `Iap:Google:ServiceAccountPrivateKeyPem`,
-`DataProtection:MasterKey`, `Gm:Oidc:ClientSecret`, `Identity:Providers:PlayGames:ClientSecret` (mới).
+`GameServer:SecretKeys` mặc định (7 key): `Identity:GuestPepper`, `Couchbase:Password`, `Iap:Google:ServiceAccountPrivateKeyPem`,
+`Iap:Google:ServiceAccountJson` (slice 023), `DataProtection:MasterKey`, `Gm:Oidc:ClientSecret`,
+`Identity:Providers:PlayGames:ClientSecret`. Module có secret riêng ngoài danh sách gọi `DeploymentChecks.AddSecretFileErrors`
+(slice 023: module IAP cho alias của JSON service account).
 
 ### Store (semantic)
 

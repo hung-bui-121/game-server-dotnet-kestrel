@@ -57,9 +57,13 @@ appsettings.json  <  appsettings.{Flavor}.json  <  biến môi trường  <  dò
   một danh sách.
 - Khoá IAP được kiểm khi khởi động (từ T055): ngoài Development/Test, `Iap:UseFakeVerifier=true` là lỗi. Khi dùng verifier thật
   (mặc định ngoài Development/Test, hoặc `Iap:UseFakeVerifier=false` ở Development) mỗi key thiếu trong `Iap:Google:PackageName`,
-  `Iap:Google:ServiceAccountEmail`, `Iap:Google:ServiceAccountPrivateKeyPem`, `Iap:Apple:BundleId`,
-  `Iap:Apple:RootCertificateBase64` là một lỗi nêu biến môi trường; PEM phải là private key RSA ký được, root Apple phải là
-  certificate DER base64. Thông báo nêu key, không bao giờ nêu giá trị. Chế độ `--provision` không kiểm IAP.
+  `Iap:Apple:BundleId`, `Iap:Apple:RootCertificateBase64` là một lỗi nêu biến môi trường; root Apple phải là certificate DER
+  base64. Service account Google đặt **đúng một** trong ba cách (slice 023): file key JSON (hoặc base64 của nó) trong
+  `Iap:Google:ServiceAccountJson` hay alias của host (`new IapModule(o => o.GoogleServiceAccountJsonKeys("MY_VAR"))`), đường
+  dẫn file key trong `Iap:Google:ServiceAccountJsonFile`, hoặc cặp `Iap:Google:ServiceAccountEmail` +
+  `Iap:Google:ServiceAccountPrivateKeyPem`. Không đặt cách nào → **một** lỗi nêu mọi cách (alias trước); đặt hơn một → một lỗi
+  nêu các key đã đặt; giá trị hỏng → một lỗi nêu key (và đường dẫn) cùng loại lỗi. Private key phải là RSA ký được. Thông báo
+  nêu key, không bao giờ nêu giá trị. Chế độ `--provision` không kiểm IAP (trừ kiểm OPS-08 file chứa JSON).
 - Giá trị sai kiểu (ví dụ `Couchbase__KvTimeoutMs=abc`) → lỗi `[configuration] Failed to convert configuration value … at
   '<key>' …` trong cùng báo cáo, thoát 1 (không còn exception không xử lý).
 
@@ -90,7 +94,7 @@ với `:` thay bằng `__`.
 | --- | --- |
 | local | không có |
 | dev | `Couchbase__Password` (đặt một lần làm biến môi trường **user**) |
-| beta, uat | `Couchbase__ConnectionString`, `Couchbase__Username`, `Couchbase__Password`, `DataProtection__MasterKey`, `Gm__Oidc__Authority`, `Gm__Oidc__ClientId`, `Gm__Oidc__ClientSecret`, `Identity__GuestPepper`, khoá IAP (`Iap__Google__PackageName`, `Iap__Google__ServiceAccountEmail`, `Iap__Google__ServiceAccountPrivateKeyPem`, `Iap__Apple__BundleId`, `Iap__Apple__RootCertificateBase64`), khoá provider khi bật (`Identity__Providers__PlayGames__ClientId`, `Identity__Providers__PlayGames__ClientSecret`) |
+| beta, uat | `Couchbase__ConnectionString`, `Couchbase__Username`, `Couchbase__Password`, `DataProtection__MasterKey`, `Gm__Oidc__Authority`, `Gm__Oidc__ClientId`, `Gm__Oidc__ClientSecret`, `Identity__GuestPepper`, khoá IAP (`Iap__Google__PackageName`, service account Google theo **một** cách: `Iap__Google__ServiceAccountJson` (file key hoặc base64, hay alias của host), `Iap__Google__ServiceAccountJsonFile` (đường dẫn), hoặc cặp `Iap__Google__ServiceAccountEmail` + `Iap__Google__ServiceAccountPrivateKeyPem`; `Iap__Apple__BundleId`, `Iap__Apple__RootCertificateBase64`), khoá provider khi bật (`Identity__Providers__PlayGames__ClientId`, `Identity__Providers__PlayGames__ClientSecret`) |
 | live | như beta/uat; `Couchbase__ConnectionString` phải là `couchbases://…` (thêm `Couchbase__TrustCertificatePath` khi dùng CA riêng) |
 | lần chạy provisioning (mọi flavor Couchbase) | chỉ `Couchbase__ConnectionString`, `Couchbase__Username`, `Couchbase__Password` của identity quản trị (mục 5.5) |
 
@@ -101,6 +105,7 @@ Secret mặc định (`GameServer:SecretKeys`, không được có giá trị tr
 | `Identity:GuestPepper` | `Identity__GuestPepper` |
 | `Couchbase:Password` | `Couchbase__Password` |
 | `Iap:Google:ServiceAccountPrivateKeyPem` | `Iap__Google__ServiceAccountPrivateKeyPem` |
+| `Iap:Google:ServiceAccountJson` | `Iap__Google__ServiceAccountJson` (mới ở slice 023; alias của host được module IAP tự kiểm như vậy) |
 | `DataProtection:MasterKey` | `DataProtection__MasterKey` |
 | `Gm:Oidc:ClientSecret` | `Gm__Oidc__ClientSecret` |
 | `Identity:Providers:PlayGames:ClientSecret` | `Identity__Providers__PlayGames__ClientSecret` (mới ở slice 011) |

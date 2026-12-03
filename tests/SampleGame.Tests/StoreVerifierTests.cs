@@ -233,6 +233,64 @@ public sealed class StoreVerifierTests
         await Should.ThrowAsync<StoreUnavailableException>(() => verifier.VerifyAsync("gems_100", "t", CancellationToken.None));
     }
 
+    private sealed class HandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    /// <summary>
+    /// Slice 023 FR-038: whatever way the service account is set (key file JSON, its base64 / base64url, the file, the email + PEM
+    /// pair), the OAuth assertion's <c>iss</c> is its email, its signature verifies with its key, and its <c>aud</c> is
+    /// <c>Iap:Google:TokenUri</c> (the key file's <c>token_uri</c> is ignored).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(GoogleServiceAccountTests.Ways), MemberType = typeof(GoogleServiceAccountTests))]
+    public async Task Google_signs_the_oauth_assertion_with_the_service_account_of_each_way(string way)
+    {
+        using var key = new ServiceAccountKeyFile();
+        using var stub = new GooglePlayStub();
+        var google = GoogleServiceAccountTests.Google(key, way);
+        google.PackageName = "com.example.sample";
+        google.TokenUri = GooglePlayStub.TokenUri;
+        google.ApiBaseUri = GooglePlayStub.ApiBaseUri;
+        using var verifier = new GooglePlayReceiptVerifier(
+            new HandlerFactory(stub), Options.Create(new IapOptions { Google = google }), Deployment("Development"), Clock, NullLogger<GooglePlayReceiptVerifier>.Instance);
+
+        (await verifier.VerifyAsync("gems_100", "purchase-token-1", CancellationToken.None)).Valid.ShouldBeTrue();
+
+        var assertion = stub.Assertions.ShouldHaveSingleItem();
+        ServiceAccountKeyFile.Issuer(assertion).ShouldBe(key.Email);
+        key.Signed(assertion).ShouldBeTrue();
+        System.Text.Json.Nodes.JsonNode.Parse(Convert.FromBase64String(Padded(assertion.Split('.')[1])))!["aud"]!.GetValue<string>()
+            .ShouldBe(GooglePlayStub.TokenUri);
+    }
+
+    [Fact]
+    public void Google_verifier_without_a_usable_service_account_names_the_problem_not_the_value()
+    {
+        using var key = new ServiceAccountKeyFile();
+        var broken = key.Json(j => j["type"] = "authorized_user");
+
+        var ex = Should.Throw<InvalidOperationException>(() => new GooglePlayReceiptVerifier(
+            new HandlerFactory(new GooglePlayStub()),
+            Options.Create(new IapOptions { Google = new GoogleOptions { ServiceAccountJson = broken } }),
+            Deployment("Development"),
+            Clock,
+            NullLogger<GooglePlayReceiptVerifier>.Instance));
+
+        ex.Message.ShouldBe(
+            "Google Play verifier: Iap:Google:ServiceAccountJson is not a usable service account key file: its \"type\" is not " +
+            "\"service_account\". Fix: set Iap__Google__ServiceAccountJson to the JSON key file Google Cloud issued for the service " +
+            "account (the text or its base64) through the secret provider (OPS-08).");
+        ex.Message.ShouldNotContain(key.Email);
+    }
+
+    private static string Padded(string base64Url)
+    {
+        var text = base64Url.Replace('-', '+').Replace('_', '/');
+        return text.PadRight(text.Length + ((4 - (text.Length % 4)) % 4), '=');
+    }
+
     [Theory]
     [InlineData(0, true, "test")]
     [InlineData(1, false, "promo")]

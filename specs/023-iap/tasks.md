@@ -168,26 +168,55 @@ Checkpoint 2: commit `feat(iap): public verifier choice and verification helper 
 
 ## Phase 3 — Google service-account key file (US4, FG-045)
 
-- [ ] T030 Options (FR-030, FR-031): `GoogleOptions.ServiceAccountJson`, `ServiceAccountJsonFile`; internal resolver of the
+- [x] T030 Options (FR-030, FR-031): `GoogleOptions.ServiceAccountJson`, `ServiceAccountJsonFile`; internal resolver of the
   credentials (JSON text / base64 / base64url, whitespace, BOM; file read once) returning email + PEM or a problem class; the
   Google verifier takes the resolved credentials. Done when: unit tests per input form and per problem class green.
-- [ ] T031 Module options (FR-032): `new IapModule(Action<IapModuleOptions>)` (parameterless constructor kept) with
+  — `GoogleServiceAccountKeyFile` (parse, problem classes `GoogleKeyFileProblem`) and `GoogleServiceAccountSource` (ways, lines,
+  result kept per options instance so the validator and the verifier share one read of the file). The module builds the verifier
+  through a new internal constructor with the resolved account; the public constructor stays and resolves from the options alone
+  (no alias), throwing `InvalidOperationException` with the same line when there is no usable account. The file content may also
+  be base64 (same decoder). Tests `GoogleServiceAccountTests` (5 ways, BOM/whitespace, every problem class, read once).
+  Decision: two keys of the JSON way set together (alias + `Iap:Google:ServiceAccountJson`) count as two ways (conflict line),
+  not "first wins".
+- [x] T031 Module options (FR-032): `new IapModule(Action<IapModuleOptions>)` (parameterless constructor kept) with
   `GoogleServiceAccountJsonKeys(params string[])`; keys read from `IConfiguration` in order before `Iap:Google:ServiceAccountJson`.
   Done when: a host with alias `IAP_GOOGLE_SERVICEACCOUNTJSONBASE64` set as an environment variable (single underscores) starts
   with the real verifier (test pattern of zh-pvp `GoogleServiceAccountJsonEnvironmentVariableTests`, framework-side).
-- [ ] T032 Validator lines (FR-033, FR-034): none set → one line naming every accepted way (aliases first, env spelling); two ways
+  — `IapModuleOptions.GoogleServiceAccountJsonKeys` (appends; empty, repeated (ignoring case) or a module `Iap:Google` key →
+  `ArgumentException`). `GoogleServiceAccountAliasTests` (non-parallel collection `Process environment variables`): the variable
+  set on the process → real verifier, a purchase verifies and the assertion is signed by the key file; variable missing → the
+  not-set line names it first.
+- [x] T032 Validator lines (FR-033, FR-034): none set → one line naming every accepted way (aliases first, env spelling); two ways
   → one line naming the set keys; invalid → one line with key (+ path) and problem class. Done when: `IapStartupValidationTests`
   rewritten for the new "not set" line (Development opt-in and Staging/Production theories), other lines unchanged.
-- [ ] T033 OPS-08 (FR-036): IAP module's own file check for the JSON (default key + aliases) outside Development/Test;
+  — `IapStartupValidationTests` now expects 4 lines (PackageName, the Google line, the two Apple keys). Half of the pair alone
+  keeps the old per-key line for the missing key; the pair's PEM line is unchanged.
+- [x] T033 OPS-08 (FR-036): IAP module's own file check for the JSON (default key + aliases) outside Development/Test;
   `Iap:Google:ServiceAccountJson` in the default `SecretKeys`. Done when: test with the JSON in an `appsettings.Staging.json` →
   start fails naming the file; Development → no line.
-- [ ] T034 Secret hygiene (FR-035, SC-005): sentinel test over broken and valid key files (every field, base64 and file ways):
+  — `IapSecretSourcesCheck` (startup check, serve and `--provision`) skips the keys already in `SecretKeys` so a file gives one
+  line, not two; the wording is shared through the new public `DeploymentChecks.AddSecretFileErrors(root, keys, errors)`
+  (`ValidateSecretSources` calls it). Tests: Staging with the default key or the alias in `appsettings.Staging.json` → exactly one
+  `[deployment] secret '<key>' is present in appsettings.Staging.json. …` line; Development → starts.
+  `SampleHostConfigurationFileTests.No_file_holds_a_secret` covers the new default key.
+- [x] T034 Secret hygiene (FR-035, SC-005): sentinel test over broken and valid key files (every field, base64 and file ways):
   sentinel absent from violations, exception messages and captured logs. Done when: green.
-- [ ] T035 End to end (FR-038): `StoreVerifierTests` stub HTTP: for JSON text, base64, file and email + PEM, the OAuth assertion's
+  — `GoogleServiceAccountSecretHygieneTests`: 13 broken cases (not a service account, no client_email, key not RSA, truncated
+  JSON × JSON/base64/file; not base64 as JSON text) and a valid file with the sentinel in every non-key field (base64 and file):
+  violations, `ex.ToString()`, host logs and an extra `ILoggerProvider` hold neither the sentinel, the encoded value nor the key body.
+- [x] T035 End to end (FR-038): `StoreVerifierTests` stub HTTP: for JSON text, base64, file and email + PEM, the OAuth assertion's
   `iss` = `client_email` and the signature verifies with the file's public key; a purchase verifies. `StagingSecrets` keeps the pair
   (one test host per way). Done when: green.
-- [ ] T036 Docs (FR-039): PCR `iap` startup table, environments guide (`:56-62`, `:93`, `:103-109`), container guide (`:109`),
+  — `StoreVerifierTests.Google_signs_the_oauth_assertion_with_the_service_account_of_each_way` (json, base64, wrapped base64url,
+  file, pair; also `aud` = `Iap:Google:TokenUri`, not the file's `token_uri`) and
+  `GoogleServiceAccountTests.A_host_verifies_a_google_purchase_with_the_service_account_of_each_way` (a Development host with
+  `Iap:UseFakeVerifier=false`, stubbed Google, one host per way). `StagingSecrets` unchanged (pair).
+- [x] T036 Docs (FR-039): PCR `iap` startup table, environments guide (`:56-62`, `:93`, `:103-109`), container guide (`:109`),
   consumer guide. Done when: each names the three ways and the alias option; no doc says the PEM pair is the only way.
+  — also `docs/html/03-deploy.html` (beta/uat row, env sample now uses `Iap__Google__ServiceAccountJson`, secret table, startup
+  list) and PCR platform (`SecretKeys` default now 7 keys, `AddSecretFileErrors`). Release notes: phase 6.
+
+Checkpoint 3 result: in-memory 3650 / 3517 / 133 skipped / 0 failed; File 3650 / 3517 / 133 / 0 failed.
 
 Checkpoint 3: commit `feat(iap): google service-account key file, aliases and startup messages (FG-045)`; SampleGame,
 Platform.Web tests green.

@@ -55,6 +55,7 @@ public sealed class GameServerOptions
         "Identity:GuestPepper",
         "Couchbase:Password",
         "Iap:Google:ServiceAccountPrivateKeyPem",
+        "Iap:Google:ServiceAccountJson",
         "DataProtection:MasterKey",
         "Gm:Oidc:ClientSecret",
         "Identity:Providers:PlayGames:ClientSecret",

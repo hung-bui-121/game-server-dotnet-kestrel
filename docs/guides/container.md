@@ -107,6 +107,7 @@ giá trị).
 | `DataProtection__MasterKey` | khuyến nghị | bắt buộc | bắt buộc |
 | `Gm__Oidc__Authority`, `Gm__Oidc__ClientId`, `Gm__Oidc__ClientSecret` | tuỳ chọn | bắt buộc | bắt buộc |
 | `Identity__GuestPepper`, `Iap__*` | theo `03-deploy.html` §3.4 | bắt buộc | bắt buộc |
+| service account Google (một trong ba): `Iap__Google__ServiceAccountJson` (file key JSON hoặc base64; hoặc alias host khai báo), `Iap__Google__ServiceAccountJsonFile` (đường dẫn file mount từ Secret), cặp `Iap__Google__ServiceAccountEmail` + `Iap__Google__ServiceAccountPrivateKeyPem` | khi dùng verifier thật | bắt buộc, đúng một cách | bắt buộc, đúng một cách |
 | `GameServer__Staging__AllowCheatModule` | — (Dev đã có cheat) | `true` chỉ khi QA cần cheat: **mọi** player gọi được lệnh Dev, mỗi lệnh ghi record `dev_command`; test auth và staff seed vẫn tắt | **không đặt** (`true` → exit 1) |
 | `GameServer__Hosting__ForwardedHeaders__Enabled` + `__KnownNetworks__0` / `__KnownProxies__0` | bắt buộc sau proxy | bắt buộc | bắt buộc |
 | `Observability__InstanceId` | khi nhiều instance dùng chung volume (mục 5) | như Dev | như Dev |
