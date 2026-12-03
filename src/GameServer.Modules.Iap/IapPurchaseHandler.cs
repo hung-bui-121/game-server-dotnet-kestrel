@@ -78,9 +78,10 @@ public sealed class IapPurchaseHandler(
         }
 
         // FR-053: before the claim, so a purchase refused here stays claimable by the player it was made for.
+        // An actor without a player id matches no token (IapAccountToken refuses an empty id): a mismatch, not an exception (review r1 m5).
         if (_binding == IapAccountBinding.IfPresent
             && !string.IsNullOrEmpty(purchase.AccountToken)
-            && !IapAccountToken.Matches(purchase.AccountToken, context.Actor.PlayerId ?? string.Empty))
+            && !(context.Actor.PlayerId is { Length: > 0 } playerId && IapAccountToken.Matches(purchase.AccountToken, playerId)))
         {
             return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.PurchaseAccountMismatch);
         }

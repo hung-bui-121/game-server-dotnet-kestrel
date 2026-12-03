@@ -20,6 +20,7 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
 {
     private const long GemCap = 1_000_000;
     private const long SwordCap = 10;
+    private const int MaxClientRetries = 5;
 
     private TestHost _host = null!;
 
@@ -139,6 +140,32 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// Review r1 m4: two instances on one store deliver the same parked purchase at once. One run grants it; the other, retried with
+    /// its request id after <c>CONCURRENT_UPDATE</c>, finds it gone and delivers nothing. One ledger entry over both sinks.
+    /// </summary>
+    [Fact]
+    public async Task Deliveries_on_two_instances_deliver_the_parked_purchase_once()
+    {
+        var clock = new FakeClock();
+        var store = new InMemoryDocumentStore(clock);
+        await using var other = await GameHttp.StartGameAsync(store: store, clock: clock);
+        await using var first = await GameHttp.StartGameAsync(store: store, clock: clock);
+        var (player, token) = await first.NewPlayerAsync();
+        (await player.CheatAsync("gem", GemCap)).Code.ShouldBe("OK");
+        (await player.IapAsync("google", "gems_100", "valid:two-hosts-1")).Code.ShouldBe("PURCHASE_PARKED");
+        (await player.BuyAsync("sword", 2)).Code.ShouldBe("OK");
+
+        var delivered = await Task.WhenAll(
+            DeliverRetryingAsync(player, Guid.NewGuid().ToString()),
+            DeliverRetryingAsync(player.On(other, token), Guid.NewGuid().ToString()));
+
+        delivered.Order().ShouldBe([0, 1]);
+        (await player.WalletAsync()).Balances["gem"].ShouldBe(GemCap);
+        (await IapStateAsync(player)).Parked.ShouldBeEmpty();
+        (IapLedger(first, player).Count + IapLedger(other, player).Count).ShouldBe(1, "each host writes to its own sink: count both");
+    }
+
+    /// <summary>
     /// Review r1 M1: a purchase parked under one <c>resources.json</c> can exceed a cap lowered later. Delivery keeps it (never
     /// discarded automatically), logs a warning naming the entry and counts it in every run, so support can refund and discard it.
     /// </summary>
@@ -222,6 +249,25 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
         line.Message.ShouldContain("google:gems_100");
         line.Message.ShouldContain("google:h:");
         line.Message.ShouldNotContain("secret-token-21");
+    }
+
+    /// <summary>Delivers, retrying with the same request id on <c>CONCURRENT_UPDATE</c> as a client does; returns how many were delivered.</summary>
+    private static async Task<int> DeliverRetryingAsync(GamePlayer player, string requestId)
+    {
+        for (var attempt = 0; attempt < MaxClientRetries; attempt++)
+        {
+            var response = await player.PostAsync(IapModule.DeliverParkedRoute, new IapWire.IapDeliverParkedRequest(), requestId);
+            if (response.IsSuccessStatusCode)
+            {
+                var command = await response.ReadProtobufAsync<CommandResponse>();
+                command.Code.ShouldBe("OK");
+                return IapWire.IapDeliverParkedResult.Parser.ParseFrom(command.Result).Delivered.Count;
+            }
+
+            (await response.ReadErrorAsync()).Code.ShouldBe("CONCURRENT_UPDATE");
+        }
+
+        throw new ShouldAssertException($"iap.deliver_parked still answered CONCURRENT_UPDATE after {MaxClientRetries} attempts.");
     }
 
     private static string Edited(SeededConfig config, string file, Action<JsonNode> edit)

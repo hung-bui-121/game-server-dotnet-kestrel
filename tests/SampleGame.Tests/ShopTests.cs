@@ -101,7 +101,10 @@ public sealed class ShopTests : IAsyncLifetime
         results.Select(r => r.Code).OrderBy(c => c).ShouldBe(["INSUFFICIENT_FUNDS", "OK"]);
         var wallet = await player.WalletAsync();
         wallet.Balances.ContainsKey("gold").ShouldBeFalse();
-        first.LedgerSum(player.PlayerId, "gold").ShouldBe(0);
-        first.LedgerSum(player.PlayerId, "potion").ShouldBe((await player.InventoryAsync()).Items["potion"]);
+
+        // Each host writes the ledger records of the commands it committed to its own analytics sink: the purchase that won may have
+        // run on either instance, so the ledger is the sum of both sinks (as in SampleGameEndToEndTests).
+        (first.LedgerSum(player.PlayerId, "gold") + other.LedgerSum(player.PlayerId, "gold")).ShouldBe(0);
+        (first.LedgerSum(player.PlayerId, "potion") + other.LedgerSum(player.PlayerId, "potion")).ShouldBe((await player.InventoryAsync()).Items["potion"]);
     }
 }

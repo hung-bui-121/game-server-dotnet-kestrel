@@ -4,6 +4,9 @@ namespace GameServer.Modules.Iap;
 /// Log lines and counters of the IAP commands (slice 023 FR-005, FR-006, FR-009). The business project has no logger or meter
 /// (ARC-01): the adapter module registers the implementation, and a handler built without one (a unit test) reports nothing. A
 /// handler calls it in the attempt that ends with the reported outcome; values never include a purchase token (LOG-05).
+/// <c>iap.deliver_parked</c> always commits, so its reports (<see cref="ParkedResourceUnknown"/>, <see cref="ParkedNeverFits"/>)
+/// come from every attempt: an attempt retried after a write conflict reports again (review r1 m6, kept: the command context has no
+/// after-commit callback, and the route's after-execute hook sees only the wire result and also runs for replays).
 /// </summary>
 public interface IIapReporter
 {

@@ -130,6 +130,27 @@ public sealed class IapAccountBindingTests
         context.PreviewCommit(outcome).Commits.ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task An_actor_with_an_empty_player_id_matches_no_token()
+    {
+        // Review r1 m5: IapAccountToken refuses an empty id (ArgumentException → INTERNAL); the handler answers a mismatch instead. A
+        // null id never reaches the handler: the context refuses a player-aggregate command without a target player.
+        const string playerId = "";
+        var handler = new IapPurchaseHandler(
+            new IapCatalog { Products = new Dictionary<string, IReadOnlyList<IapGrant>> { ["google:gems_100"] = [new IapGrant("gem", 100)] } },
+            new ResourceCatalog([new ResourceDefinition("gem", ResourceKind.Currency, 1_000, "Gem")]),
+            settings: new IapPurchaseSettings(IapAccountBinding.IfPresent));
+        var actor = new GameServer.Actors.ActorContext(
+            "job_1", GameServer.Actors.ActorType.System, playerId, "test", "test", new HashSet<string>(StringComparer.Ordinal), "corr");
+        var context = CommandContextDouble.Create(IapPurchaseHandler.Operation, new EconomyModule(), new IapModule()).WithActor(actor);
+        var purchase = new IapPurchaseCommand(new VerifiedPurchase(true, "google", "gems_100", "k3", "GPA.k3", null) { AccountToken = IapAccountToken.For("p_else") });
+
+        var outcome = await handler.HandleAsync(purchase, context);
+
+        outcome.Error.ShouldBe(IapErrors.PurchaseAccountMismatch);
+        context.Claims.ShouldBeEmpty();
+    }
+
     private static Task<TestHost> StartAsync(string? binding) =>
         SampleTestHost.StartAsync(
             modules: GoogleServiceAccountTests.Game(),

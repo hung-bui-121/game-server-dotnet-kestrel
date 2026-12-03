@@ -80,6 +80,36 @@ public sealed class IapDiscardGmTests : IAsyncLifetime
         Audits().ShouldBeEmpty();
     }
 
+    /// <summary>
+    /// Review r1 m4: the player delivers while support discards the same entry. Exactly one of them takes it: delivered and the discard
+    /// answers <c>PARKED_PURCHASE_NOT_FOUND</c>, or discarded (audited) and the delivery is empty. Each side retries with its request id
+    /// after <c>CONCURRENT_UPDATE</c>, as a client does.
+    /// </summary>
+    [Fact]
+    public async Task A_delivery_racing_a_discard_ends_with_exactly_one_of_them()
+    {
+        const long gemCap = 1_000_000;
+        var player = await _host.NewPlayerAsync();
+        (await player.CheatAsync("gem", gemCap)).Code.ShouldBe("OK");
+        var parked = await player.IapAsync("google", "gems_100", "valid:race-discard");
+        parked.Code.ShouldBe("PURCHASE_PARKED");
+        var parkedId = IapWire.IapPurchaseResult.Parser.ParseFrom(parked.Result).ParkedId;
+        (await player.BuyAsync("sword", 2)).Code.ShouldBe("OK", "two swords at 50 gem each make room for 100 gem");
+        var gm = await _host.GmClientAsync("admin");
+        var route = IapModule.DiscardParkedRoute.Replace("{playerId}", player.PlayerId, StringComparison.Ordinal);
+
+        var delivery = DeliverRetryingAsync(player, Guid.NewGuid().ToString());
+        var discard = DiscardRetryingAsync(gm, route, parkedId, Guid.NewGuid().ToString());
+        await Task.WhenAll(delivery, discard);
+
+        var delivered = await delivery;
+        var discardCode = await discard;
+        (delivered, discardCode).ShouldBeOneOf((1, "PARKED_PURCHASE_NOT_FOUND"), (0, "OK"));
+        (await IapAsync(player)).Parked.ShouldBeEmpty();
+        (await player.WalletAsync()).Balances["gem"].ShouldBe(delivered == 1 ? gemCap : gemCap - 100);
+        Audits(player).Count.ShouldBe(discardCode == "OK" ? 1 : 0);
+    }
+
     [Theory]
     [InlineData(null, "refund")]
     [InlineData("x", null)]
@@ -93,11 +123,50 @@ public sealed class IapDiscardGmTests : IAsyncLifetime
         Audits().ShouldBeEmpty();
     }
 
-    private async Task<IapWire.IapState> IapAsync() =>
-        IapWire.IapState.Parser.ParseFrom((await _player.SnapshotAsync()).Sections.Single(s => s.Id == IapAggregates.Iap).Payload);
+    private const int MaxClientRetries = 5;
 
-    private IReadOnlyList<JsonObject> Audits() =>
+    private static async Task<int> DeliverRetryingAsync(GamePlayer player, string requestId)
+    {
+        for (var attempt = 0; attempt < MaxClientRetries; attempt++)
+        {
+            var response = await player.PostAsync(IapModule.DeliverParkedRoute, new IapWire.IapDeliverParkedRequest(), requestId);
+            if (response.IsSuccessStatusCode)
+            {
+                var command = await response.ReadProtobufAsync<GameServer.Protocol.Core.V1.CommandResponse>();
+                command.Code.ShouldBe("OK");
+                return IapWire.IapDeliverParkedResult.Parser.ParseFrom(command.Result).Delivered.Count;
+            }
+
+            (await response.ReadErrorAsync()).Code.ShouldBe("CONCURRENT_UPDATE");
+        }
+
+        throw new ShouldAssertException($"iap.deliver_parked still answered CONCURRENT_UPDATE after {MaxClientRetries} attempts.");
+    }
+
+    private static async Task<string> DiscardRetryingAsync(HttpClient gm, string route, string parkedId, string requestId)
+    {
+        for (var attempt = 0; attempt < MaxClientRetries; attempt++)
+        {
+            var response = await gm.PostCommandAsync(route, new { parkedId, reason = "refunded in Play Console" }, requestId);
+            if ((int)response.StatusCode != 409)
+            {
+                var body = await Task.FromResult(response).ShouldBeAsync(200);
+                return body["code"]!.GetValue<string>();
+            }
+        }
+
+        throw new ShouldAssertException($"iap.discard_parked still answered 409 after {MaxClientRetries} attempts.");
+    }
+
+    private Task<IapWire.IapState> IapAsync() => IapAsync(_player);
+
+    private static async Task<IapWire.IapState> IapAsync(GamePlayer player) =>
+        IapWire.IapState.Parser.ParseFrom((await player.SnapshotAsync()).Sections.Single(s => s.Id == IapAggregates.Iap).Payload);
+
+    private IReadOnlyList<JsonObject> Audits() => Audits(_player);
+
+    private IReadOnlyList<JsonObject> Audits(GamePlayer player) =>
         _host.Store.All(GmModule.AuditCollection).Select(d => d.Content)
-            .Where(d => d["kind"]?.GetValue<string>() == GameServer.Commands.AuditExtensions.OutboxKind && d["playerId"]?.GetValue<string>() == _player.PlayerId)
+            .Where(d => d["kind"]?.GetValue<string>() == GameServer.Commands.AuditExtensions.OutboxKind && d["playerId"]?.GetValue<string>() == player.PlayerId)
             .ToArray();
 }

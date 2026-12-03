@@ -156,7 +156,7 @@ Checkpoint 2 result: in-memory 3601 / 3467 / 133 skipped with 1 failure not rela
 
 Checkpoint 2: commit `feat(iap): public verifier choice and verification helper (FG-044)`; SampleGame, Platform.Web, Client tests green.
 
-## Flaky tests seen during the slice (not changed: outside the slice)
+## Flaky tests seen during the slice (outside the slice; fixed in review r1)
 
 - `SampleGame.Tests.AnalyticsContractTests.The_guides_rules_give_ul_per_local_month_and_active_days_per_player` — failed once in a
   full in-memory run at checkpoint 2 (message not captured) and once in the full File run at checkpoint 5:
@@ -168,6 +168,8 @@ Checkpoint 2: commit `feat(iap): public verifier choice and verification helper 
   runs at checkpoint 2: `Shouldly.ShouldAssertException : first.LedgerSum(player.PlayerId, "gold") should be 0L but was 60L`
   (`ShopTests.cs:104`). Cause: the test sums the ledger of the `first` host only, but the purchase that wins the race may run on
   `other`, whose analytics sink then holds the −60 record; the assertion holds only when `first` wins.
+
+Both are test bugs, fixed in review r1 (m1, m2; see "Review r1").
 
 ## Phase 3 — Google service-account key file (US4, FG-045)
 
@@ -349,3 +351,54 @@ SampleGame, Client tests green.
   version-8 UUID.
 - [ ] T063 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
   owner-deferred.
+
+## Review r1 (2026-12-03: CONDITIONAL — 0 Critical, 2 Major, 6 minor)
+
+- [x] M1 A purchase that can never fit is no longer parked (`db29ea2`). Shared internal `IapGrantLimits.OverCap(grants, resources)`
+  (total per resource > `maxQuantity`, saturating sum). (1) Rule `iap.products` sums the valid lines of each resource of a product
+  (new public `ResourceReferences.TryGetMaxQuantity`): one line on the product key, `the grants of '{resource}' add up to {total},
+  more than its maxQuantity {max}: the purchase could never be delivered. Fix: merge or lower the grants of that resource, or raise
+  its maxQuantity (IAP-01).`; a line over the cap stays its own line and is left out of the total. `IapGrantResolution.Problem`
+  reports `grants of '{resource}' adding up to {total} (maxQuantity {max})` → `INTERNAL`, nothing committed. (2) `iap.purchase`,
+  after the resolver and before the fit check: `QUANTITY_LIMIT_EXCEEDED`, nothing committed (`ShouldAcknowledge` false), Error log
+  `iap purchase can never fit: …` + counter `iap_purchase_never_fits_total` (`IIapReporter.PurchaseNeverFits`). Unreachable with a
+  validated `iap.json` and resolver; kept for handlers built from other catalogs. (3) `iap.deliver_parked` keeps an entry over the
+  current cap (after the unknown-resource check), never discards it, Warning `iap.deliver_parked kept parked purchase {id} …` + counter
+  `iap_parked_never_fits_total` per entry per run (`IIapReporter.ParkedNeverFits`). The two new `IIapReporter` members have empty
+  default bodies (an implementation written before r1 still compiles). Tests: `IapConfigRulesTests.Grants_of_one_resource_adding_up_
+  past_its_max_quantity_are_one_line_on_the_product` (over, at the cap, a line over the cap); `IapGrantResolverHandlerTests` rows
+  `grants of 'gem' adding up to 1200`; `IapParkingHandlerTests.A_purchase_that_could_never_fit_is_rejected_not_parked_and_reported`
+  and `An_entry_over_a_lowered_cap_is_kept_and_reported_in_every_run_and_does_not_block_later_ones`;
+  `IapParkingHttpTests.An_entry_over_a_cap_lowered_after_parking_is_kept_warned_and_counted_in_every_delivery` (park on one host,
+  deliver twice from a second host on the same store with `resources.json` sword cap 4: kept, 2 warnings, counter 2). No per-product
+  `whenFull` flag (follow-up in the release notes).
+- [x] M2 Rollout order and refund limitation (`2aa60b4`). Mechanism checked in code: the framework gate — GM
+  `PUT /gm/v1/ops/gate/min-client-version` (`gm.ops_gate_min_client_version`, permission `ops.maintenance`, audited
+  `ops.gate.min_client_version`) writes `gate/gate` `minClientVersions[platform]`; `StoreGateEvaluator` answers 426
+  `UPDATE_REQUIRED` from `X-Platform` + `X-Client-Version` on every Player API and login (PCR platform §15). Release notes: zh-pvp
+  checklist step 0 (ship the client using `IapPurchases.ShouldAcknowledge` + deliver, raise the minimum version, then deploy the
+  server); noted that at `103a88a` stage 2 has not shipped (`KNOWN_LIMITATIONS.md:13`), so step 0.2 matters only if an old-rule
+  stage-2 build reached players; BC-1 fix column; "Known limitation: parked entries are not re-checked against refunds" (support
+  matches by `orderId`); follow-ups `whenFull` and refund re-check. PCR iap: "Giới hạn đã biết" paragraph.
+- [x] m1 `ShopTests.Two_concurrent_purchases_on_two_instances_with_funds_for_one` sums the ledger of both hosts (each host's sink
+  holds the records of the commands it committed), as `SampleGameEndToEndTests` does.
+- [x] m2 `AnalyticsContractTests.The_guides_rules_give_ul_per_local_month_and_active_days_per_player`: every copy of the payment and
+  of the ledger record of `google:GPA.real-a2` is the same line, one after dedupe by `transactionID` / `eventId`, and at least one
+  record was written again (payment + ledger copies > 2), instead of exact counts 1 and 2.
+- [x] m3 `IapGrantRequest.MaxGrants` = 32: more → `INTERNAL` (`{n} grants (at most 32)`); 32 grants with a gem total at the cap pass
+  (`The_most_grants_and_a_total_at_the_cap_are_accepted`). Committed with M1 (same `Problem` method and message).
+- [x] m4 `IapParkingHttpTests.Deliveries_on_two_instances_deliver_the_parked_purchase_once` (two sample hosts on one
+  `InMemoryDocumentStore`, each delivery retried with its request id on `CONCURRENT_UPDATE`: delivered counts {0, 1}, one iap ledger
+  entry over both sinks) and `IapDiscardGmTests.A_delivery_racing_a_discard_ends_with_exactly_one_of_them` (delivered + discard
+  `PARKED_PURCHASE_NOT_FOUND`, or discarded with one audit + empty delivery; list empty; gem balance matches).
+- [x] m5 The binding check requires `PlayerId is { Length: > 0 }` before `IapAccountToken.Matches`: an empty id is a mismatch, not
+  `ArgumentException` → `INTERNAL`. Test `IapAccountBindingTests.An_actor_with_an_empty_player_id_matches_no_token`. A null id is
+  not testable: the context refuses a player-aggregate command whose actor has no target player.
+- [x] m6 Not changed, documented (`IIapReporter` XML, PCR iap, release notes deviations): the command context has no after-commit
+  callback, and the route's after-execute hook sees only the serialized wire result, runs only over HTTP and also for replays.
+  `iap.deliver_parked` always commits, so a report repeats only when an attempt is retried after a write conflict.
+
+Review r1 result: `--no-incremental` Release build 0 warnings / 0 errors; in-memory 3700 / 3567 passed / 133 skipped / 0 failed;
+File 3700 / 3567 / 133 / 0 failed (+10 tests, same skips). m1 and m2 tests 10 × each on in-memory and 10 × each on File: 40 / 40
+green (both failed only under full-suite load before; both full runs above were green). Commits: `db29ea2` (M1 + m3), `2aa60b4`
+(M2 docs), then the minors commit (m1, m2, m4, m5, m6 + this section).

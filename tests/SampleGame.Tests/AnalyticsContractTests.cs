@@ -100,13 +100,18 @@ public sealed class AnalyticsContractTests
             }
         }
 
+        // Delivery is at least once (contract §2): the sweeper writes a second copy of what the slow write held, the ledger record and,
+        // under load, the payment record too. How many copies land is timing; that every copy is identical and dedupe leaves one is not.
         var payments = records.Where(r => r.GetProperty("event").GetString() == "payment").ToList();
-        payments.Count(p => p.GetProperty("transactionID").GetString() == "google:GPA.real-a2").ShouldBe(1);
+        var paymentCopies = payments.Where(p => p.GetProperty("transactionID").GetString() == "google:GPA.real-a2").ToList();
+        paymentCopies.Select(p => p.GetRawText()).Distinct().ShouldHaveSingleItem("every copy of the payment record is the same line");
+        paymentCopies.DistinctBy(p => p.GetProperty("transactionID").GetString()).Count().ShouldBe(1);
         var ledgerCopies = records
             .Where(r => r.GetProperty("event").GetString() == "ledger" && r.GetProperty("externalReference").GetString() == "google:GPA.real-a2")
             .ToList();
-        ledgerCopies.Count.ShouldBe(2);
-        ledgerCopies.Select(r => r.GetProperty("eventId").GetString()).Distinct().ShouldHaveSingleItem();
+        ledgerCopies.Select(r => r.GetRawText()).Distinct().ShouldHaveSingleItem("every copy of the ledger record is the same line");
+        ledgerCopies.DistinctBy(r => r.GetProperty("eventId").GetString()).Count().ShouldBe(1);
+        (paymentCopies.Count + ledgerCopies.Count).ShouldBeGreaterThan(2, "the held record was written again by the sweeper");
         var ul = payments
             .Where(p => p.GetProperty("environmentId").GetString() == "test" && !p.GetProperty("isTest").GetBoolean()
                         && (p.TryGetProperty("purchaseCategory", out var category) ? category.GetString() : string.Empty) != "promo")
