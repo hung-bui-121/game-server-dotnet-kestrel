@@ -7,8 +7,9 @@ after phase 2. Each phase ends with a commit and a green run of the projects it 
 
 ## Phase 0 — Baseline
 
-- [ ] T001 Record the baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File (021 end:
+- [x] T001 Record the baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File (021 end:
   3370 / 3237 passed / 133 skipped). Done when: numbers written under this task.
+  — `597c117`: build 0 warnings / 0 errors; in-memory 3370 / 3237 passed / 133 skipped; File 3370 / 3237 / 133 (first run each).
 
 ## Phase 1 — Section store events (US1, FG-033)
 
