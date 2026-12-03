@@ -37,6 +37,7 @@ public sealed class SessionDocumentTests
     /// <summary>A token as <c>v0.7.0</c> issued it: 256 random bits in unpadded base64url, no player id.</summary>
     private static string OldFormatToken() => System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
 
+    /// <summary>Review r1 M3: only the token right before the current one is answered as replaced; older ones are unknown.</summary>
     [Fact]
     public async Task Five_logins_leave_one_document_and_only_the_last_token_works()
     {
@@ -55,14 +56,16 @@ public sealed class SessionDocumentTests
         var session = SessionsOf(host, playerId).ShouldHaveSingleItem();
         session.Key.ShouldBe(SessionService.KeyOf(playerId));
         session.Content.Select(p => p.Key).Order(StringComparer.Ordinal).ToArray()
-            .ShouldBe(new[] { "createdAtUtc", "epoch", "lastTouchAtUtc", "playerId", "tokenHash" });
+            .ShouldBe(new[] { "createdAtUtc", "epoch", "lastTouchAtUtc", "playerId", "previousTokenHash", "tokenHash" });
         session.Content["tokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(tokens[^1]));
+        session.Content["previousTokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(tokens[^2]));
 
-        foreach (var replaced in tokens.Take(Logins - 1))
+        foreach (var older in tokens.Take(Logins - 2))
         {
-            (await CodeOfAsync(host, replaced)).ShouldBe("SESSION_REPLACED");
+            (await CodeOfAsync(host, older)).ShouldBe("UNAUTHENTICATED");
         }
 
+        (await CodeOfAsync(host, tokens[^2])).ShouldBe("SESSION_REPLACED");
         (await CodeOfAsync(host, tokens[^1])).ShouldBe("OK");
     }
 
@@ -151,16 +154,43 @@ public sealed class SessionDocumentTests
         }
     }
 
+    /// <summary>
+    /// Review r1 M3: a forged <c>{playerId}.{random}</c> answers like a token of a player without a session, so the answer does
+    /// not disclose whether the player has one (before: SESSION_REPLACED for a player with a session, a presence oracle); also
+    /// after a second login, when the session names a replaced token.
+    /// </summary>
     [Fact]
-    public async Task A_forged_secret_for_a_known_player_is_replaced_and_for_an_unknown_player_unauthenticated()
+    public async Task A_forged_secret_answers_unauthenticated_whether_or_not_the_player_has_a_session()
     {
         await using var host = await SampleTestHost.StartAsync();
-        var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        var localId = IdentityHttp.NewLocalId();
+        var secret = IdentityHttp.NewSecret();
+        var first = await host.Client().LoginAsync(localId, secret);
 
-        // Accepted in research R4: player ids are not secret; the answer discloses that the player has a session, nothing more.
-        (await CodeOfAsync(host, SessionTokens.New(login.PlayerId))).ShouldBe("SESSION_REPLACED");
+        (await CodeOfAsync(host, SessionTokens.New(first.PlayerId))).ShouldBe("UNAUTHENTICATED");
         (await CodeOfAsync(host, SessionTokens.New(PlayerIds.New()))).ShouldBe("UNAUTHENTICATED");
-        (await CodeOfAsync(host, login.SessionToken)).ShouldBe("OK");
+
+        var second = await host.Client().LoginAsync(localId, secret);
+        (await CodeOfAsync(host, SessionTokens.New(first.PlayerId))).ShouldBe("UNAUTHENTICATED");
+        (await CodeOfAsync(host, first.SessionToken)).ShouldBe("SESSION_REPLACED");
+        (await CodeOfAsync(host, second.SessionToken)).ShouldBe("OK");
+    }
+
+    /// <summary>Review r1 M3: a token two logins old is unknown (UNAUTHENTICATED), the one right before the current one replaced.</summary>
+    [Fact]
+    public async Task A_token_two_logins_old_answers_unauthenticated()
+    {
+        await using var host = await SampleTestHost.StartAsync();
+        var sessions = host.Services.GetRequiredService<SessionService>();
+        var playerId = PlayerIds.New();
+        var (first, _) = await sessions.CreateAsync(playerId, 1, CancellationToken.None);
+        var (second, _) = await sessions.CreateAsync(playerId, 2, CancellationToken.None);
+        var (third, _) = await sessions.CreateAsync(playerId, 3, CancellationToken.None);
+
+        (await sessions.ValidateAsync(first, CancellationToken.None)).Status.ShouldBe(SessionStatus.Unknown);
+        (await sessions.ValidateAsync(second, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
+        (await sessions.ValidateAsync(third, CancellationToken.None)).Status.ShouldBe(SessionStatus.Valid);
+        (await CodeOfAsync(host, first)).ShouldBe("UNAUTHENTICATED");
     }
 
     [Fact]
@@ -180,8 +210,11 @@ public sealed class SessionDocumentTests
             codes.Add(await CodeOfAsync(host, login.SessionToken));
         }
 
+        // At most the token the winner replaced answers SESSION_REPLACED; a token born replaced (a lower epoch that lost the
+        // write) or replaced twice is unknown (review r1 M3).
         codes.Count(c => c == "OK").ShouldBe(1);
-        codes.Count(c => c == "SESSION_REPLACED").ShouldBe(logins.Length - 1);
+        codes.Count(c => c == "SESSION_REPLACED").ShouldBeLessThanOrEqualTo(1);
+        codes.Count(c => c == "UNAUTHENTICATED").ShouldBe(logins.Length - 1 - codes.Count(c => c == "SESSION_REPLACED"));
     }
 
     [Fact]
@@ -195,8 +228,9 @@ public sealed class SessionDocumentTests
         var (newer, _) = await sessions.CreateAsync(playerId, 8, CancellationToken.None);
         var (older, _) = await sessions.CreateAsync(playerId, 7, CancellationToken.None);
 
+        // The older login's token was never stored: unknown, not replaced (review r1 M3).
         (await sessions.ValidateAsync(newer, CancellationToken.None)).Status.ShouldBe(SessionStatus.Valid);
-        (await sessions.ValidateAsync(older, CancellationToken.None)).Status.ShouldBe(SessionStatus.Replaced);
+        (await sessions.ValidateAsync(older, CancellationToken.None)).Status.ShouldBe(SessionStatus.Unknown);
         host.Store.Peek(SessionService.KeyOf(playerId))!["epoch"]!.GetValue<long>().ShouldBe(8);
     }
 

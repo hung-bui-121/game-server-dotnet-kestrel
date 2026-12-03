@@ -48,11 +48,17 @@ public sealed class CouchbaseSessionTests(CouchbaseGameFixture fixture) : IClass
         var playerId = logins[^1].PlayerId;
         var session = (await SessionAsync(host, playerId)).ShouldNotBeNull();
         session.Content["tokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(logins[^1].SessionToken));
+        session.Content["previousTokenHash"]!.GetValue<string>().ShouldBe(SessionTokens.HashOf(logins[^2].SessionToken));
         session.Content["gameId"].ShouldBeNull();
-        foreach (var replaced in logins.Take(Logins - 1))
+
+        // Review r1 M3: only the token right before the current one is replaced; older and forged ones are unknown.
+        foreach (var older in logins.Take(Logins - 2))
         {
-            (await CodeOfAsync(host, replaced.SessionToken)).ShouldBe("SESSION_REPLACED");
+            (await CodeOfAsync(host, older.SessionToken)).ShouldBe("UNAUTHENTICATED");
         }
+
+        (await CodeOfAsync(host, logins[^2].SessionToken)).ShouldBe("SESSION_REPLACED");
+        (await CodeOfAsync(host, SessionTokens.New(playerId))).ShouldBe("UNAUTHENTICATED");
 
         // Lazy touch through the CAS replace, then logout through the CAS remove.
         Clock.Advance(TimeSpan.FromDays(2));

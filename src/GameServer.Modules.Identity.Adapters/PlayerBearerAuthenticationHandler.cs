@@ -13,7 +13,8 @@ namespace GameServer.Modules.Identity;
 /// <summary>
 /// Player scheme <c>PlayerBearer</c> (SEC-02, IDN-09, IDN-10): <c>Authorization: Bearer</c> → session → profile checks in
 /// the order deleted → suspended → replaced (epoch); unknown, malformed (every pre-019 token) or expired token →
-/// UNAUTHENTICATED; a token whose player session holds another token → SESSION_REPLACED (FR-041). A session whose profile document
+/// UNAUTHENTICATED; the token the player's current session replaced → SESSION_REPLACED (FR-041), any other token the session does
+/// not hold (older or forged) → UNAUTHENTICATED (review r1 M3: no presence oracle). A session whose profile document
 /// is missing belongs to a purged account: ACCOUNT_DELETED without details (research R9, D9). A profile that cannot be read fails
 /// with its typed code (<c>AGGREGATE_VERSION_AHEAD</c> / <c>AGGREGATE_UNREADABLE</c>, details <c>aggregate</c>; FG-029).
 /// </summary>
