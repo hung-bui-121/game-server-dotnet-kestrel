@@ -59,10 +59,20 @@ C# 9 / netstandard2.1 with additive public API only (`SdkPublicApiTests` unchang
   | `REQUEST_TIMEOUT` (503) | **may have committed**: W2 ignores the request token, W3 and the read take it | may be `false` | no |
   | `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | unknown | may be `false` | no (the game calls again) |
 
-- SDK: `ErrorCodes.IsDefinitelyNotCommitted(string code)` and `GameServerError.IsDefinitelyNotCommitted`: true only for codes
-  whose attempt never commits (the FR-012 allow-list, plus `AGGREGATE_TOO_LARGE` and `COMMAND_OUTPUT_TOO_LARGE`, runner
-  rejections); false for `OK`, unknown outcomes, client codes, GM-only codes and any unknown future code. It describes **this
-  attempt** (a retried deletion answered `ACCOUNT_DELETED` was committed by an earlier attempt).
+- SDK: `ErrorCodes.IsDefinitelyNotCommitted(string code)`: true only for codes whose attempt never commits (the FR-012
+  allow-list, plus `AGGREGATE_TOO_LARGE` and `COMMAND_OUTPUT_TOO_LARGE`, runner rejections); false for `OK`, unknown outcomes,
+  client codes, GM-only codes and any unknown future code. It describes **one attempt**.
+- `GameServerError.IsDefinitelyNotCommitted` describes the **whole SDK call** (review r1 C1): true only when the code is on the list
+  **and** no earlier attempt of the call (same request id) got no answer or an unknown-outcome answer (`COMMIT_UNKNOWN_RETRY`,
+  `REQUEST_TIMEOUT`, a proxy's 502). `GameServerError.EarlierAttemptMayHaveCommitted` (new) says which. Example: a command's first
+  attempt commits and its answer is lost, the retry answers `MAINTENANCE` → `IsDefinitelyNotCommitted` false, and the pending
+  entry is kept (BC-5). Logins never resend an uncertain attempt, so for a login the code's meaning is the call's. A call the
+  game made earlier is not covered (a deletion answered `ACCOUNT_DELETED` because a previous call committed it).
+- `CommandResult<T>.Committed` (review r1 M1) = non-empty `ReceiptId`: true for `OK` and for a business code a handler committed
+  with (`CommandOutcome<T>.Commit(result, code)`, e.g. `BATTLE_EXPIRED`), false for a rejection. A business code (HTTP 200) is
+  not "never committed": the earlier sentence in consumer guide §9 was wrong and is replaced.
+- A throwing `HandlerFailed` subscriber (client or `Sections`) is ignored (review r1 M2): before, it cut the section batch short
+  and escaped `ApplyLogin` (after the token was stored) or a command's section apply (after the commit).
 - `STORE_UNAVAILABLE` is allow-listed because it is thrown only by `IapModule.VerifyAsync` (`IapModule.cs:61-63`), the
   endpoint's `toDomainAsync`, awaited in `CommandEndpointFactory.MapCommand` (`:194-197`) before `runner.ExecuteAsync`
   (`:198`); with `replayFirst` a committed retry is replayed before verification.
@@ -136,9 +146,11 @@ of a first guest login excepted, which is idempotent). The round note should car
 | BC-2 | Login events are raised after the whole login is stored, all `SectionChanged` before all `AvailabilityChanged` (was: interleaved per section, raised while the store was being filled) (FR-002, FR-003) | Handlers that relied on the per-section order | A handler now sees every section of the login, never a half-applied store; the order of its calls changes | None expected; re-run the client boot and RETRY flows |
 | BC-3 | Guest login retries `CONCURRENT_UPDATE` (409) before throwing, with the same bytes and request id, honouring `retry_after_ms`, up to `MaxRetries` (FR-013) | Games that count or show 409 popups on guest login; tests that expect one 409 | Fewer 409s reach the game; a first login retried after a 409 still answers `is_new_player = true` | None; the game's RETRY path still covers the exhausted case |
 | BC-4 | Documented contract: a login answered `INTERNAL`, `REQUEST_TIMEOUT` or `COMMIT_UNKNOWN_RETRY` **may have committed** (was "nothing written", `v0.7.0` 016/BC-10) (FR-010, FR-014) | Games that relied on the old sentence (for example to keep `is_new_player` across a retry) | No code change; `is_new_player` can be `false` on the retry after these three codes | Decide first-login work from game state, not from `is_new_player` alone after an unknown outcome |
+| BC-5 | A command whose earlier attempt got no answer or an unknown-outcome answer keeps its pending entry even when the last attempt is a final answer (`UPDATE_REQUIRED`, `FORBIDDEN`, `BAD_REQUEST`, …) (review r1 C1; was: removed) | Games with a pending-command store | `PendingCommands` lists the entry after such a call; a resend with the same request id replays the earlier commit or gets the same answer | Resend it after the gate is passed (or discard it from game state), as for any unknown outcome |
 
 Additive (no break): `SectionStoreReset` / `SectionsReset`, `ErrorCodes.IsDefinitelyNotCommitted`,
-`GameServerError.IsDefinitelyNotCommitted`, ten `ErrorCodes` constants, the public folder-name rule and `MaxFolderNameLength`,
+`GameServerError.IsDefinitelyNotCommitted`, `GameServerError.EarlierAttemptMayHaveCommitted`, `CommandResult<T>.Committed`, ten
+`ErrorCodes` constants, the public folder-name rule and `MaxFolderNameLength`,
 `UnityConfigCache.NameProblem` / `UnityPendingCommandStore.NameProblem`, `CommitPreview` / `AggregateSizePreview`,
 `PreviewCommit`, `PreviewAccountCreation`, `StoreFaultInjector.InterleaveNextGetMany`. `StoreFaultInjector.Pending` counts the
 interleaved reads too (no existing caller queues one).
@@ -163,9 +175,12 @@ results here.
 2. **Login retry and commit (FG-034, BC-3, BC-4) — client.**
    - The SDK now retries guest `CONCURRENT_UPDATE` itself. `OnlineSession.LoginAsync` (`:781-806`) retries only on
      `IsNoAnswer` (`:516-524`: `NETWORK_ERROR` or the step timeout), which stays correct.
-   - Optional: the RETRY popup may use `GameServerError.IsDefinitelyNotCommitted` to say "nothing was saved", and the loop may
-     also retry `Retryable && IsDefinitelyNotCommitted` codes (for example `STORE_UNAVAILABLE`); do not auto-retry
-     `COMMIT_UNKNOWN_RETRY` / `INTERNAL` / `REQUEST_TIMEOUT` silently (they may have committed and replaced the session).
+   - Optional: the login RETRY popup may use `GameServerError.IsDefinitelyNotCommitted` to say "nothing was saved"; do not
+     auto-retry `COMMIT_UNKNOWN_RETRY` / `INTERNAL` / `REQUEST_TIMEOUT` silently (they may have committed and replaced the
+     session). For a command, never resend with a **new** request id on `IsDefinitelyNotCommitted` alone unless the property is
+     the whole-call one (`GameServerError.IsDefinitelyNotCommitted`, review r1 C1); prefer resending the pending entry (same id).
+   - Business codes: read `CommandResult.Committed` instead of assuming an HTTP 200 code committed nothing (zh-pvp commits
+     `BATTLE_EXPIRED` and `SURVIVOR_CHEST_NOT_READY` with `CommandOutcome.Commit(result, code)`).
    - P2 does not use `is_new_player` (friction log FG-034), so BC-4 needs no code change; update the FG-034 entry.
 3. **Folder-name rule (FG-032) — client.** `Assets/MadProject/Scripts/Online/OnlineSettings.cs:277-300` is a private copy of the
    SDK rule (`FolderNameProblem`, with `MaxEnvironmentNameLength = 64` at `:53`). Replace its body with

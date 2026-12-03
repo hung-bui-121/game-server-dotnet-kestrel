@@ -196,8 +196,9 @@ namespace GameServer.Client
         /// <summary>
         /// True when the server answered the attempt with <paramref name="code"/> before or instead of any commit for that attempt (it may
         /// still have written an idempotent identity mapping at login, which a retry reuses); false when the outcome is unknown or the
-        /// code is not known to this SDK (including success). It describes this attempt only: an earlier attempt with the same request
-        /// id may have committed.
+        /// code is not known to this SDK (including success). It describes one attempt only: for a thrown error use
+        /// <see cref="GameServerError.IsDefinitelyNotCommitted"/>, which also accounts for the earlier attempts of the same call (review
+        /// r1 C1). For a <c>CommandResult</c> code use <c>CommandResult.Committed</c> (a business code may have been committed).
         /// </summary>
         public static bool IsDefinitelyNotCommitted(string code) => code != null && NotCommitted.Contains(code);
     }
@@ -243,10 +244,19 @@ namespace GameServer.Client
         public IReadOnlyDictionary<string, string> Details { get; }
 
         /// <summary>
-        /// True when this attempt definitely committed nothing (<see cref="ErrorCodes.IsDefinitelyNotCommitted"/> of <see cref="Code"/>);
-        /// false = unknown. Use it to decide whether a retry of a non-deduplicated call (a login) is safe and keeps <c>IsNewPlayer</c>.
+        /// True when an earlier attempt of the same SDK call (same request id, same bytes) got no answer or an answer that does not
+        /// prove nothing committed (<c>COMMIT_UNKNOWN_RETRY</c>, <c>REQUEST_TIMEOUT</c>, an unexpected proxy response), so it may have
+        /// committed whatever this error's own code says (review r1 C1). Logins never retry such attempts, so it is always false for them.
         /// </summary>
-        public bool IsDefinitelyNotCommitted => ErrorCodes.IsDefinitelyNotCommitted(Code);
+        public bool EarlierAttemptMayHaveCommitted { get; private set; }
+
+        /// <summary>
+        /// True when the whole SDK call — every attempt the SDK sent — definitely committed nothing: this error's code is on the
+        /// <see cref="ErrorCodes.IsDefinitelyNotCommitted"/> list and no earlier attempt may have committed
+        /// (<see cref="EarlierAttemptMayHaveCommitted"/>). False = unknown. Use it to decide whether a new call (a login, or a command
+        /// with a new request id) can be sent without applying the work twice.
+        /// </summary>
+        public bool IsDefinitelyNotCommitted => !EarlierAttemptMayHaveCommitted && ErrorCodes.IsDefinitelyNotCommitted(Code);
 
         public static GameServerError FromEnvelope(ErrorEnvelope envelope, int httpStatus) =>
             new GameServerError(
@@ -267,6 +277,13 @@ namespace GameServer.Client
             new GameServerError(code, -1, 0, message, retryable, 0, requestId, new Dictionary<string, string>());
 
         public override string ToString() => $"{Code} ({HttpStatus}): {Message}";
+
+        /// <summary>Marks the error with what the earlier attempts of its call left unknown (set once, by the client's retry loop).</summary>
+        internal GameServerError AfterAttempts(bool earlierAttemptMayHaveCommitted)
+        {
+            EarlierAttemptMayHaveCommitted = earlierAttemptMayHaveCommitted;
+            return this;
+        }
     }
 
     public sealed class GameServerException : Exception

@@ -43,8 +43,14 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
   `MAINTENANCE`, `UPDATE_REQUIRED`, `IDEMPOTENCY_PAYLOAD_MISMATCH`, `CONCURRENT_UPDATE`, `ACCOUNT_SUSPENDED`, `ACCOUNT_DELETED`,
   `SESSION_REPLACED`, `IDENTITY_CONFLICT`, `SWITCH_ACCOUNT`, `CSRF_FAILED`, `IDENTITY_PROOF_INVALID`, `PROVIDER_UNAVAILABLE`,
   `AGGREGATE_VERSION_AHEAD`, `AGGREGATE_UNREADABLE`, `STORE_UNAVAILABLE`, `AGGREGATE_TOO_LARGE`, `COMMAND_OUTPUT_TOO_LARGE`); mọi mã
-  khác (`OK`, `COMMIT_UNKNOWN_RETRY`, `INTERNAL`, `REQUEST_TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`, mã lạ) = không rõ (false). Nói
-  về **lần thử này**: lần thử trước cùng request id có thể đã commit. Hằng mới: `Internal`, `Forbidden`, `NotFound`,
+  khác (`OK`, `COMMIT_UNKNOWN_RETRY`, `INTERNAL`, `REQUEST_TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`, mã lạ) = không rõ (false).
+  `ErrorCodes.IsDefinitelyNotCommitted(code)` nói về **một lần thử**; `GameServerError.IsDefinitelyNotCommitted` nói về **cả lời
+  gọi SDK** (mọi lần thử cùng request id, review r1 C1): true chỉ khi mã nằm trong allow-list **và** không lần thử trước nào của
+  lời gọi mất response hoặc nhận mã không rõ (`COMMIT_UNKNOWN_RETRY`, `REQUEST_TIMEOUT`, 502 của proxy) —
+  `GameServerError.EarlierAttemptMayHaveCommitted` cho biết điều đó. Khi đó entry chờ của command được giữ (resend cùng id sẽ
+  replay). Login không bao giờ gửi lại lần thử không rõ, nên với login nghĩa của mã là nghĩa của cả lời gọi. Mã nghiệp vụ trong
+  `CommandResult.Code` có thể đã commit (`CommandOutcome.Commit(result, code)`): `CommandResult.Committed` = `ReceiptId` khác rỗng
+  (review r1 M1). Hằng mới: `Internal`, `Forbidden`, `NotFound`,
   `MethodNotAllowed`, `PayloadTooLarge`, `UnsupportedMediaType`, `IdempotencyPayloadMismatch`, `CsrfFailed`, `StoreUnavailable`,
   `AggregateTooLarge`; mọi hằng có XML doc (HTTP, retryable, nghĩa commit). Test guard: mọi mã của `CoreErrorCodes` và mọi mã
   non-200 của Identity, Iap, Economy, Gm nằm trong allow-list hoặc danh sách "có thể đã commit" của SDK.
@@ -72,7 +78,8 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
 - **Sự kiện**: `SessionReplaced` (xoá token; **không** tự đăng nhập lại), `AccountBlocked` (`ACCOUNT_SUSPENDED`, `ACCOUNT_DELETED` —
   xoá token, `SWITCH_ACCOUNT` — giữ token), `Maintenance`, `UpdateRequired`, `ConfigVersionChanged(version)`, `Sections.SectionChanged(id)`,
   `Sections.AvailabilityChanged(id)`, `Sections.SectionsReset(reset)` (mục "Sự kiện của section store").
-  Handler của game ném lỗi → SDK bắt, báo qua `HandlerFailed`, xử lý request không bị ảnh hưởng.
+  Handler của game ném lỗi → SDK bắt, báo qua `HandlerFailed`, xử lý request không bị ảnh hưởng; handler của `HandlerFailed` ném lỗi
+  thì bị bỏ qua (review r1 M2).
 - **Section** (API-10): login áp dụng thành một lô (xoá, ghi, đánh dấu, rồi mới phát sự kiện); snapshot chỉ ghi khi `rev` ≥ rev cục bộ (snapshot đến muộn không làm lùi); update `full` áp dụng nếu `newRev ≥ rev` cục bộ;
   một snapshot không nhất quán chéo section: trên Couchbase các section của nó có thể đến từ hai commit khác nhau (đọc song song), nên game không suy section này từ section kia của cùng snapshot; vì `Set` không lùi, update của command và snapshot lệch đến theo thứ tự nào cũng kết thúc ở rev mới nhất (slice 022, FG-031; local store tái hiện bằng `StoreFaultInjector.InterleaveNextGetMany`);
   update không `full` chỉ áp khi `baseRev = rev` và `newRev = baseRev + 1`, nếu không SDK gọi snapshot cho đúng section đó.
@@ -331,7 +338,7 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
 - **`SectionsReset(SectionStoreReset)`**: `Removed` (id bị xoá, ordinal), `Kept` (id login cùng player giữ, ordinal; rỗng với login
   player khác và `Clear()`), `PlayerChanged` (false chỉ với login cùng player). Hook cho read model nạp lại cả khối.
 - **Handler**: danh sách sự kiện được tính trước khi handler đầu chạy; handler luôn đọc store hiện tại. Handler ném lỗi → bắt, báo
-  qua `HandlerFailed`, các handler và sự kiện còn lại vẫn chạy. `Clear()` hay login gọi từ trong handler phát lô riêng của nó ngay;
+  qua `HandlerFailed` (handler của `HandlerFailed` ném lỗi thì bị bỏ qua, review r1 M2), các handler và sự kiện còn lại vẫn chạy. `Clear()` hay login gọi từ trong handler phát lô riêng của nó ngay;
   lô ngoài chạy tiếp các id còn lại.
 - Login thất bại (mọi exception) không đổi store và không phát gì. `SESSION_REPLACED` xoá token, không xoá section (không đổi).
   Snapshot (`RefreshSectionsAsync`) và update của command không bao giờ xoá section.

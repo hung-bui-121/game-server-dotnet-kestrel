@@ -735,10 +735,16 @@ Each game module picks its own sub-range inside 50000–89999 (the fixture: 5000
 in the game band (architecture test), so a framework bump cannot collide with game codes. Overlapping ranges or duplicate
 names/numbers between registered modules fail startup.
 
-**What a code says about a commit (slice 022, FG-034).** SDK `ErrorCodes.IsDefinitelyNotCommitted(code)` /
-`GameServerError.IsDefinitelyNotCommitted` is `true` only for codes whose server paths answer an attempt before or instead of any
-commit for it; every other code (including one a newer server adds) is unknown. It describes **this attempt**: an earlier
-attempt with the same request id may have committed (a retried deletion answered `ACCOUNT_DELETED`).
+**What a code says about a commit (slice 022, FG-034).** SDK `ErrorCodes.IsDefinitelyNotCommitted(code)` is `true` only for
+codes whose server paths answer an attempt before or instead of any commit for it; every other code (including one a newer
+server adds) is unknown. That is the meaning of **one attempt**. A thrown error covers the **whole SDK call** (every attempt the
+SDK sent with the same request id, review r1 C1): `GameServerError.IsDefinitelyNotCommitted` is true only when the code is on
+that list **and** no earlier attempt of the call got no answer or an unknown-outcome answer (`COMMIT_UNKNOWN_RETRY`,
+`REQUEST_TIMEOUT`, a proxy's 502); `GameServerError.EarlierAttemptMayHaveCommitted` tells which. Example: a command's first attempt
+commits but the answer is lost, the retry hits `MAINTENANCE` — the error is `MAINTENANCE` with `IsDefinitelyNotCommitted` false,
+and the pending entry (section 13.5) stays so a resend with the same id replays the commit. Logins never retry such attempts,
+so for a login the code's meaning is the call's. A call made earlier by the game (for example a deletion answered
+`ACCOUNT_DELETED` because a previous call committed it) is not covered.
 
 | Framework code | HTTP | Retryable | Committed by this attempt |
 | --- | --- | --- | --- |
@@ -759,7 +765,10 @@ attempt with the same request id may have committed (a retried deletion answered
 | `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | — | — | **unknown** |
 
 Commands are deduplicated by request id, so the SDK retries every retryable code with the same bytes; the column matters for
-logins (not deduplicated, section 13.1) and for a game's own retry decisions. A game's business codes (HTTP 200) never commit.
+logins (not deduplicated, section 13.1) and for a game's own retry decisions. A business code (HTTP 200, in
+`CommandResult.Code`) can be committed: `CommandOutcome<T>.Commit(result, code)` writes state and a receipt with a code (for
+example `BATTLE_EXPIRED` of the sample game). Ask `CommandResult.Committed` (review r1 M1): a non-empty `ReceiptId` = committed
+(or replayed); an empty one = rejected, nothing committed.
 
 From `tests/ConsumerFixture/src/Fixture.Game/FixtureModuleDefinition.cs`:
 
@@ -1051,7 +1060,8 @@ client.Sections.SectionsReset += reset => readModel.Reload();   // reset.Removed
   `SectionChanged` per changed id (removed ids, then the login's sections in wire order, then the copies a same-player login
   kept because it lists them as unavailable), `AvailabilityChanged` per changed mark and `SectionsReset` once
   (`Removed`, `Kept`, `PlayerChanged`). Every handler reads the whole new state, whichever event it runs for. A failed login
-  raises nothing. A throwing handler is reported through `HandlerFailed`; the other handlers and events still run.
+  raises nothing. A throwing handler is reported through `HandlerFailed`; the other handlers and events still run (an exception
+  from a `HandlerFailed` handler itself is ignored, review r1 M2).
 - No route string or section id literal is needed in client code any more; the framework's own sample client
   (`samples/SampleGame/KestrelDemo/Assets/SampleGame/SampleGameClient.cs`) is checked for that by a test.
 
@@ -1639,7 +1649,8 @@ transaction), so it exists after every failed first login past that step; the ne
 
 The SDK retries a guest login answered `CONCURRENT_UPDATE` by itself (same bytes, `retry_after_ms`, up to `MaxRetries`);
 it never retries a login after an unknown outcome — the game shows a retry, and may use `ex.Error.IsDefinitelyNotCommitted`
-(section 9) to retry silently when nothing was committed.
+(section 9; for a login it is the meaning of the code, because the SDK never resends an uncertain login) to retry silently when
+nothing was committed.
 
 ### 13.2 Account initializers
 

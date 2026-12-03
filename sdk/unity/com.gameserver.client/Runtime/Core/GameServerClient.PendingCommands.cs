@@ -126,9 +126,11 @@ namespace GameServer.Client
         /// retryable. SDK-made errors (no response, unreadable response) and retryable answers leave the outcome unknown. An
         /// authentication answer is not final either: the request was refused before the command ran, so the entry stays for a
         /// resend after the next login (T082 m6). <c>ACCOUNT_DELETED</c> is final: no later login of that account can run the
-        /// resend (T082 round 2, m3).
+        /// resend (T082 round 2, m3). No answer is final after an earlier attempt of the call that may have committed (no response,
+        /// <c>COMMIT_UNKNOWN_RETRY</c>, ...): the entry stays so the resend with the same request id replays it (review r1 C1).
         /// </summary>
-        private static bool IsFinalAnswer(GameServerError error) => error.CodeNumber >= 0 && !error.Retryable && !IsAuthenticationAnswer(error.Code);
+        private static bool IsFinalAnswer(GameServerError error) =>
+            error.CodeNumber >= 0 && !error.Retryable && !error.EarlierAttemptMayHaveCommitted && !IsAuthenticationAnswer(error.Code);
 
         /// <summary><c>UNAUTHENTICATED</c>, <c>SESSION_REPLACED</c> and every <c>ACCOUNT_*</c> code except <c>ACCOUNT_DELETED</c> (e.g. suspended).</summary>
         private static bool IsAuthenticationAnswer(string code) =>

@@ -118,7 +118,8 @@ namespace GameServer.Client
 
         /// <summary>
         /// A <see cref="SectionChanged"/>, <see cref="AvailabilityChanged"/> or <see cref="SectionsReset"/> handler threw; the store
-        /// caught it, and the other handlers and the remaining events of the batch still ran.
+        /// caught it, and the other handlers and the remaining events of the batch still ran. An exception thrown by a
+        /// <see cref="HandlerFailed"/> handler itself is ignored (review r1 M2): the batch is never cut short.
         /// </summary>
         public event Action<Exception>? HandlerFailed;
 
@@ -413,7 +414,31 @@ namespace GameServer.Client
                 catch (Exception ex)
 #pragma warning restore CA1031
                 {
-                    HandlerFailed?.Invoke(ex);
+                    ReportHandlerFailure(ex);
+                }
+            }
+        }
+
+        /// <summary>Each <see cref="HandlerFailed"/> handler on its own; one that throws is ignored (review r1 M2).</summary>
+        private void ReportHandlerFailure(Exception failure)
+        {
+            var handler = HandlerFailed;
+            if (handler == null)
+            {
+                return;
+            }
+
+            foreach (var single in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<Exception>)single)(failure);
+                }
+#pragma warning disable CA1031 // A failing error handler must not break applying server state either.
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                    // Ignored: there is nobody left to report it to.
                 }
             }
         }

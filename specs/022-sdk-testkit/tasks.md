@@ -230,3 +230,27 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   integration suite, V2 expired login transaction leaves profile/epoch unchanged, V3 ambiguity as documented, V4 parallel
   multi-key reads).
 - [ ] T063 tech-lead review; fix; re-review.
+
+## Review r1 (2026-12-03: CONDITIONAL — 1 Critical, 2 Major, 8 minor)
+
+- [x] C1 `IsDefinitelyNotCommitted` covers the whole SDK call. `SendAsync` tracks `earlierAttemptMayHaveCommitted` (set when a
+  transport failure is retried, and when a retried answer's code is not on the not-committed list: `COMMIT_UNKNOWN_RETRY`,
+  `REQUEST_TIMEOUT`, a proxy's 502) and marks every error it throws (and raises) through internal
+  `GameServerError.AfterAttempts(bool)`; new public `GameServerError.EarlierAttemptMayHaveCommitted`;
+  `IsDefinitelyNotCommitted => !EarlierAttemptMayHaveCommitted && ErrorCodes.IsDefinitelyNotCommitted(Code)`. Pre-existing bug fixed
+  with it: `IsFinalAnswer` keeps the pending entry when `EarlierAttemptMayHaveCommitted` (BC-5). Tests `WholeCallCommitTests`:
+  {no response, `COMMIT_UNKNOWN_RETRY`, `REQUEST_TIMEOUT`, proxy 502} × {`MAINTENANCE`, `UPDATE_REQUIRED`, `FORBIDDEN`,
+  `SESSION_REPLACED`, `ACCOUNT_SUSPENDED`, `RATE_LIMITED` over `MaxRetryAfter`} → false + entry kept + the gate event carries the
+  flag; `RATE_LIMITED` then `UPDATE_REQUIRED` → true + entry removed; first-attempt answer unchanged; all attempts lost → unknown;
+  guest login after 409 retries → still true. Docs: XML (`ErrorCodes.IsDefinitelyNotCommitted`, `GameServerError`), consumer guide
+  §9 and §13.1, PCR unity-sdk "Commit theo mã", release draft (FG-034 bullets, BC-5, command half of the migration hint corrected).
+- [x] M1 Consumer guide §9: "A game's business codes (HTTP 200) never commit" replaced (a business code may be committed with
+  `CommandOutcome.Commit(result, code)`; non-empty `ReceiptId` = committed, empty = rejected). New `CommandResult<T>.Committed`;
+  tests: unit (`OK`/committed code/rejection) and end to end on the sample game (`BATTLE_EXPIRED` committed, `NO_ACTIVE_BATTLE`
+  rejected). Same claim fixed in PCR unity-sdk and the release draft (no other copy found: grep "never commit").
+- [x] M2 `SectionStore` and `GameServerClient` report a handler failure to each `HandlerFailed` subscriber on its own, ignoring a
+  throwing one (CA1031 pragma, like `GameServerClient.Raise`); the client forwards the store's failures through the same guarded
+  path. Tests: a throwing `SectionChanged` handler plus throwing client and store `HandlerFailed` subscribers during a login (every
+  `SectionChanged` and the reset still fire, the session is set, the login returns) and during a committed grant (`OK`, wallet
+  event fired); store-level `Clear()` with a throwing `HandlerFailed`. Docs: XML of both events, consumer guide §10.5, PCR
+  unity-sdk.

@@ -44,6 +44,13 @@ namespace GameServer.Client
         /// <summary>Empty when the command was rejected (no receipt).</summary>
         public string ReceiptId => Response.ReceiptId;
 
+        /// <summary>
+        /// The command committed (or a committed attempt was replayed): it has a receipt. True for <c>OK</c> and for a business code a
+        /// handler committed with (<c>CommandOutcome.Commit(result, code)</c>); false for a rejection (business code, no receipt:
+        /// nothing committed). Review r1 M1.
+        /// </summary>
+        public bool Committed => !string.IsNullOrEmpty(Response.ReceiptId);
+
         public bool Replayed => Response.Replayed;
 
         /// <summary>Module result; null when rejected or unreadable.</summary>
@@ -118,7 +125,7 @@ namespace GameServer.Client
             _session = session ?? new InMemorySessionStore();
             _config = config ?? new InMemoryConfigCache();
             _random = random ?? new Random();
-            Sections.HandlerFailed += ex => HandlerFailed?.Invoke(ex);
+            Sections.HandlerFailed += ReportHandlerFailure;
         }
 
         /// <summary>How a request may be retried when its outcome is unknown.</summary>
@@ -164,7 +171,10 @@ namespace GameServer.Client
         /// </summary>
         public event Action<string>? ConfigVersionChanged;
 
-        /// <summary>A game event handler threw; the SDK caught it so request processing was not affected.</summary>
+        /// <summary>
+        /// A game event handler (client or <see cref="Sections"/>) threw; the SDK caught it so request processing was not affected. An
+        /// exception thrown by a <see cref="HandlerFailed"/> handler itself is ignored (review r1 M2).
+        /// </summary>
         public event Action<Exception>? HandlerFailed;
 
         public SectionStore Sections { get; } = new SectionStore();
@@ -433,6 +443,10 @@ namespace GameServer.Client
             }
 
             var request = new TransportRequest(method, url, headers, body);
+
+            // Review r1 C1: an earlier attempt of this call that got no answer, or an answer that does not prove nothing committed
+            // (COMMIT_UNKNOWN_RETRY, REQUEST_TIMEOUT, a proxy's 502), may have committed: the final error must not claim otherwise.
+            var earlierAttemptMayHaveCommitted = false;
             for (var attempt = 0; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -447,11 +461,13 @@ namespace GameServer.Client
                     // No response: a command may or may not have run; resending the same bytes is safe (replay). A login is not.
                     if (mode == RetryMode.Idempotent && attempt < _options.MaxRetries)
                     {
+                        earlierAttemptMayHaveCommitted = true;
                         await _delay.DelayAsync(Backoff(attempt), cancellationToken);
                         continue;
                     }
 
-                    throw new GameServerException(GameServerError.Client(ErrorCodes.NetworkError, "No response from the server.", true, requestId), ex);
+                    var noResponse = GameServerError.Client(ErrorCodes.NetworkError, "No response from the server.", true, requestId);
+                    throw new GameServerException(noResponse.AfterAttempts(earlierAttemptMayHaveCommitted), ex);
                 }
 
                 var receivedAt = _clock.Monotonic;
@@ -465,7 +481,8 @@ namespace GameServer.Client
                     }
                     catch (InvalidProtocolBufferException ex)
                     {
-                        throw new GameServerException(GameServerError.Client(ErrorCodes.InvalidResponse, "Malformed response.", false, requestId), ex);
+                        var malformed = GameServerError.Client(ErrorCodes.InvalidResponse, "Malformed response.", false, requestId);
+                        throw new GameServerException(malformed.AfterAttempts(earlierAttemptMayHaveCommitted), ex);
                     }
 
                     UpdateTime(serverTime(message), sentAt, receivedAt);
@@ -473,6 +490,7 @@ namespace GameServer.Client
                 }
 
                 var (error, envelope) = ParseError(response, protobuf, requestId);
+                error.AfterAttempts(earlierAttemptMayHaveCommitted);
                 if (envelope != null)
                 {
                     UpdateTime(envelope.ServerTimeUtcMs, sentAt, receivedAt);
@@ -493,6 +511,7 @@ namespace GameServer.Client
                 var retryAfter = TimeSpan.FromMilliseconds(Math.Max(0, error.RetryAfterMs));
                 if (retryable && attempt < _options.MaxRetries && retryAfter <= _options.MaxRetryAfter)
                 {
+                    earlierAttemptMayHaveCommitted |= !ErrorCodes.IsDefinitelyNotCommitted(error.Code);
                     var backoff = Backoff(attempt);
                     await _delay.DelayAsync(backoff > retryAfter ? backoff : retryAfter, cancellationToken);
                     continue;
@@ -554,16 +573,30 @@ namespace GameServer.Client
                 catch (Exception ex)
 #pragma warning restore CA1031
                 {
-                    try
-                    {
-                        HandlerFailed?.Invoke(ex);
-                    }
-#pragma warning disable CA1031
-                    catch (Exception)
+                    ReportHandlerFailure(ex);
+                }
+            }
+        }
+
+        /// <summary>Each <see cref="HandlerFailed"/> handler on its own; one that throws is ignored (review r1 M2).</summary>
+        private void ReportHandlerFailure(Exception failure)
+        {
+            var handler = HandlerFailed;
+            if (handler == null)
+            {
+                return;
+            }
+
+            foreach (var single in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<Exception>)single)(failure);
+                }
+#pragma warning disable CA1031 // A failing error handler is ignored: there is nobody left to report it to.
+                catch (Exception)
 #pragma warning restore CA1031
-                    {
-                        // A failing error handler is ignored.
-                    }
+                {
                 }
             }
         }
