@@ -19,6 +19,21 @@ public sealed class DelegateAggregateUpgrader(int fromVersion, Func<JsonObject, 
     public JsonObject Upgrade(JsonObject state) => upgrade(state);
 }
 
+/// <summary>How the state of an aggregate is written to its document (slice 019 FR-030).</summary>
+public enum StateFormat
+{
+    /// <summary>Every member is written, nulls and defaults included; timestamps are ISO strings.</summary>
+    Standard,
+
+    /// <summary>
+    /// Members equal to their type's default (null, 0, false, the zero time) are left out and <see cref="DateTimeOffset"/> members
+    /// are written as Unix milliseconds (UTC; reads accept ISO strings too, so switching needs no upgrader). Only for a state type
+    /// where an absent member reads back as its type's default: no member initializer or constructor default other than the type's
+    /// default (the test kit's <c>StorageConformance.Check</c> finds them) and no <c>required</c> member (refused at startup).
+    /// </summary>
+    Compact,
+}
+
 /// <summary>Registration of one player aggregate stored in collection <c>pa_&lt;id&gt;</c> (DAT-09).</summary>
 public abstract partial class PlayerAggregateDescriptor
 {
@@ -56,6 +71,9 @@ public abstract partial class PlayerAggregateDescriptor
     public int WarnBytes { get; }
 
     public int HardBytes { get; }
+
+    /// <summary>Stored state format; <see cref="StateFormat.Standard"/> unless the registration opts in to compact (FR-030).</summary>
+    public StateFormat StateFormat { get; init; }
 
     /// <summary>Collection holding this aggregate: <c>pa_&lt;aggregateId&gt;</c>.</summary>
     public string Collection => CollectionFor(AggregateId);

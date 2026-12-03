@@ -25,6 +25,16 @@ public sealed class FixtureConformanceTests
         report.ThrowIfFailed();
     }
 
+    /// <summary>Slice 019 FR-032 from a game repository: both aggregates are stored compact, so the kit check guards their state types.</summary>
+    [Fact]
+    public void The_compact_game_states_pass_the_storage_check()
+    {
+        FixtureModuleDefinition.Aggregate.StateFormat.ShouldBe(StateFormat.Compact);
+        FixtureModuleDefinition.Card.StateFormat.ShouldBe(StateFormat.Compact);
+        StorageConformance.Check<NotesState>().ThrowIfFailed();
+        StorageConformance.Check<CardState>().ThrowIfFailed();
+    }
+
     // Consumer guide §5.5: a state a command produces, as the sample; the With* options chain.
     [Fact]
     public void A_supplied_sample_state_passes()

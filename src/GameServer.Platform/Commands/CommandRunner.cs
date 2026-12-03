@@ -270,7 +270,7 @@ public sealed class CommandRunner(
                 w.Before.Descriptor.AggregateId,
                 w.Before.Rev,
                 w.NewRev,
-                AggregateDocumentSerializer.DeserializeState(w.NewStateJson, w.Before.Descriptor.StateType)))
+                AggregateDocumentSerializer.DeserializeState(w.NewStateJson, w.Before.Descriptor)))
             .ToArray();
         var code = registry.Errors.FindByName(receipt.ResultCode) ?? CoreErrorCodes.Ok;
         return new CommandExecution(code, receiptId, updates, result.ResultBytes, false, config.ConfigVersion);
@@ -336,7 +336,7 @@ public sealed class CommandRunner(
             }
 
             var newRev = before.Rev + 1;
-            var (document, size) = serializer.BuildDocument(before, newJson, newRev, now);
+            var (document, size) = AggregateDocumentSerializer.BuildDocument(before, newJson, newRev, now);
             if (CommitRules.ExceedsHardBytes(before.Descriptor, size))
             {
                 throw new CommandRejectedException(CoreErrorCodes.AggregateTooLarge);

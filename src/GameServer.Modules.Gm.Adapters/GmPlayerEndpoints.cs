@@ -102,6 +102,9 @@ public static class GmPlayerEndpoints
     public const string AuditRoute = "/gm/v1/players/{playerId}/audit";
     public const string ReceiptRoute = "/gm/v1/receipts/{receiptId}";
 
+    /// <summary>Profile field searched by display name; served by <see cref="GmModule.DisplayNameIndex"/>.</summary>
+    public const string DisplayNameField = "state.displayName";
+
     private const string IdentitiesField = "identities";
 
     /// <summary>FR-007 (slice 019): receipts expire, so GM sees recent commands only.</summary>
@@ -136,16 +139,15 @@ public static class GmPlayerEndpoints
                     throw new GameServerException(CoreErrorCodes.BadRequest, "displayName is required (1..64 characters).");
                 }
 
+                // Ordered by the filter field: every match has the same display name, so pages follow the key (the player id).
                 return GmHttp.Json(await GmHttp.QueryAsync(
                     http,
                     IdentityAggregates.ProfileDescriptor.Collection,
-                    "state.displayName",
+                    DisplayNameField,
                     displayName,
-                    "playerId",
+                    DisplayNameField,
                     descending: false,
-                    d => new GmPlayerSearchItem(
-                        d.Content["playerId"]?.GetValue<string>() ?? d.Key.Key,
-                        d.Content["state"]?["displayName"]?.GetValue<string>() ?? string.Empty)));
+                    d => new GmPlayerSearchItem(d.Key.Key, d.Content["state"]?["displayName"]?.GetValue<string>() ?? string.Empty)));
             })
             .ProducesGmPage<GmPlayerSearchItem>()
             .WithGmQueryParameter("displayName", required: true, maxLength: 64, minLength: 1)

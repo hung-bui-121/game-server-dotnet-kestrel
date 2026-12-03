@@ -470,6 +470,32 @@ public sealed class CouchbaseLeaseAndPurgeTests(CouchbaseGameFixture fixture) : 
         profiles.Sorts.ShouldBeFalse(profiles.Statement);
     }
 
+    /// <summary>Slice 019 FR-020: the GM display-name search no longer orders by the envelope's playerId.</summary>
+    [Fact]
+    public async Task The_gm_display_name_search_reads_its_index_in_order()
+    {
+        await using var host = await StartHostAsync();
+        var query = new PagedQuery(
+            IdentityAggregates.ProfileDescriptor.Collection, GmPlayerEndpoints.DisplayNameField, "Ann", GmPlayerEndpoints.DisplayNameField, false, 25, null);
+
+        foreach (var afterCursor in new[] { false, true })
+        {
+            var plan = await ExplainAsync(
+                CouchbaseDocumentStore.PageStatement(query, afterCursor),
+                o =>
+                {
+                    o.Parameter("value", "Ann").Parameter("limit", 26);
+                    if (afterCursor)
+                    {
+                        o.Parameter("cv", "Ann").Parameter("ck", "p_explain");
+                    }
+                });
+
+            plan.ShouldUse(GmModule.DisplayNameIndex);
+            plan.Sorts.ShouldBeFalse(plan.Statement);
+        }
+    }
+
     [Fact]
     public async Task Reference_queries_of_every_anonymized_or_removed_collection_use_a_player_index()
     {

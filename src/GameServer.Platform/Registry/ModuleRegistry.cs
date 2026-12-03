@@ -5,6 +5,7 @@ using GameServer.Commands;
 using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Modules;
+using GameServer.Platform.Aggregates;
 
 namespace GameServer.Platform.Registry;
 
@@ -246,6 +247,11 @@ public sealed partial class ModuleRegistry
                     errors.Add(
                         $"[module {owner}] aggregate '{aggregate.AggregateId}' size budget {aggregate.WarnBytes}/{aggregate.HardBytes} is invalid. " +
                         "Fix: 0 < warn <= hard <= 65536 (DAT-09).");
+                }
+
+                if (CompactStateRules.CheckRegistration(owner, aggregate) is { } compact)
+                {
+                    errors.Add(compact);
                 }
             }
         }

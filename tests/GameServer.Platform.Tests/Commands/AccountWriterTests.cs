@@ -267,8 +267,8 @@ public sealed class AccountWriterTests : IDisposable
     {
         var descriptor = IdentityAggregates.ProfileDescriptor;
         var initial = _h.Serializer.Load(descriptor, PlayerId, null);
-        var json = AggregateDocumentSerializer.SerializeState(new ProfileState { SessionEpoch = epoch }, descriptor.StateType);
-        var (document, _) = _h.Serializer.BuildDocument(initial, json, 1, _h.Clock.UtcNow);
+        var json = AggregateDocumentSerializer.SerializeState(new ProfileState { SessionEpoch = epoch }, descriptor);
+        var (document, _) = AggregateDocumentSerializer.BuildDocument(initial, json, 1, _h.Clock.UtcNow);
         return _h.Store.RunTransactionAsync(
             async tx =>
             {

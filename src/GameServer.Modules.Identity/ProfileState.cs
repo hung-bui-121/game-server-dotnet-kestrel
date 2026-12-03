@@ -69,6 +69,10 @@ public static class IdentityAggregates
 {
     public const string Profile = "profile";
 
+    /// <summary>
+    /// Standard state format although the test kit's StorageConformance check passes (slice 019 T036): the purge job's due query
+    /// compares <c>state.deleted.purgeAfterUtc</c> as an ISO string (<c>DueTimeFormat.Json</c>), which compact would store as a number.
+    /// </summary>
     public static PlayerAggregateDescriptor<ProfileState> ProfileDescriptor { get; } =
         new(Profile, schemaVersion: 1, clientVisible: true, createDefault: () => new ProfileState());
 }

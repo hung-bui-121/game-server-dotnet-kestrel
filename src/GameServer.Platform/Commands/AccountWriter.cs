@@ -248,14 +248,14 @@ internal sealed partial class AccountWriter : IAccountWriter
         AccountLoginWrite<TProfile> write)
         where TProfile : class
     {
-        var next = write.Mutate((TProfile)AggregateDocumentSerializer.DeserializeState(before.StateJson, descriptor.StateType));
-        var json = AggregateDocumentSerializer.SerializeState(next, descriptor.StateType);
+        var next = write.Mutate((TProfile)AggregateDocumentSerializer.DeserializeState(before.StateJson, descriptor));
+        var json = AggregateDocumentSerializer.SerializeState(next, descriptor);
         if (!CommitRules.ChangesState(before, json))
         {
             return (next, null, 0);
         }
 
-        var (document, size) = _serializer.BuildDocument(before, json, before.Rev + 1, _clock.UtcNow);
+        var (document, size) = AggregateDocumentSerializer.BuildDocument(before, json, before.Rev + 1, _clock.UtcNow);
         if (CommitRules.ExceedsHardBytes(descriptor, size))
         {
             throw new GameServerException(CoreErrorCodes.AggregateTooLarge, $"{descriptor.AggregateId} of {write.PlayerId} would be {size} bytes.");

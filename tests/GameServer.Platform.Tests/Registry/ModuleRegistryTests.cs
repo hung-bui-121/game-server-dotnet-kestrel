@@ -121,6 +121,28 @@ public sealed class ModuleRegistryTests
         Validate(Registry(TestModules.Identity(), many)).ShouldContain(e => e.Contains("17 player aggregates"));
     }
 
+    /// <summary>Slice 019 FR-032: a compact aggregate with a required member (also below a collection) cannot start.</summary>
+    [Fact]
+    public void Compact_aggregate_with_a_required_member_fails()
+    {
+        var compact = Module("compact", d => new ModuleDescriptor
+        {
+            Name = d.Name,
+            Aggregates =
+            [
+                new PlayerAggregateDescriptor<RequiredState>("compact_required", 1, false, () => new RequiredState { Id = "x" }) { StateFormat = StateFormat.Compact },
+                new PlayerAggregateDescriptor<RequiredState>("standard_required", 1, false, () => new RequiredState { Id = "x" }),
+            ],
+        });
+
+        var errors = Validate(Registry(TestModules.Identity(), compact));
+
+        errors.ShouldHaveSingleItem().ShouldBe(
+            "[module compact] aggregate 'compact_required' is stored compact but RequiredState has required member(s) Id, Items.Name: compact " +
+            "storage leaves a default value out and reading it back would fail. Fix: drop 'required' (give the member its type's default) or keep " +
+            "StateFormat.Standard (FR-032).");
+    }
+
     [Fact]
     public void Missing_upgrader_fails()
     {
@@ -459,5 +481,17 @@ public sealed class ModuleRegistryTests
     {
         public ValueTask<CommandOutcome<IncrementResult>> HandleAsync(IncrementCommand request, ICommandContext context) =>
             ValueTask.FromResult(CommandOutcome<IncrementResult>.Ok(new IncrementResult(request.By * 2)));
+    }
+
+    public sealed record RequiredState
+    {
+        public required string Id { get; init; }
+
+        public IReadOnlyList<RequiredItem> Items { get; init; } = [];
+    }
+
+    public sealed record RequiredItem
+    {
+        public required string Name { get; init; }
     }
 }

@@ -144,7 +144,7 @@ internal sealed partial class AccountWriter
     }
 
     /// <summary>Changed initializer aggregates with their documents; an aggregate over its HardBytes fails the creation.</summary>
-    private List<CreationWrite> CollectWrites(
+    private static List<CreationWrite> CollectWrites(
         CreationPlan plan,
         Dictionary<string, LoadedAggregate> loaded,
         CommandContext context,
@@ -161,11 +161,11 @@ internal sealed partial class AccountWriter
             }
 
             var newRev = before.Rev + 1;
-            var (document, size) = _serializer.BuildDocument(before, json, newRev, now);
+            var (document, size) = AggregateDocumentSerializer.BuildDocument(before, json, newRev, now);
             if (CommitRules.ExceedsHardBytes(descriptor, size))
             {
                 var writer = writers[descriptor.AggregateId];
-                var line = CommitRules.CheckCreationAggregateSize(AccountCreation.InitializerOperation(writer), _options.GameId, _options.EnvironmentId, before, json, now)!;
+                var line = CommitRules.CheckCreationAggregateSize(AccountCreation.InitializerOperation(writer), before, json, now)!;
                 throw AccountInitializerFailedException.Rule(writer, line);
             }
 

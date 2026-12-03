@@ -143,6 +143,16 @@ public sealed class StartupValidationTests
         ex.Message.ShouldContain("[aggregate unmapped] is client-visible but has no wire mapper");
     }
 
+    /// <summary>Slice 019 FR-032: in the aggregated startup report with the other registration lines.</summary>
+    [Fact]
+    public async Task Compact_aggregate_with_a_required_member_fails()
+    {
+        var ex = await StartupFails(modules: b => b.AddModule<IdentityModule>().AddModule(new RequiredCompactModule()).AddModule(new NoMapperModule()));
+
+        ex.Message.ShouldContain("[module required-compact] aggregate 'required_compact' is stored compact but RequiredCompactState has required member(s) Id");
+        ex.Message.ShouldContain("[aggregate unmapped] is client-visible but has no wire mapper");
+    }
+
     [Fact]
     public async Task Duplicate_error_codes_fail()
     {
@@ -414,6 +424,30 @@ public sealed class StartupValidationTests
         {
             Name = "nomapper",
             Aggregates = [new PlayerAggregateDescriptor<CounterState>("unmapped", 1, true, () => new CounterState())],
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+        }
+    }
+
+    private sealed record RequiredCompactState
+    {
+        public required string Id { get; init; }
+    }
+
+    private sealed class RequiredCompactModule : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "required-compact",
+            Aggregates =
+            [
+                new PlayerAggregateDescriptor<RequiredCompactState>("required_compact", 1, false, () => new RequiredCompactState { Id = "x" })
+                {
+                    StateFormat = StateFormat.Compact,
+                },
+            ],
         };
 
         public void ConfigureServices(IServiceCollection services, ModuleContext context)

@@ -185,7 +185,6 @@ public static class GameServerBuilderExtensions
         services.AddSingleton<PlatformMetrics>();
         services.AddSingleton<AggregateReadFailures>();
         services.AddSingleton(sp => new AggregateDocumentSerializer(
-            sp.GetRequiredService<GameServerOptions>(),
             sp.GetRequiredService<PlatformMetrics>(),
             sp.GetRequiredService<AggregateReadFailures>()));
         services.AddSingleton<PerPlayerCommandLimiter>();

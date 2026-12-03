@@ -130,10 +130,9 @@ public sealed class GmLookupTests : IAsyncLifetime
     {
         for (var i = 0; i < 5; i++)
         {
+            // The slice 019 envelope (no playerId): the key is the player id.
             _host.Store.Seed(new DocumentKey("pa_profile", $"named-{i}"), new JsonObject
             {
-                ["playerId"] = $"named-{i}",
-                ["aggregateId"] = "profile",
                 ["schemaVersion"] = 1,
                 ["rev"] = 1,
                 ["state"] = new JsonObject { ["displayName"] = i < 3 ? "Alice" : "Bob" },

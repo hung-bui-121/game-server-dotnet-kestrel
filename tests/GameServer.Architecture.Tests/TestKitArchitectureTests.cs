@@ -41,6 +41,9 @@ public sealed class TestKitArchitectureTests
         "GameServer.Platform.Commands.ReceiptInputs",
         "GameServer.Platform.Commands.CommitViolation",
         "GameServer.Platform.Registry.RegisteredAccountInitializer",
+
+        // The compact storage check (slice 019 T035, FR-032): the required-member rule shared with the startup check.
+        "GameServer.Platform.Aggregates.CompactStateRules",
     ];
 
     private static readonly string[] AllowedInternalMembers =

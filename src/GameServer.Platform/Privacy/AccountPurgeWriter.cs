@@ -84,8 +84,8 @@ public sealed class AccountPurgeWriter(
 
             // Marks the profile purging in the same transaction that inserts the record: a concurrent cancel writes the same
             // profile document, so exactly one of them commits (US3-6).
-            var json = AggregateDocumentSerializer.SerializeState(decision.Profile, descriptor.StateType);
-            var (document, size) = serializer.BuildDocument(loaded, json, loaded.Rev + 1, now);
+            var json = AggregateDocumentSerializer.SerializeState(decision.Profile, descriptor);
+            var (document, size) = AggregateDocumentSerializer.BuildDocument(loaded, json, loaded.Rev + 1, now);
             if (size > descriptor.HardBytes)
             {
                 throw new GameServerException(CoreErrorCodes.AggregateTooLarge, $"{descriptor.AggregateId} of {playerId} would be {size} bytes.");

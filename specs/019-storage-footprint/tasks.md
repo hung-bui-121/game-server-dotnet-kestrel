@@ -35,13 +35,13 @@ Legend: `[P]` parallel-safe with the other stream. Stream letters match `plan.md
 
 ## Phase 4 — Stream C: envelope + compact state (US3, US4, FG-050)
 
-- [ ] T030 C Envelope `{schemaVersion, rev, updatedAtUtc, state}`; drop `CreatedAtUtc` from `LoadedAggregate` and callers; old-document load test
-- [ ] T031 C `CommitRules`/TestKit measure the new envelope; pinned sizes updated
-- [ ] T032 C `StateFormat.Compact` on `PlayerAggregateDescriptor`; `GameServerJson` compact options + Unix-ms converter (read number or ISO)
-- [ ] T033 C Serializer/canonical compare per format; non-compact bytes unchanged (golden test)
-- [ ] T034 C Startup fault: compact aggregate with `required` member
-- [ ] T035 C TestKit `StorageConformance.Check<TState>()` (initializer/ctor-default trap, required members), tests incl. a failing type
-- [ ] T036 C Framework aggregates: opt in where the kit check passes (profile, wallet, inventory, SampleGame aggregates) or record why not
+- [x] T030 C Envelope `{schemaVersion, rev, updatedAtUtc, state}`; drop `CreatedAtUtc` from `LoadedAggregate` and callers; old-document load test — R3 missed one reader: the GM display-name search ordered by the envelope `playerId`; it now orders by `state.displayName` (then the key) on the new index `ix_profile_display_name_key` (the v0.7.0 `ix_profile_display_name` is left in place); measured saving 146 B per document (game `test`, env `dev`)
+- [x] T031 C `CommitRules`/TestKit measure the new envelope; pinned sizes updated — no pinned aggregate size needed a change (tests compute it); new pin: envelope overhead 78 B, v0.7.0 − new = 146 B (`AggregateEnvelopeTests`)
+- [x] T032 C `StateFormat.Compact` on `PlayerAggregateDescriptor`; `GameServerJson` compact options + Unix-ms converter (read number or ISO) — one converter covers `DateTimeOffset?` (STJ nullable wrapping), tested
+- [x] T033 C Serializer/canonical compare per format; non-compact bytes unchanged (golden test)
+- [x] T034 C Startup fault: compact aggregate with `required` member — `ModuleRegistry.Validate` line (nested types included)
+- [x] T035 C TestKit `StorageConformance.Check<TState>()` (initializer/ctor-default trap, required members), tests incl. a failing type
+- [x] T036 C Framework aggregates: opt in where the kit check passes (profile, wallet, inventory, SampleGame aggregates) or record why not — wallet, inventory and ConsumerFixture notes/card compact; profile passes the check but stays standard (purge due query compares `state.deleted.purgeAfterUtc` as an ISO string); SampleGame progression (Level/Stage = 1) and battle (`required` members) stay standard
 
 ## Phase 5 — Stream D: measurement, docs, release notes (US6)
 
