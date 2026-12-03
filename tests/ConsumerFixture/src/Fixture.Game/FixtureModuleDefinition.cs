@@ -4,6 +4,7 @@ using GameServer.Commands;
 using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Modules;
+using GameServer.Queries;
 using GameServer.Routing;
 
 namespace Fixture.Game;
@@ -54,8 +55,34 @@ public static class FixtureErrors
 {
     public static readonly ErrorCode Unchanged = new(50001, "FIXTURE_UNCHANGED", 200, false, "The note is unchanged.");
     public static readonly ErrorCode TooLong = new(50002, "FIXTURE_TOO_LONG", 200, false, "The note is too long.");
+    public static readonly ErrorCode PlayerUnavailable = new(50003, "FIXTURE_PLAYER_UNAVAILABLE", 200, false, "The player cannot be shown.");
 
-    public static ErrorCodeSet All { get; } = new(50000, 50099, Unchanged, TooLong);
+    public static ErrorCodeSet All { get; } = new(50000, 50099, Unchanged, TooLong, PlayerUnavailable);
+}
+
+public sealed record CardTitleQuery(string PlayerId);
+
+public sealed record CardTitleResult(string Title);
+
+/// <summary>
+/// Query <c>fixture.card_title</c> (slice 020): the title of any player's card, read by key with no transaction, receipt or write.
+/// A deleted, purged or unknown player is the game's own code, never an account code.
+/// </summary>
+public sealed class CardTitleHandler : IQueryHandler<CardTitleQuery, CardTitleResult>
+{
+    public const string Operation = "fixture.card_title";
+
+    public static QueryDescriptor Descriptor { get; } = new(Operation, reads: [FixtureModuleDefinition.CardAggregate], target: QueryTarget.AnyPlayer);
+
+    public async ValueTask<QueryOutcome<CardTitleResult>> HandleAsync(IQueryContext context, CardTitleQuery request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(request);
+        var card = await context.ReadAsync<CardState>(request.PlayerId, FixtureModuleDefinition.CardAggregate, cancellationToken);
+        return card.IsAvailable
+            ? QueryOutcome<CardTitleResult>.Ok(new CardTitleResult(card.State.Title))
+            : QueryOutcome<CardTitleResult>.Reject(FixtureErrors.PlayerUnavailable);
+    }
 }
 
 public sealed class SaveNoteHandler : ICommandHandler<SaveNote, SaveNoteResult>
@@ -93,10 +120,15 @@ public static partial class FixtureRoutes
 
     public const string CardTemplate = "/api/v1/fixture/card";
 
+    public const string CardTitleTemplate = "/api/v1/fixture/card-title";
+
     public static RouteDeclaration Save { get; } = RouteDeclaration.Command(SaveNoteHandler.Descriptor, SaveTemplate);
 
-    /// <summary>The player's card (a query: no command, returns the <c>card</c> section).</summary>
+    /// <summary>The player's card (a plain read route: no command, returns the <c>card</c> section).</summary>
     public static RouteDeclaration Card { get; } = RouteDeclaration.Post("fixture.card", CardTemplate, SecurityProfile.Player);
+
+    /// <summary>Any player's card title (a query route, slice 020: answered with a <c>QueryResponse</c>).</summary>
+    public static RouteDeclaration CardTitle { get; } = RouteDeclaration.Query(CardTitleHandler.Descriptor, CardTitleTemplate);
 }
 
 public static class FixtureModuleDefinition
@@ -125,12 +157,13 @@ public static class FixtureModuleDefinition
             Command.Define<SaveNote, SaveNoteResult>(SaveNoteHandler.Descriptor).HandledBy<SaveNoteHandler>(),
             Command.Define<SetNoteCommand, SetNoteResult>(SetNoteHandler.Descriptor).HandledBy<SetNoteHandler>(),
         ],
+        Queries = [Query.Define<CardTitleQuery, CardTitleResult>(CardTitleHandler.Descriptor).HandledBy<CardTitleHandler>()],
         Permissions = [FixturePermissions.NoteEdit],
 
         // Runs once per account, in the transaction that creates it (FG-015): the welcome note.
         AccountInitializers = [FixtureWelcomeInitializer.Registration],
         ErrorCodes = FixtureErrors.All,
-        Routes = [FixtureRoutes.Save, FixtureRoutes.Card, FixtureRoutes.NoteSet, FixtureRoutes.NotePresets],
+        Routes = [FixtureRoutes.Save, FixtureRoutes.Card, FixtureRoutes.CardTitle, FixtureRoutes.NoteSet, FixtureRoutes.NotePresets],
     };
 }
 

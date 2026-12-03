@@ -7,6 +7,7 @@ using GameServer.Platform.Web.Auth;
 using GameServer.Platform.Web.Commands;
 using GameServer.Platform.Web.Endpoints;
 using GameServer.Platform.Web.Protobuf;
+using GameServer.Platform.Web.Queries;
 using GameServer.Platform.Web.Routing;
 using GameServer.Protocol.Core.V1;
 using Google.Protobuf;
@@ -21,8 +22,8 @@ namespace Fixture.Game;
 
 /// <summary>
 /// Adapter half of the fixture module: one player command over a well-known Protobuf type, the client-visible <c>card</c>
-/// section with its typed wire mapper and a query route returning it (slice 014), and a GM command with an annotated body and
-/// its option route for the generic console (slice 017).
+/// section with its typed wire mapper and a plain route returning it (slice 014), a query reading any player's card title
+/// (slice 020), and a GM command with an annotated body and its option route for the generic console (slice 017).
 /// </summary>
 public sealed class FixtureModule : IGameModule, IPlayerApiModule, IGmApiModule
 {
@@ -62,6 +63,14 @@ public sealed class FixtureModule : IGameModule, IPlayerApiModule, IGmApiModule
                 });
             })
             .AsPlayerEndpoint();
+
+        // A query (slice 020): the player id in, the title out, over well-known Protobuf types; nothing is written.
+        routes.MapPlayerQuery<StringValue, CardTitleQuery, CardTitleResult>(
+            FixtureRoutes.CardTitle,
+            request => string.IsNullOrEmpty(request.Value)
+                ? throw new GameServerException(CoreErrorCodes.BadRequest, "player id is required.")
+                : new CardTitleQuery(request.Value),
+            result => new StringValue { Value = result.Title });
     }
 
     public void MapGmApi(IEndpointRouteBuilder routes)

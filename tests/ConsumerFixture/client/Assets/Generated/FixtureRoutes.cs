@@ -15,6 +15,12 @@ namespace Fixture.Client
         /// <summary>HTTP method of <see cref="FixtureCard"/>.</summary>
         public const string FixtureCardMethod = "POST";
 
+        /// <summary><c>POST api/v1/fixture/card-title</c>: query <c>fixture.card_title</c>, profile Player, module <c>fixture</c>.</summary>
+        public const string FixtureCardTitle = "api/v1/fixture/card-title";
+
+        /// <summary>HTTP method of <see cref="FixtureCardTitle"/>.</summary>
+        public const string FixtureCardTitleMethod = "POST";
+
         /// <summary><c>POST api/v1/fixture/save</c>: command <c>fixture.save</c>, profile Player, module <c>fixture</c>.</summary>
         public const string FixtureSave = "api/v1/fixture/save";
 

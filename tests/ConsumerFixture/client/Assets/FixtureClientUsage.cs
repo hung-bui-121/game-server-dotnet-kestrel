@@ -21,6 +21,13 @@ namespace Fixture.Client
         public static Task<CommandResult<StringValue>> SaveAsync(GameServerClient client, string text, CancellationToken cancellationToken = default) =>
             client.SendCommandAsync(FixtureRoutes.FixtureSave, new StringValue { Value = text }, StringValue.Parser, cancellationToken);
 
+        /// <summary>
+        /// Another player's card title through the generated query route (slice 020): retried as idempotent, nothing stored or
+        /// applied to the sections; <c>FIXTURE_PLAYER_UNAVAILABLE</c> is a result code, not an exception.
+        /// </summary>
+        public static Task<QueryResult<StringValue>> CardTitleAsync(GameServerClient client, string playerId, CancellationToken cancellationToken = default) =>
+            client.SendQueryAsync(FixtureRoutes.FixtureCardTitle, new StringValue { Value = playerId }, StringValue.Parser, cancellationToken);
+
         /// <summary>The card section received with the snapshot or a command, parsed with its generated key; null when absent.</summary>
         public static CardState? Card(GameServerClient client) => client.Sections.Get(FixtureSections.Card);
 
