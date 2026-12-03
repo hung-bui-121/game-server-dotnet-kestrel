@@ -24,7 +24,19 @@ namespace GameServer.Client
         }
 
         public CommandResult(CommandResponse response, TResult? result, bool sectionsStale, bool resultUnreadable, string requestId)
+            : this(response, result, sectionsStale, resultUnreadable, requestId, earlierAttemptMayHaveCommitted: false)
         {
+        }
+
+        internal CommandResult(
+            CommandResponse response,
+            TResult? result,
+            bool sectionsStale,
+            bool resultUnreadable,
+            string requestId,
+            bool earlierAttemptMayHaveCommitted)
+        {
+            EarlierAttemptMayHaveCommitted = earlierAttemptMayHaveCommitted;
             Response = response;
             Result = result;
             SectionsStale = sectionsStale;
@@ -46,10 +58,18 @@ namespace GameServer.Client
 
         /// <summary>
         /// The command committed (or a committed attempt was replayed): it has a receipt. True for <c>OK</c> and for a business code a
-        /// handler committed with (<c>CommandOutcome.Commit(result, code)</c>); false for a rejection (business code, no receipt:
-        /// nothing committed). Review r1 M1.
+        /// handler committed with (<c>CommandOutcome.Commit(result, code)</c>). False means <b>this answer</b> was a rejection (no
+        /// receipt); when <see cref="EarlierAttemptMayHaveCommitted"/> is true an earlier attempt or call with the same request id may
+        /// still have committed (for example on another server instance), so do not resend with a new id. Review r1 M1, r2 m1.
         /// </summary>
         public bool Committed => !string.IsNullOrEmpty(Response.ReceiptId);
+
+        /// <summary>
+        /// An earlier attempt of this call, or an earlier call with the same request id (a pending entry, a caller-owned id already
+        /// in the pending store), got no answer or an unknown-outcome answer, so it may have committed whatever this answer says
+        /// (review r2 m1). Always false for the constructors a game calls.
+        /// </summary>
+        public bool EarlierAttemptMayHaveCommitted { get; }
 
         public bool Replayed => Response.Replayed;
 
@@ -436,6 +456,26 @@ namespace GameServer.Client
             Func<T, long> serverTime,
             string requestId,
             CancellationToken cancellationToken)
+            where T : IMessage<T> =>
+            (await SendTrackedAsync(
+                method, route, body, token, mode, parser, serverTime, requestId, earlierCallMayHaveCommitted: false, cancellationToken)).Message;
+
+        /// <summary>
+        /// <see cref="SendAsync{T}"/> that also returns whether an earlier attempt of the request id may have committed.
+        /// <paramref name="earlierCallMayHaveCommitted"/> is the starting value: true when the id was sent by an earlier call (a pending
+        /// entry, review r2 C1), so even the first attempt of this call cannot prove nothing committed.
+        /// </summary>
+        private async Task<(T Message, bool EarlierAttemptMayHaveCommitted)> SendTrackedAsync<T>(
+            string method,
+            string route,
+            byte[]? body,
+            string? token,
+            RetryMode mode,
+            MessageParser<T> parser,
+            Func<T, long> serverTime,
+            string requestId,
+            bool earlierCallMayHaveCommitted,
+            CancellationToken cancellationToken)
             where T : IMessage<T>
         {
             var url = new Uri(_options.BaseUrl, route);
@@ -457,7 +497,7 @@ namespace GameServer.Client
 
             // Review r1 C1: an earlier attempt of this call that got no answer, or an answer that does not prove nothing committed
             // (COMMIT_UNKNOWN_RETRY, REQUEST_TIMEOUT, a proxy's 502), may have committed: the final error must not claim otherwise.
-            var earlierAttemptMayHaveCommitted = false;
+            var earlierAttemptMayHaveCommitted = earlierCallMayHaveCommitted;
             var loginConflictRetries = 0;
             for (var attempt = 0; ; attempt++)
             {
@@ -498,7 +538,7 @@ namespace GameServer.Client
                     }
 
                     UpdateTime(serverTime(message), sentAt, receivedAt);
-                    return message;
+                    return (message, earlierAttemptMayHaveCommitted);
                 }
 
                 var (error, envelope) = ParseError(response, protobuf, requestId);

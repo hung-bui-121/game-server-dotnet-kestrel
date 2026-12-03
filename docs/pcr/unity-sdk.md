@@ -48,9 +48,11 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
   gọi SDK** (mọi lần thử cùng request id, review r1 C1): true chỉ khi mã nằm trong allow-list **và** không lần thử trước nào của
   lời gọi mất response hoặc nhận mã không rõ (`COMMIT_UNKNOWN_RETRY`, `REQUEST_TIMEOUT`, 502 của proxy) —
   `GameServerError.EarlierAttemptMayHaveCommitted` cho biết điều đó. Khi đó entry chờ của command được giữ (resend cùng id sẽ
-  replay). Login không bao giờ gửi lại lần thử không rõ, nên với login nghĩa của mã là nghĩa của cả lời gọi. Mã nghiệp vụ trong
+  replay). `ResendPendingAsync`, và `SendCommandAsync` với id của game còn trong kho chờ, bắt đầu ở trạng thái không rõ (review r2
+  C1): entry tồn tại vì một lời gọi trước (có thể ở lần chạy app trước) không rõ kết quả. Login không bao giờ gửi lại lần thử không rõ, nên với login nghĩa của mã là nghĩa của cả lời gọi. Mã nghiệp vụ trong
   `CommandResult.Code` có thể đã commit (`CommandOutcome.Commit(result, code)`): `CommandResult.Committed` = `ReceiptId` khác rỗng
-  (review r1 M1). Hằng mới: `Internal`, `Forbidden`, `NotFound`,
+  (review r1 M1); false = câu trả lời này là từ chối, còn `CommandResult.EarlierAttemptMayHaveCommitted` true thì lần thử/lời gọi
+  trước cùng id vẫn có thể đã commit (review r2 m1). Hằng mới: `Internal`, `Forbidden`, `NotFound`,
   `MethodNotAllowed`, `PayloadTooLarge`, `UnsupportedMediaType`, `IdempotencyPayloadMismatch`, `CsrfFailed`, `StoreUnavailable`,
   `AggregateTooLarge`; mọi hằng có XML doc (HTTP, retryable, nghĩa commit). Test guard: mọi mã của `CoreErrorCodes` và mọi mã
   non-200 của Identity, Iap, Economy, Gm nằm trong allow-list hoặc danh sách "có thể đã commit" của SDK.

@@ -80,6 +80,96 @@ public sealed class WholeCallCommitTests
         raised?.EarlierAttemptMayHaveCommitted.ShouldBeTrue("the gate events carry the same error");
     }
 
+    private static PendingCommand Pending(GameServerClient client) =>
+        new(CallerId, PendingClients.PlayerId, PendingClients.Route, PendingClients.Request().ToByteArray(), client.ServerNow);
+
+    public static TheoryData<string> GateAnswers() => new(ErrorCodes.UpdateRequired, ErrorCodes.Maintenance, ErrorCodes.Forbidden);
+
+    /// <summary>
+    /// Review r2 C1: a pending entry exists because an earlier call (maybe in an earlier app run) left its outcome unknown, so its
+    /// resend cannot prove nothing committed even on its first attempt, and a final answer keeps the entry.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(GateAnswers))]
+    public async Task A_resend_answered_by_the_gate_is_not_definitely_not_committed_and_keeps_the_entry(string code)
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, _) = PendingClients.Create(store);
+        var entry = Pending(client);
+        store.Record(entry);
+        transport.ThenAnswer(SecondAnswer(code));
+
+        var ex = await Should.ThrowAsync<GameServerException>(() => client.ResendPendingAsync(entry, SdkCore.SnapshotResponse.Parser));
+
+        ex.Error.Code.ShouldBe(code);
+        transport.Requests.Count.ShouldBe(1);
+        ex.Error.EarlierAttemptMayHaveCommitted.ShouldBeTrue();
+        ex.Error.IsDefinitelyNotCommitted.ShouldBeFalse();
+        store.Entries.ShouldHaveSingleItem().RequestId.ShouldBe(CallerId);
+    }
+
+    /// <summary>Review r2 C1: a caller-owned id still in the pending store was sent by an earlier call.</summary>
+    [Theory]
+    [MemberData(nameof(GateAnswers))]
+    public async Task A_caller_owned_id_already_pending_is_not_definitely_not_committed_and_keeps_the_entry(string code)
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, _) = PendingClients.Create(store);
+        store.Record(Pending(client));
+        transport.ThenAnswer(SecondAnswer(code));
+
+        var ex = await Should.ThrowAsync<GameServerException>(() => SendAsync(client));
+
+        ex.Error.EarlierAttemptMayHaveCommitted.ShouldBeTrue();
+        ex.Error.IsDefinitelyNotCommitted.ShouldBeFalse();
+        store.Entries.ShouldHaveSingleItem().RequestId.ShouldBe(CallerId);
+    }
+
+    [Fact]
+    public async Task A_new_caller_owned_id_answered_by_the_gate_is_definitely_not_committed()
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, _) = PendingClients.Create(store);
+        transport.ThenAnswer(SecondAnswer(ErrorCodes.UpdateRequired));
+
+        var ex = await Should.ThrowAsync<GameServerException>(() => SendAsync(client));
+
+        ex.Error.IsDefinitelyNotCommitted.ShouldBeTrue();
+        store.Entries.ShouldBeEmpty();
+    }
+
+    /// <summary>Review r2 m1: a rejection answer after an uncertain attempt or call says only that this answer rejected.</summary>
+    [Theory]
+    [InlineData("first answer")]
+    [InlineData("after a lost attempt")]
+    [InlineData("resend")]
+    public async Task A_rejection_result_reports_whether_an_earlier_attempt_may_have_committed(string path)
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, _) = PendingClients.Create(store);
+        if (path == "after a lost attempt")
+        {
+            transport.ThenDrop();
+        }
+
+        transport.ThenAnswer(FakeTransport.Command("SHOP_SOLD_OUT", codeNumber: 30001));
+        CommandResult<SdkCore.SnapshotResponse> result;
+        if (path == "resend")
+        {
+            var entry = Pending(client);
+            store.Record(entry);
+            result = await client.ResendPendingAsync(entry, SdkCore.SnapshotResponse.Parser);
+        }
+        else
+        {
+            result = await SendAsync(client);
+        }
+
+        result.Code.ShouldBe("SHOP_SOLD_OUT");
+        result.Committed.ShouldBeFalse();
+        result.EarlierAttemptMayHaveCommitted.ShouldBe(path != "first answer");
+    }
+
     [Fact]
     public async Task A_rate_limited_first_attempt_keeps_the_call_definitely_not_committed()
     {

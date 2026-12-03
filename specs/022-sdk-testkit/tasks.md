@@ -287,3 +287,21 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
 - [x] Review r1 verification: Release `--no-incremental` build 0 warnings / 0 errors at `c406f8c`; full suite in-memory 3523 / 3390
   passed / 0 failed / 133 skipped, File 3523 / 3390 / 0 / 133 (first run each; +39 tests over phase 6). Unity-define compile check
   of the Unity files re-run: OK. No flaky test. Re-review (T063) left to the owner.
+
+## Review r2 (2026-12-03: CONDITIONAL — C1 open on the resend path, 3 minor)
+
+- [x] C1 (resend path) `SendAsync` is now a wrapper over `SendTrackedAsync(…, bool earlierCallMayHaveCommitted, …)`, which starts its
+  flag from that value and also returns it with the message. `ResendPendingAsync` passes true; `SendCommandAsync` passes true when
+  the caller-owned id is already in the pending store (checked before `Record`). So a resend answered `UPDATE_REQUIRED`,
+  `MAINTENANCE` or `FORBIDDEN` is not definitely-not-committed and keeps its entry. XML: `SendCommandAsync` says a caller-owned id is
+  covered only while it is still in the store; `GameServerError.EarlierAttemptMayHaveCommitted` names the resend case. BC-5: an entry
+  whose resend keeps getting the same final answer stays until it is older than `PendingCommandMaxAge` (`StatusOf` → `Expired`) and
+  the game discards it. Tests (`WholeCallCommitTests`): resend × {`UPDATE_REQUIRED`, `MAINTENANCE`, `FORBIDDEN`}, caller-owned id
+  already pending × the same three, and a new caller-owned id answered `UPDATE_REQUIRED` (still true, entry removed).
+- [x] m1 `CommandResult<T>.EarlierAttemptMayHaveCommitted` (set by an internal constructor from `SendTrackedAsync`, resend starting
+  value included; false through the public constructors). `Committed` XML: false = this answer was a rejection; check the flag.
+  Test: a rejection result on the first answer (false), after a lost attempt (true) and on a resend (true).
+- [x] m2 `SendCommandAsync` XML: an `OperationCanceledException` after the first attempt was sent = unknown outcome; resend the
+  pending entry (same id), never a new id.
+- [x] m3 `LoginCommitSemanticsTests.FrameworkCodeSets` skips assemblies named `*.Tests` and `GameServer.Tests.Shared`; the presence
+  check of the five framework sets stays.

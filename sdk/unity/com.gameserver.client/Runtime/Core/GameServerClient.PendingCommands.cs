@@ -29,6 +29,11 @@ namespace GameServer.Client
         /// Throws ArgumentException for an id that is not a UUID in format D, before any network call or disk write. With
         /// <c>Options.PendingCommands</c>, the command is recorded before the first attempt and removed once the server answered
         /// it (a command response with any code, or an error that is not retryable); it stays when the outcome is unknown.
+        /// A caller-owned id the game already sent counts as possibly committed (<see cref="GameServerError.IsDefinitelyNotCommitted"/>
+        /// false, <see cref="CommandResult{TResult}.EarlierAttemptMayHaveCommitted"/> true) only while it is still in the pending
+        /// store (review r2 C1): without a store, or after its entry was removed, the SDK cannot know the id was used. An
+        /// <see cref="OperationCanceledException"/> after the first attempt was sent means the outcome is unknown: resend the pending
+        /// entry (same id), never a new id (review r2 m2).
         /// </summary>
         public async Task<CommandResult<TResult>> SendCommandAsync<TResult>(
             string route,
@@ -43,13 +48,16 @@ namespace GameServer.Client
             var token = RequireToken();
             var store = _options.PendingCommands;
             var playerId = _session.PlayerId;
+
+            // An id already in the store was sent by an earlier call whose outcome stayed unknown (review r2 C1).
+            var sentBefore = store != null && store.Entries.Any(c => string.Equals(c.RequestId, id, StringComparison.Ordinal));
             if (store != null && !string.IsNullOrEmpty(playerId))
             {
                 // Before the first attempt: from here on the command may reach the server.
                 store.Record(new PendingCommand(id, playerId!, route, body, ServerNow));
             }
 
-            return await SendCommandCoreAsync(route, body, id, token, resultParser, cancellationToken);
+            return await SendCommandCoreAsync(route, body, id, token, resultParser, sentBefore, cancellationToken);
         }
 
         /// <summary>
@@ -97,7 +105,9 @@ namespace GameServer.Client
                 throw new InvalidOperationException($"Pending command {command.RequestId} is not in the store: it was answered or discarded.");
             }
 
-            return SendCommandCoreAsync(command.Route, command.BodyBytes, command.RequestId, RequireToken(), resultParser, cancellationToken);
+            // The entry exists because an earlier call's outcome stayed unknown (review r2 C1).
+            return SendCommandCoreAsync(
+                command.Route, command.BodyBytes, command.RequestId, RequireToken(), resultParser, earlierCallMayHaveCommitted: true, cancellationToken);
         }
 
         /// <summary>Removes an entry (the game decided from state, e.g. an Expired one). Unknown ids are ignored.</summary>
@@ -144,14 +154,18 @@ namespace GameServer.Client
             string requestId,
             string token,
             MessageParser<TResult> resultParser,
+            bool earlierCallMayHaveCommitted,
             CancellationToken cancellationToken)
             where TResult : class, IMessage<TResult>
         {
             var store = _options.PendingCommands;
             CommandResponse response;
+            bool earlierAttemptMayHaveCommitted;
             try
             {
-                response = await SendAsync("POST", route, body, token, RetryMode.Idempotent, CommandResponse.Parser, r => r.ServerTimeUtcMs, requestId, cancellationToken);
+                (response, earlierAttemptMayHaveCommitted) = await SendTrackedAsync(
+                    "POST", route, body, token, RetryMode.Idempotent, CommandResponse.Parser, r => r.ServerTimeUtcMs, requestId, earlierCallMayHaveCommitted,
+                    cancellationToken);
             }
             catch (GameServerException ex) when (store != null && IsFinalAnswer(ex.Error))
             {
@@ -199,7 +213,7 @@ namespace GameServer.Client
                 }
             }
 
-            return new CommandResult<TResult>(response, result, sectionsStale, unreadable, requestId);
+            return new CommandResult<TResult>(response, result, sectionsStale, unreadable, requestId, earlierAttemptMayHaveCommitted);
         }
     }
 }

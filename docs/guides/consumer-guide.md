@@ -743,9 +743,12 @@ SDK sent with the same request id, review r1 C1): `GameServerError.IsDefinitelyN
 that list **and** no earlier attempt of the call got no answer or an unknown-outcome answer (`COMMIT_UNKNOWN_RETRY`,
 `REQUEST_TIMEOUT`, a proxy's 502); `GameServerError.EarlierAttemptMayHaveCommitted` tells which. Example: a command's first attempt
 commits but the answer is lost, the retry hits `MAINTENANCE` — the error is `MAINTENANCE` with `IsDefinitelyNotCommitted` false,
-and the pending entry (section 13.5) stays so a resend with the same id replays the commit. Logins never retry such attempts,
-so for a login the code's meaning is the call's. A call made earlier by the game (for example a deletion answered
-`ACCOUNT_DELETED` because a previous call committed it) is not covered.
+and the pending entry (section 13.5) stays so a resend with the same id replays the commit. A resend of a pending entry
+(`ResendPendingAsync`), or `SendCommandAsync` with a caller-owned id still in the pending store, starts uncertain (review r2 C1):
+the entry exists because an earlier call — maybe in an earlier app run — left its outcome unknown, so even its first attempt
+cannot prove nothing committed, and a final answer keeps the entry. Logins never retry such attempts, so for a login the code's
+meaning is the call's. A call made earlier by the game whose id is no longer in the pending store (for example a deletion
+answered `ACCOUNT_DELETED` because a previous call committed it) is not covered.
 
 | Framework code | HTTP | Retryable | Committed by this attempt |
 | --- | --- | --- | --- |
@@ -769,7 +772,9 @@ Commands are deduplicated by request id, so the SDK retries every retryable code
 logins (not deduplicated, section 13.1) and for a game's own retry decisions. A business code (HTTP 200, in
 `CommandResult.Code`) can be committed: `CommandOutcome<T>.Commit(result, code)` writes state and a receipt with a code (for
 example `BATTLE_EXPIRED` of the sample game). Ask `CommandResult.Committed` (review r1 M1): a non-empty `ReceiptId` = committed
-(or replayed); an empty one = rejected, nothing committed. The two HTTP 200 codes of the "no" rows above, `AGGREGATE_TOO_LARGE` and
+(or replayed); an empty one = this answer was a rejection. When `CommandResult.EarlierAttemptMayHaveCommitted` is true (an earlier
+attempt or call with the same id got no answer or an unknown-outcome answer, review r2 m1), that earlier attempt may still have
+committed: do not resend with a new id. The two HTTP 200 codes of the "no" rows above, `AGGREGATE_TOO_LARGE` and
 `COMMAND_OUTPUT_TOO_LARGE`, cannot be committed: the runner (and the kit) refuse such a commit as a programming error (review r1
 m8).
 

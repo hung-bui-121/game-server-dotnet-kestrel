@@ -236,13 +236,23 @@ public sealed class LoginCommitSemanticsTests : IAsyncLifetime
         return codes;
     }
 
-    /// <summary>Every <c>public static ErrorCodeSet All</c> declared in a <c>GameServer.*</c> assembly next to the tests.</summary>
+    /// <summary>
+    /// Every <c>public static ErrorCodeSet All</c> declared in a <c>GameServer.*</c> framework assembly next to the tests (not <c>*.Tests</c>,
+    /// not <c>GameServer.Tests.Shared</c>).
+    /// </summary>
     private static List<(Type Owner, ErrorCodeSet Set)> FrameworkCodeSets()
     {
         var sets = new List<(Type, ErrorCodeSet)>();
         foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "GameServer.*.dll").Order(StringComparer.Ordinal))
         {
-            var assembly = Assembly.Load(AssemblyName.GetAssemblyName(file));
+            // Framework assemblies only: test assemblies and the shared test sources may declare probe code sets (review r2 m3).
+            var name = AssemblyName.GetAssemblyName(file);
+            if (name.Name!.EndsWith(".Tests", StringComparison.Ordinal) || name.Name == "GameServer.Tests.Shared")
+            {
+                continue;
+            }
+
+            var assembly = Assembly.Load(name);
             foreach (var type in assembly.GetExportedTypes())
             {
                 if (type.GetProperty("All", BindingFlags.Public | BindingFlags.Static) is { } all && all.PropertyType == typeof(ErrorCodeSet))

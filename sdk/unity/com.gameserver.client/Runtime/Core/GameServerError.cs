@@ -246,8 +246,10 @@ namespace GameServer.Client
 
         /// <summary>
         /// True when an earlier attempt of the same SDK call (same request id, same bytes) got no answer or an answer that does not
-        /// prove nothing committed (<c>COMMIT_UNKNOWN_RETRY</c>, <c>REQUEST_TIMEOUT</c>, an unexpected proxy response), so it may have
-        /// committed whatever this error's own code says (review r1 C1). Logins never retry such attempts, so it is always false for them.
+        /// prove nothing committed (<c>COMMIT_UNKNOWN_RETRY</c>, <c>REQUEST_TIMEOUT</c>, an unexpected proxy response), or when the call
+        /// resends a request id an earlier call left unknown (<c>ResendPendingAsync</c>, or a caller-owned id still in the pending
+        /// store), so it may have committed whatever this error's own code says (review r1 C1, r2 C1). Logins never retry such attempts,
+        /// so it is always false for them.
         /// </summary>
         public bool EarlierAttemptMayHaveCommitted { get; private set; }
 
