@@ -13,19 +13,27 @@ after phase 2. Each phase ends with a commit and a green run of the projects it 
 
 ## Phase 1 — Section store events (US1, FG-033)
 
-- [ ] T010 `SectionStore` batch apply: an internal entry point that applies a login (sections, unavailable list, same player or
+- [x] T010 `SectionStore` batch apply: an internal entry point that applies a login (sections, unavailable list, same player or
   not) or a clear with no event, computes the net change per id (removed, carried, kept-and-present) and the changed marks,
   then raises `SectionChanged` (removed ordinal → carried wire order → kept ordinal, once per id), `AvailabilityChanged`,
   `SectionsReset` (FR-001..FR-003). `ClearExcept`/`DropMarksExcept` folded in or removed. Done when: the store has one code
   path for login/clear and no event is raised before the last mutation (test T014-c).
-- [ ] T011 `Clear()` (public) uses the batch: `SectionChanged` per removed id, `AvailabilityChanged` per dropped mark,
+  — internal `SectionStore.ApplyLogin(sections, unavailable, samePlayer)` and `Clear()` share one private `ApplyBatch` (mutate,
+  compute, raise); `ClearExcept`/`DropMarksExcept` removed. Changed marks are raised in ordinal order (removed and added marks
+  merged; the spec fixes no order between them). A carried section older than a kept copy is not stored (rule of `Set`) and is
+  reported as kept.
+- [x] T011 `Clear()` (public) uses the batch: `SectionChanged` per removed id, `AvailabilityChanged` per dropped mark,
   `SectionsReset` (FR-001, FR-004). Done when: T014-d green.
-- [ ] T012 `SectionStoreReset` (class, ctor + get-only `Removed`, `Kept`, `PlayerChanged`; C# 9, no record/`init`) and event
+  — an empty store still raises the reset. Deviation: `UnavailableSectionTests.The_store_marks_…` asserted "Clear raises nothing"
+  (5 events); now 6 (the dropped mark) — the FR-004 change itself, not a T082 test.
+- [x] T012 `SectionStoreReset` (class, ctor + get-only `Removed`, `Kept`, `PlayerChanged`; C# 9, no record/`init`) and event
   `SectionsReset`, both in `SectionStore.cs` (no new package file) (FR-005). Done when: `UnityPackageMetaTests` and
   `SdkPublicApiTests` green.
-- [ ] T013 `GameServerClient.ApplyLogin` and `ClearSections()` (logout, deletion) call the batch; token and player id set before
+  — `SectionStoreReset(IReadOnlyList<string> removed, IReadOnlyList<string> kept, bool playerChanged)`; `Raise<T>` generic.
+- [x] T013 `GameServerClient.ApplyLogin` and `ClearSections()` (logout, deletion) call the batch; token and player id set before
   it (FR-003). Done when: existing `UnavailableSectionTests` (T082 M1/M2) and `ClientReviewTests` green unchanged.
-- [ ] T014 Tests (`tests/GameServer.Client.Tests/SectionStoreEventTests.cs`, new): (a) same-player login drops a section →
+  — `ClearSections()` forgets the player id before clearing; logout and deletion clear the session first (unchanged).
+- [x] T014 Tests (`tests/GameServer.Client.Tests/SectionStoreEventTests.cs`, new): (a) same-player login drops a section →
   one `SectionChanged`, `TryGet` false in the handler; (b) kept unavailable section → one `SectionChanged` with the old copy;
   a listed section never held → none; (c) every handler of a login sees the complete login (a handler of the first event reads
   the last section and the marks); (d) logout, deletion, other-player login, `Clear()` → removals + dropped marks + one
@@ -33,10 +41,14 @@ after phase 2. Each phase ends with a commit and a green run of the projects it 
   (f) failed login (409 after retries, `NETWORK_ERROR`) → no event, store unchanged; (g) re-entrant `Clear()` from a handler;
   (h) FR-007: pure-event read model and zh-pvp pattern (drop before login, `Load()` after) both equal the store after every
   case of (a)–(d) (SC-001).
-- [ ] T015 Docs (FR-008): XML doc of `SectionStore` (class, events, `Clear`), `LoginGuestAsync`, `LoginWithProviderAsync`,
+  — 12 tests: (a)–(e), (g) and the back-in-time rule on the store (`ApplyLogin` via `InternalsVisibleTo`); logout, deletion,
+  failed login (409, `NETWORK_ERROR`) and (h) on the sample host. Client.Tests 253 / 251 passed / 2 skipped.
+- [x] T015 Docs (FR-008): XML doc of `SectionStore` (class, events, `Clear`), `LoginGuestAsync`, `LoginWithProviderAsync`,
   `LogoutAsync`, `RequestAccountDeletionAsync`; consumer guide §10.5 example (`Absent` case) and §13.1/§13.3; `pcr/unity-sdk.md`
   new "Sự kiện của section store" + fix the `Clear()` sentence (`:279`). Done when: no doc says `Clear` raises nothing; grep
   `"not raised by"` in the package is empty.
+  — guide §10.5 (example + events paragraph), §13.1, §13.3; PCR unity-sdk events list, section line, typed-accessor `Clear()`,
+  unavailable section rules and the new subsection. grep "not raised by" / "no events": empty.
 
 Checkpoint 1: commit `feat(sdk): section store events at login and clear (FG-033)`; Client.Tests green.
 

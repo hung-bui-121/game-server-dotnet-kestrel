@@ -44,11 +44,45 @@ namespace GameServer.Client
     }
 
     /// <summary>
+    /// What one login or one <see cref="SectionStore.Clear"/> changed as a whole (<see cref="SectionStore.SectionsReset"/>, FG-033).
+    /// </summary>
+    public sealed class SectionStoreReset
+    {
+        public SectionStoreReset(IReadOnlyList<string> removed, IReadOnlyList<string> kept, bool playerChanged)
+        {
+            Removed = removed ?? throw new ArgumentNullException(nameof(removed));
+            Kept = kept ?? throw new ArgumentNullException(nameof(kept));
+            PlayerChanged = playerChanged;
+        }
+
+        /// <summary>Ids the store held before and no longer holds, in ordinal order.</summary>
+        public IReadOnlyList<string> Removed { get; }
+
+        /// <summary>
+        /// Ids whose last good copy a same-player login kept because it lists them as unavailable (copy unchanged), in ordinal
+        /// order; empty for another player's login and for <see cref="SectionStore.Clear"/>.
+        /// </summary>
+        public IReadOnlyList<string> Kept { get; }
+
+        /// <summary>False only for a login of the player whose sections the store held; true for any other login and every clear.</summary>
+        public bool PlayerChanged { get; }
+    }
+
+    /// <summary>
     /// Sections by aggregate id with their <c>rev</c> (SDK-03). Full updates replace a section unless they are older than what
     /// the client has; partial updates apply only on the exact next revision, otherwise the section is reported stale and the
     /// client refetches it. Sections are read through typed keys of registered tables (FG-028); ids no table knows are still
     /// stored raw and never parsed. A section the server lists as unavailable (FG-029) is marked in <see cref="Unavailable"/> and keeps
     /// its last good copy until a later answer carries it again.
+    /// <para>
+    /// Events (FG-033): every change of a section's presence or content raises <see cref="SectionChanged"/>, a removal included, so
+    /// a read model kept only from that event equals the store. A login (applied by the client) and <see cref="Clear"/> are applied
+    /// as one batch: every removal, store and mark first, then <see cref="SectionChanged"/> per changed id (removed ids in ordinal
+    /// order, then the login's sections in wire order, then the kept ids in ordinal order; once per id), then
+    /// <see cref="AvailabilityChanged"/> per changed mark (ordinal order), then <see cref="SectionsReset"/> once. Handlers always read
+    /// the current store, which already holds the whole batch when the first event runs. A failed login changes nothing and
+    /// raises nothing.
+    /// </para>
     /// </summary>
     public sealed class SectionStore
     {
@@ -62,13 +96,30 @@ namespace GameServer.Client
             Register(FrameworkSections.Table);
         }
 
-        /// <summary>Raised after a section changed (id).</summary>
+        /// <summary>
+        /// Raised after a section changed (id): stored by a snapshot, a login or a command update; removed by a login, a logout, an
+        /// account deletion or <see cref="Clear"/> (then <see cref="TryGet"/> is false and <c>Get</c> returns null); or kept by a
+        /// same-player login because the login lists it as unavailable (copy unchanged). Handlers must accept an absent section.
+        /// </summary>
         public event Action<string>? SectionChanged;
 
-        /// <summary>Raised when a section becomes unavailable or available again (id); not raised by <see cref="Clear"/>.</summary>
+        /// <summary>
+        /// Raised when a section becomes unavailable, changes its unavailable code or becomes available again (id), including the
+        /// marks dropped by <see cref="Clear"/> and by a login. A section that stays unavailable with the same code raises nothing.
+        /// </summary>
         public event Action<string>? AvailabilityChanged;
 
-        /// <summary>A <see cref="SectionChanged"/> or <see cref="AvailabilityChanged"/> handler threw; the store caught it.</summary>
+        /// <summary>
+        /// Raised once at the end of every login applied to the store and every <see cref="Clear"/> (logout and account deletion
+        /// included), after the batch's <see cref="SectionChanged"/> and <see cref="AvailabilityChanged"/> events: the hook for a read
+        /// model that reloads as a whole.
+        /// </summary>
+        public event Action<SectionStoreReset>? SectionsReset;
+
+        /// <summary>
+        /// A <see cref="SectionChanged"/>, <see cref="AvailabilityChanged"/> or <see cref="SectionsReset"/> handler threw; the store
+        /// caught it, and the other handlers and the remaining events of the batch still ran.
+        /// </summary>
         public event Action<Exception>? HandlerFailed;
 
         /// <summary>Sections the last answers listed as unavailable, by id; their last good copy (if any) is still in the store.</summary>
@@ -154,9 +205,10 @@ namespace GameServer.Client
         }
 
         /// <summary>
-        /// Stores a snapshot/login section unless the client already has a newer revision (a snapshot read before a command's
-        /// update can arrive after it). Login clears the store first. The section is available again; the mark is dropped after the
-        /// copy is stored, so an <see cref="AvailabilityChanged"/> handler reads the new copy (T082 round 2, M1).
+        /// Stores a snapshot section unless the client already has a newer revision (a snapshot read before a command's update can
+        /// arrive after it). The section is available again; the mark is dropped after the copy is stored, so an
+        /// <see cref="AvailabilityChanged"/> handler reads the new copy (T082 round 2, M1). A login is applied as one batch instead
+        /// (class summary).
         /// </summary>
         public void Set(Section section)
         {
@@ -197,44 +249,21 @@ namespace GameServer.Client
             return false;
         }
 
-        /// <summary>Removes every section and every unavailable mark (no events).</summary>
-        public void Clear()
-        {
-            _sections.Clear();
-            _unavailable.Clear();
-        }
+        /// <summary>
+        /// Removes every section and every unavailable mark (registered tables stay) as one batch, then raises
+        /// <see cref="SectionChanged"/> per removed id, <see cref="AvailabilityChanged"/> per dropped mark and <see cref="SectionsReset"/>
+        /// once (<see cref="SectionStoreReset.PlayerChanged"/> true). The client calls it at logout and after a committed deletion.
+        /// </summary>
+        public void Clear() => ApplyBatch(Array.Empty<Section>(), Array.Empty<UnavailableSection>(), samePlayer: false);
 
         /// <summary>
-        /// A same-player login (FG-029, research R12): removes every section except <paramref name="keep"/>, whose last good copies
-        /// stay because the login lists them as unavailable. Marks are left alone (no events): the login stores its sections first
-        /// (each <see cref="Set"/> drops its own mark), then calls <see cref="DropMarksExcept"/>, so a handler never sees a recovered
-        /// section as available before its copy is stored (T082 round 2, M1).
+        /// Applies a login answer as one batch (FG-029, FG-033). A login of the player whose sections the store holds
+        /// (<paramref name="samePlayer"/>) keeps the last good copy of each section it lists as unavailable and removes every other
+        /// section; any other login starts from an empty store. The login's sections are then stored (never older than a kept copy)
+        /// and the marks become exactly the listed ones. Events run after the last change (class summary).
         /// </summary>
-        internal void ClearExcept(ICollection<string> keep)
-        {
-            foreach (var id in new List<string>(_sections.Keys))
-            {
-                if (!keep.Contains(id))
-                {
-                    _sections.Remove(id);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Drops every unavailable mark except those of <paramref name="keep"/>, raising <see cref="AvailabilityChanged"/> once per
-        /// dropped mark. The kept marks stay, so the login's <see cref="MarkUnavailable"/> raises only for a changed code (T082 M2).
-        /// </summary>
-        internal void DropMarksExcept(ICollection<string> keep)
-        {
-            foreach (var id in new List<string>(_unavailable.Keys))
-            {
-                if (!keep.Contains(id))
-                {
-                    MarkAvailable(id);
-                }
-            }
-        }
+        internal void ApplyLogin(IEnumerable<Section> sections, IEnumerable<UnavailableSection> unavailable, bool samePlayer) =>
+            ApplyBatch(sections, unavailable, samePlayer);
 
         /// <summary>Marks the sections an answer lists in <c>unavailable_sections</c>; the last good copy of each stays.</summary>
         internal void MarkUnavailable(IEnumerable<UnavailableSection> sections)
@@ -264,7 +293,110 @@ namespace GameServer.Client
             Raise(SectionChanged, id);
         }
 
-        private void Raise(Action<string>? handler, string id)
+        private void ApplyBatch(IEnumerable<Section> sections, IEnumerable<UnavailableSection> unavailable, bool samePlayer)
+        {
+            var listed = new List<UnavailableSection>(unavailable);
+            var listedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var mark in listed)
+            {
+                listedIds.Add(mark.Id);
+            }
+
+            var before = new List<string>(_sections.Keys);
+            var marksBefore = new Dictionary<string, UnavailableSectionState>(_unavailable, StringComparer.Ordinal);
+
+            // 1. Every change of the batch, without any event.
+            foreach (var id in before)
+            {
+                if (!samePlayer || !listedIds.Contains(id))
+                {
+                    _sections.Remove(id);
+                }
+            }
+
+            var carried = new List<string>();
+            var carriedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var section in sections)
+            {
+                // The rule of Set: a login never moves a kept copy back in time.
+                if (!_sections.TryGetValue(section.Id, out var current) || section.Rev >= current.Rev)
+                {
+                    _sections[section.Id] = new SectionState(section.Id, section.Rev, section.Payload);
+                    if (carriedIds.Add(section.Id))
+                    {
+                        carried.Add(section.Id);
+                    }
+                }
+            }
+
+            _unavailable.Clear();
+            foreach (var mark in listed)
+            {
+                _unavailable[mark.Id] = new UnavailableSectionState(mark.Id, mark.Code, mark.CodeNumber);
+            }
+
+            // 2. Every event, computed before the first handler runs (a handler may change the store again).
+            var removed = new List<string>();
+            var kept = new List<string>();
+            foreach (var id in before)
+            {
+                if (!_sections.ContainsKey(id))
+                {
+                    removed.Add(id);
+                }
+                else if (!carriedIds.Contains(id))
+                {
+                    kept.Add(id);
+                }
+            }
+
+            removed.Sort(StringComparer.Ordinal);
+            kept.Sort(StringComparer.Ordinal);
+            var changedMarks = ChangedMarks(marksBefore, _unavailable);
+
+            // 3. Raise: removed, carried, kept; then the marks; then the reset.
+            RaiseEach(SectionChanged, removed);
+            RaiseEach(SectionChanged, carried);
+            RaiseEach(SectionChanged, kept);
+            RaiseEach(AvailabilityChanged, changedMarks);
+            Raise(SectionsReset, new SectionStoreReset(removed, kept, !samePlayer));
+        }
+
+        /// <summary>Ids whose mark appeared, disappeared or changed its code, in ordinal order (T082 M2: an unchanged mark raises nothing).</summary>
+        private static List<string> ChangedMarks(
+            Dictionary<string, UnavailableSectionState> before,
+            Dictionary<string, UnavailableSectionState> after)
+        {
+            var changed = new List<string>();
+            foreach (var pair in before)
+            {
+                if (!after.ContainsKey(pair.Key))
+                {
+                    changed.Add(pair.Key);
+                }
+            }
+
+            foreach (var pair in after)
+            {
+                if (!before.TryGetValue(pair.Key, out var old) || old.Code != pair.Value.Code)
+                {
+                    changed.Add(pair.Key);
+                }
+            }
+
+            changed.Sort(StringComparer.Ordinal);
+            return changed;
+        }
+
+        private void RaiseEach(Action<string>? handler, List<string> ids)
+        {
+            foreach (var id in ids)
+            {
+                Raise(handler, id);
+            }
+        }
+
+        private void Raise<T>(Action<T>? handler, T argument)
         {
             if (handler == null)
             {
@@ -275,7 +407,7 @@ namespace GameServer.Client
             {
                 try
                 {
-                    ((Action<string>)single)(id);
+                    ((Action<T>)single)(argument);
                 }
 #pragma warning disable CA1031 // Game handlers must not break applying server state.
                 catch (Exception ex)

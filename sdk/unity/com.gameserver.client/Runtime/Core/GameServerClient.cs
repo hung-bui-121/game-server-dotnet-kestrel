@@ -188,6 +188,9 @@ namespace GameServer.Client
         /// <summary>
         /// Guest login (IDN-01): stores the token and the returned sections. Not retried after a lost or ambiguous attempt
         /// (a late duplicate would revoke the session the client keeps); on <c>NETWORK_ERROR</c> the game calls it again.
+        /// The sections are applied as one batch before the first <see cref="SectionStore"/> event (FG-033): a section the store
+        /// held and the login does not carry raises <see cref="SectionStore.SectionChanged"/> as removed, then
+        /// <see cref="SectionStore.SectionsReset"/> runs once. A failed login changes no section and raises nothing.
         /// </summary>
         public async Task<LoginResponse> LoginGuestAsync(string localId, byte[] secret, CancellationToken cancellationToken = default)
         {
@@ -201,7 +204,8 @@ namespace GameServer.Client
         /// device, or a new player for an unknown identity. The current session (if any) is sent so the server can answer
         /// SWITCH_ACCOUNT (session kept, <see cref="AccountBlocked"/> raised) instead of silently leaving this player; pass
         /// <paramref name="switchAccount"/> = true once the player confirmed. Not retried after a lost attempt (like guest
-        /// login); Play Games codes are single use, so request a new one for every call.
+        /// login); Play Games codes are single use, so request a new one for every call. Sections and their events: as
+        /// <see cref="LoginGuestAsync"/>.
         /// </summary>
         public async Task<LoginResponse> LoginWithProviderAsync(ProviderCredential credential, bool switchAccount = false, CancellationToken cancellationToken = default)
         {
@@ -227,6 +231,8 @@ namespace GameServer.Client
         /// is raised with code ACCOUNT_DELETED and details <c>purgeAfter</c> (the erase date, <c>yyyy-MM-ddTHH:mm:ssZ</c>).
         /// A <see cref="GameServerException"/> ACCOUNT_DELETED from this call also means the deletion is committed (e.g. a
         /// retry after a lost response): the session and sections are cleared and the error details carry <c>purgeAfter</c>.
+        /// Clearing the sections raises the events of <see cref="SectionStore.Clear"/> (removed sections, dropped marks, one
+        /// <see cref="SectionStore.SectionsReset"/>) with the session already cleared.
         /// </summary>
         public async Task<CommandResult<RequestAccountDeletionResult>> RequestAccountDeletionAsync(CancellationToken cancellationToken = default)
         {
@@ -270,39 +276,27 @@ namespace GameServer.Client
             _session.PlayerId = response.PlayerId;
 
             // A login for the player whose sections the store holds keeps the last good copy of each section it lists as unavailable
-            // (a re-login during a rolling deploy still shows them, FG-029); any other login starts from an empty store.
-            var keep = new HashSet<string>(response.UnavailableSections.Select(u => u.Id), StringComparer.Ordinal);
-            if (string.Equals(_sectionsPlayerId, response.PlayerId, StringComparison.Ordinal))
-            {
-                Sections.ClearExcept(keep);
-            }
-            else
-            {
-                ClearSections();
-            }
-
+            // (a re-login during a rolling deploy still shows them, FG-029); any other login starts from an empty store. The store
+            // applies the whole login before the first event (FG-033), with the token and player id above already the new ones.
+            var samePlayer = string.Equals(_sectionsPlayerId, response.PlayerId, StringComparison.Ordinal);
             _sectionsPlayerId = response.PlayerId;
-            foreach (var section in response.Sections)
-            {
-                Sections.Set(section);
-            }
-
-            // After the sections are stored: a recovered section's copy is in the store when its event fires (T082 round 2, M1).
-            Sections.DropMarksExcept(keep);
-            Sections.MarkUnavailable(response.UnavailableSections);
+            Sections.ApplyLogin(response.Sections, response.UnavailableSections, samePlayer);
 
             TrackConfig(response.ConfigVersion, response.ClientConfigVersion);
             return response;
         }
 
-        /// <summary>Empties the section store and forgets whose sections it held.</summary>
+        /// <summary>Forgets whose sections the store held and empties it (events: <see cref="SectionStore.Clear"/>).</summary>
         private void ClearSections()
         {
-            Sections.Clear();
             _sectionsPlayerId = null;
+            Sections.Clear();
         }
 
-        /// <summary>Ends the session on the server and forgets it locally.</summary>
+        /// <summary>
+        /// Ends the session on the server and forgets it locally, whatever the answer; the sections are then cleared with the events
+        /// of <see cref="SectionStore.Clear"/> (removed sections, dropped marks, one <see cref="SectionStore.SectionsReset"/>).
+        /// </summary>
         public async Task LogoutAsync(CancellationToken cancellationToken = default)
         {
             try

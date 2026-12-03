@@ -967,9 +967,13 @@ client.Sections.SectionChanged += id =>
     switch (client.Sections.TryRead(id, out var message))
     {
         case SectionRead.Parsed when message is ProgressState p: /* … */ break;
+        case SectionRead.Absent: /* removed (login, logout, deletion, Clear): drop the copy, never use a default */ break;
         case SectionRead.Unknown: /* newer server: section kept raw, update the client */ break;
     }
 };
+
+// Optional: a read model that reloads as a whole (slice 022, FG-033).
+client.Sections.SectionsReset += reset => readModel.Reload();   // reset.Removed, reset.Kept, reset.PlayerChanged
 ```
 
 - Routes: `GameRoutes.X` is the route path without the leading slash (relative to the SDK base URL), `GameRoutes.XMethod`
@@ -980,7 +984,14 @@ client.Sections.SectionChanged += id =>
   `GameSections.Table` every key. `FrameworkSections.Table` is registered by the SDK itself; register the game's table
   once. `Get(key)` returns the parsed message or null when the client has not received it; `TryRead(id, out message)`
   returns `Absent`, `Unknown` (no registered table knows the id: kept raw, never parsed) or `Parsed`.
-  `Get<T>(id, parser)`, `TryGet`, `RevOf(id)` and `SectionChanged` are unchanged.
+  `Get<T>(id, parser)`, `TryGet` and `RevOf(id)` are unchanged.
+- Events (slice 022, FG-033): **every** change of a section raises `SectionChanged(id)`, a removal included (`TryRead` answers
+  `Absent`, `Get` null), so a read model kept only from that event equals the store; no reload after a login is needed. A
+  login, a logout, a committed deletion and `Sections.Clear()` are applied as one batch first; then the store raises
+  `SectionChanged` per changed id (removed ids, then the login's sections in wire order, then the copies a same-player login
+  kept because it lists them as unavailable), `AvailabilityChanged` per changed mark and `SectionsReset` once
+  (`Removed`, `Kept`, `PlayerChanged`). Every handler reads the whole new state, whichever event it runs for. A failed login
+  raises nothing. A throwing handler is reported through `HandlerFailed`; the other handlers and events still run.
 - No route string or section id literal is needed in client code any more; the framework's own sample client
   (`samples/SampleGame/KestrelDemo/Assets/SampleGame/SampleGameClient.cs`) is checked for that by a test.
 
@@ -1492,7 +1503,9 @@ for example a `tutorialStep` that an account initializer seeds, section 13.2). T
 comes from the same value.
 
 The login answer holds every client-visible section with its `rev`: **the login sections are the boot read**. Apply them and
-mark the client ready; no second snapshot call is needed. From
+mark the client ready; no second snapshot call is needed. The SDK stores the whole login before the first section event, and
+a section the store held that the login neither carries nor keeps raises `SectionChanged` as removed (section 10.5), so a
+read model driven by the events is right after every login, same player or not. From
 `samples/SampleGame/KestrelDemo/Assets/SampleGame/SampleGameClient.cs`:
 
 ```csharp
@@ -1657,11 +1670,12 @@ One broken aggregate no longer takes down the snapshot or the login (FG-029). Tw
   nothing (016/BC-4). A broken `profile` fails the login and every authenticated request with the code.
 - The SDK marks the section and keeps its last good copy: `client.Sections.IsUnavailable(id)`,
   `client.Sections.Unavailable[id].Code`, event `AvailabilityChanged(id)`; the next `Set`/`Apply` of it clears the mark. A login
-  of the **same** player keeps the copies it lists as unavailable; another player's login starts empty (016/BC-8). On a
-  same-player login the event fires only for a change: once for a section that is readable again, never for one that is
-  still unavailable with the same code. The mark is dropped only after the new copy is stored, so an `AvailabilityChanged`
-  handler of a recovered section reads it (`TryGet` is `true`, the revision is the new one) for a login, a snapshot and a
-  command update alike.
+  of the **same** player keeps the copies it lists as unavailable and raises `SectionChanged` for each kept copy (unchanged;
+  slice 022); another player's login starts empty (016/BC-8). On a login the availability event fires only for a change:
+  once for a section that is readable again, never for one that is still unavailable with the same code. The mark is
+  dropped only after the new copy is stored, so an `AvailabilityChanged` handler of a recovered section reads it (`TryGet`
+  is `true`, the revision is the new one) for a login, a snapshot and a command update alike. `Clear()` (logout, deletion)
+  raises `AvailabilityChanged` for every mark it drops.
   `AGGREGATE_VERSION_AHEAD` is retried by the SDK's retryable rule with the same bytes and request id.
 - Show a recoverable state for a marked section (for example "this part of your account is being updated, try again"),
   and never treat a missing section as "default state": a write from that state would overwrite the real data.

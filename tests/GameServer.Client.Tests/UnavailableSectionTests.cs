@@ -55,7 +55,7 @@ public sealed class UnavailableSectionTests : IAsyncLifetime
         store.MarkUnavailable([WalletAhead]);
         store.Clear();
         store.Unavailable.ShouldBeEmpty();
-        events.Count.ShouldBe(5, "mark, clear by Set, mark, clear by Apply, mark; Clear raises nothing");
+        events.Count.ShouldBe(6, "mark, clear by Set, mark, clear by Apply, mark, dropped by Clear (slice 022 FR-004)");
     }
 
     [Fact]

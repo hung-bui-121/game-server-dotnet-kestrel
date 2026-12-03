@@ -57,9 +57,10 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
   ngày xoá. Mọi `ACCOUNT_DELETED` khác (login, request) mang `purgeAfter` khi tài khoản đang chờ/đang purge; game hiển thị ngày và
   hướng dẫn liên hệ hỗ trợ (huỷ chỉ do GM). Sau purge, credential cũ đăng nhập thành player mới.
 - **Sự kiện**: `SessionReplaced` (xoá token; **không** tự đăng nhập lại), `AccountBlocked` (`ACCOUNT_SUSPENDED`, `ACCOUNT_DELETED` —
-  xoá token, `SWITCH_ACCOUNT` — giữ token), `Maintenance`, `UpdateRequired`, `ConfigVersionChanged(version)`, `Sections.SectionChanged(id)`.
+  xoá token, `SWITCH_ACCOUNT` — giữ token), `Maintenance`, `UpdateRequired`, `ConfigVersionChanged(version)`, `Sections.SectionChanged(id)`,
+  `Sections.AvailabilityChanged(id)`, `Sections.SectionsReset(reset)` (mục "Sự kiện của section store").
   Handler của game ném lỗi → SDK bắt, báo qua `HandlerFailed`, xử lý request không bị ảnh hưởng.
-- **Section** (API-10): login xoá rồi ghi lại; snapshot chỉ ghi khi `rev` ≥ rev cục bộ (snapshot đến muộn không làm lùi); update `full` áp dụng nếu `newRev ≥ rev` cục bộ;
+- **Section** (API-10): login áp dụng thành một lô (xoá, ghi, đánh dấu, rồi mới phát sự kiện); snapshot chỉ ghi khi `rev` ≥ rev cục bộ (snapshot đến muộn không làm lùi); update `full` áp dụng nếu `newRev ≥ rev` cục bộ;
   update không `full` chỉ áp khi `baseRev = rev` và `newRev = baseRev + 1`, nếu không SDK gọi snapshot cho đúng section đó.
 - **Thời gian**: `ServerNow` = mốc giờ server tại trung điểm round trip + thời gian trôi trên **đồng hồ monotonic** của máy (đổi giờ
   máy không ảnh hưởng). Giữ mẫu có round trip nhỏ nhất; mẫu tệ hơn > 1,5× (+50 ms) bị bỏ.
@@ -175,11 +176,13 @@ không có message type) chỉ sinh `XId` với comment "(registered without its
   một bảng → `ArgumentException`), `SectionRead` { `Absent`, `Unknown`, `Parsed` }.
 - Constructor của `SectionStore` đăng ký `FrameworkSections.Table`. `Register(table)`: game đăng ký bảng của mình
   (`GameSections.Table`) **một lần** sau khi tạo client; cùng id + cùng kiểu message lặp lại → không làm gì; cùng id khác kiểu →
-  `ArgumentException` và không key nào của bảng được đăng ký. `Clear()` xoá section, giữ bảng.
+  `ArgumentException` và không key nào của bảng được đăng ký. `Clear()` xoá section và mọi dấu unavailable, giữ bảng, phát sự
+  kiện (mục "Sự kiện của section store").
 - `IsKnown(id)`; `Get<T>(SectionKey<T>)` → message đã parse hoặc null khi chưa có; `TryRead(id, out IMessage? message)` →
   `Absent` (chưa nhận), `Unknown` (không bảng nào biết id: giữ raw trong `All`/`TryGet`, **không bao giờ** parse — server mới hơn
   client), `Parsed`.
-- `Get<T>(id, parser)`, `TryGet`, `RevOf`, `Set`, `Apply`, `SectionChanged`, `HandlerFailed` không đổi; id lạ vẫn được lưu raw.
+- `Get<T>(id, parser)`, `TryGet`, `RevOf`, `Set`, `Apply`, `HandlerFailed` không đổi; id lạ vẫn được lưu raw. `SectionChanged`
+  phát thêm cho section bị xoá và section được giữ (slice 022, mục "Sự kiện của section store").
 
 **Cặp version (semantic với consumer):** `Grpc.Tools` 2.84.0 (protoc `libprotoc 35.1`) sinh code; `Google.Protobuf` 3.36.2
 chạy code đó (`Runtime/Plugins/Google.Protobuf.dll` = version pin CPM của server). `VersionTests` (Architecture) so product
@@ -277,10 +280,28 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
   (10): `{id, code, code_number}`. SDK đánh dấu section: `Sections.Unavailable` / `IsUnavailable(id)`, kiểu
   `UnavailableSectionState` (`Id`, `Code`, `CodeNumber`), event `AvailabilityChanged(id)`; section bị đánh dấu **giữ bản tốt cuối**;
   `Set`/`Apply` kế tiếp của nó xoá dấu **sau khi** đã lưu bản mới (handler của `AvailabilityChanged` đọc được bản mới), `Clear()`
-  xoá mọi dấu.
+  xoá mọi dấu và phát `AvailabilityChanged` cho từng dấu bị xoá (slice 022).
 - **Luật cùng player**: login của **cùng** player giữ bản của các section nó liệt kê là unavailable; login của player khác bắt đầu
   từ store rỗng. Login cùng player chỉ phát `AvailabilityChanged` khi có thay đổi: section vẫn unavailable cùng mã thì không phát,
-  section đã đọc lại được thì phát một lần (slice 016 T082).
+  section đã đọc lại được thì phát một lần (slice 016 T082). Bản được giữ phát `SectionChanged` (bản không đổi, slice 022).
+
+### Sự kiện của section store (semantic với client — slice 022, FG-033)
+
+- **Bất biến**: mọi thay đổi có mặt hay nội dung của một section phát `SectionChanged(id)`, kể cả khi bị xoá (`TryGet` = false,
+  `Get` = null, `TryRead` = `Absent`) và khi login cùng player giữ bản tốt cuối của section nó liệt kê là unavailable (bản không
+  đổi). Read model chỉ nghe sự kiện luôn bằng store; không cần đọc lại store sau login.
+- **Một lô**: login (guest, provider), logout, xoá tài khoản đã commit và `Clear()` áp dụng mọi thay đổi trước (xoá, ghi, dấu), rồi
+  mới phát: `SectionChanged` theo id thay đổi (id bị xoá theo thứ tự ordinal, rồi section của login theo thứ tự wire, rồi id được
+  giữ theo ordinal; mỗi id một lần — id bị xoá rồi ghi lại bởi cùng login chỉ phát một lần), rồi `AvailabilityChanged` theo dấu
+  thay đổi (ordinal; dấu không đổi mã không phát, luật T082), rồi `SectionsReset` một lần. Token và player id đã là của login mới
+  khi sự kiện đầu chạy; logout và xoá tài khoản xoá phiên trước khi xoá section.
+- **`SectionsReset(SectionStoreReset)`**: `Removed` (id bị xoá, ordinal), `Kept` (id login cùng player giữ, ordinal; rỗng với login
+  player khác và `Clear()`), `PlayerChanged` (false chỉ với login cùng player). Hook cho read model nạp lại cả khối.
+- **Handler**: danh sách sự kiện được tính trước khi handler đầu chạy; handler luôn đọc store hiện tại. Handler ném lỗi → bắt, báo
+  qua `HandlerFailed`, các handler và sự kiện còn lại vẫn chạy. `Clear()` hay login gọi từ trong handler phát lô riêng của nó ngay;
+  lô ngoài chạy tiếp các id còn lại.
+- Login thất bại (mọi exception) không đổi store và không phát gì. `SESSION_REPLACED` xoá token, không xoá section (không đổi).
+  Snapshot (`RefreshSectionsAsync`) và update của command không bao giờ xoá section.
 - Ba mã (`ErrorCodes`): `COMMAND_OUTPUT_TOO_LARGE` (23, mã nghiệp vụ trong `CommandResult.Code`, `Response.Details` có `part`/
   `bytes`/`limit`), `AGGREGATE_VERSION_AHEAD` (24, 503, retryable: SDK retry cùng bytes và id với delay 1000 ms rồi mới ném
   `GameServerException`), `AGGREGATE_UNREADABLE` (25, 500, không retry). `CommandResponse.details` (field 11) mang details của mọi
