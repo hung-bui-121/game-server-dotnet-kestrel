@@ -51,3 +51,10 @@ holds 017 + 018 (GM) without a tag: the round's tag carries them too.
 - F before K: K's cloud summary uses a query route.
 - Couchbase transactions cannot set a document expiry: receipt TTL (FG-051) needs either collection `maxTTL` or an
   expiry set outside the transaction (e.g. when the relay updates the receipt). Decide in 019 research.
+
+## Round state 2026-12-03 (end of day)
+
+- All five slices CODE DONE and approved; everything on branch `023-iap` (chain 019→020→021→022→023), not merged, not pushed.
+- `docs/releases/v0.8.0.md` drafted (`15fa573`): 59 BC rows, 23-step zh-pvp checklist (client first → server → deploy/provision → after), gate G1–G22. Consumer guide header restamped to v0.8.0.
+- **Waiting on owner:** Couchbase install → run gate (Couchbase parts of G1–G22). Docker / real Google-Apple / Unity Editor items need another machine or are recorded as unverified — owner decides.
+- Round close (after gate): bump version 0.7.0→0.8.0 (`Directory.Build.props`, Unity `package.json`, 3 gm-console packages; `VersionTests`), fix `git checkout v0.7.0`/UPM `#v0.7.0` lines, restamp remaining "unreleased" pages, merge `023-iap` into `main`, annotated tag `v0.8.0`, ask before push, tell the game session to bump (game `UPGRADE.md` §2).
