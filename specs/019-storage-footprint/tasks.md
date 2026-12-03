@@ -52,7 +52,7 @@ Legend: `[P]` parallel-safe with the other stream. Stream letters match `plan.md
 ## Phase 6 — Verify
 
 - [ ] T050 Full build 0 warnings; full suite in-memory + File + Couchbase green
-- [ ] T051 tech-lead-reviewer pass; fix; second pass if needed
+- [ ] T051 tech-lead-reviewer pass; fix; second pass if needed — r1 and r2 fixed (sections below); r3 pending
 - [ ] T052 Update `AgentMemories/features/improve-r2/00_summary.md`
 
 ## Review r1 (tech-lead, 2026-12-03)
@@ -73,3 +73,29 @@ suite in-memory and File: 3144 tests, 3013 passed, 131 skipped (Couchbase), 0 fa
 - [x] R1-m4 GM player view serializes the loaded state with `GameServerJson.Options` (GM OpenAPI unchanged: `state` stays a JSON node) — `d8b0f00`
 - [x] R1-m5 Release note: summary item removed, batched `LIMIT 10000` operator statement; guide §7.3 re-drive also matches `ledger` entries — docs commit
 - [x] R1-m6 `InMemoryDocumentStore` removes expired entries (once per store minute, on a write; File persists it); fake-clock tests — `4c1831f`
+
+## Review r2 (tech-lead, 2026-12-03)
+
+Every claim checked against the code at `cdecf03` first; all held. Build 0 warnings; full suite in-memory and File: 3163 tests,
+3031 passed, 132 skipped (Couchbase), 0 failed each. Couchbase runs still pending (release note).
+
+- [x] R2-M1 Self-authenticating session tokens (`{playerId}.{43 base64url}` kept; 32 bytes = 16 B nonce + 16 B truncated
+  HMAC-SHA256 over `playerId.base64url(nonce)`); hash ≠ stored ⇒ `Replaced` iff the MAC verifies (constant-time), else `Unknown`;
+  key HKDF-derived from `DataProtection:MasterKey` (`DataProtectionSettings.DerivePurposeKeys`, purpose
+  `GameServer.Identity.SessionToken.v1`, sign with current, verify with current + `PreviousMasterKeys`; development material in
+  Development/Test, no new config); `previousTokenHash` no longer written, ignored when read; tests (idle device after 3 newer
+  logins, forged secret and moved secret, concurrent loser, late older write, rotation, no key outside Development, v0.7.0
+  token); PCR identity/platform, spec FR-040/FR-041, consumer guide, release note — `247f126`
+- [x] R2-m1 Format rule only for a `DateTimeOffset`/`DateTimeOffset?` member of the state type (JSON path via
+  `StateMembers.ResolveJson`); `IStateFormatAwareStore.UseAggregateStates(AggregateStateStorage)`, `ModuleRegistry.AggregateStates()`;
+  tests: string member any format, nested/nullable/collection time members checked, undeclared path not checked — `a15cfe3`
+- [x] R2-m2 `PlayerAggregateDescriptor.CompactSample` (`Func<object>?`, init) used by `CompactStateRules.CheckRegistration`;
+  factory throw / wrong type = own line; Fix text names it; `SampleStates` covers `DateOnly`, `TimeOnly`, `char`, `Int128`,
+  `UInt128`, `Uri` (sample + perturbation); tests (unsampleable `Half`, sample passes, sample still catches an initializer) — `a0e975e`
+- [x] R2-m3 `KeepPendingAsync` logs `Missing` at Warning; test with a capturing logger — `b60d1a2`
+- [x] R2-m4 `DueQuery.LegacyStringShare` = `max(1, Limit / 10)`: strings' share first, numbers up to the rest, strings fill the
+  room (Couchbase: strings / numbers / strings again; in-memory the same passes); conformance test; PCR platform §25 bound;
+  Couchbase fixture gains the `msDueAt`/`shareDueAt` partial indexes the Unix-ms conformance tests need — `923924c`
+- [x] R2-m5 `ModuleRegistry.KnownCollections()` = required + retired, given to `ICollectionAwareStore`; File store test with a
+  hand-written `v0.7.0` `ledger` file anonymized on disk by the purge; r1 purge test no longer declares `ledger` by hand
+  (both fail without the fix) — `e56347e`

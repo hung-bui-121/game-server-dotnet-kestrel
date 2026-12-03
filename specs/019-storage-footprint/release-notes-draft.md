@@ -3,7 +3,8 @@
 Framework `0.7.0` + `main` (017 + 018, untagged) + branch `019-storage-footprint` (unreleased). First slice of the "Đợt tối ưu
 DB" round (019 storage-footprint → 020 query-route → 021 ops-devtools → 022 sdk-testkit → 023 iap); one tag at the end of the
 round, so this draft is an input of that round note. Written in T042 (2026-12-03, framework `679f593`), after the measurement
-T040 and the docs T041; updated after the round-1 tech-lead review (M1..M7, m1..m6, section "Review r1"). Source of the
+T040 and the docs T041; updated after the round-1 tech-lead review (M1..M7, m1..m6, section "Review r1") and the round-2
+review (M1, m1..m5, section "Review r2"). Source of the
 friction entries: zh-pvp-server's `docs/framework-feedback/FRICTION_LOG.md`.
 
 **Fixed:** FG-051 (receipts hold only what replay needs and expire), FG-052 (the money ledger is an analytics stream, not a
@@ -250,6 +251,23 @@ code (the fix stands):
 | m5 | this note and the guide (§7.3 re-drive, batched statement, summary item removed) |
 | m6 | `InMemoryDocumentStore` removes expired entries (at most once a minute of store time, on a write; File persists the removal) |
 
+## Review r2 (tech-lead, 2026-12-03)
+
+Every finding was checked against the code first (each claim held) and fixed; commits on the branch after `cdecf03`.
+
+| Finding | Fix |
+| --- | --- |
+| M1 | Self-authenticating session tokens: secret = 16 random bytes + first 16 bytes of `HMAC-SHA256(key, playerId + "." + base64url(nonce))`; a token the session does not hold answers `SESSION_REPLACED` when its MAC verifies (any older login, the loser of concurrent logins), `UNAUTHENTICATED` otherwise. Key derived from `DataProtection:MasterKey` (HKDF, purpose `GameServer.Identity.SessionToken.v1`; verified against `PreviousMasterKeys` too; development material in Development/Test). `previousTokenHash` gone (ignored when read). r1 tokens never shipped |
+| m1 | The due-query format rule applies only when the path names a `DateTimeOffset`/`DateTimeOffset?` member of the state type (`IStateFormatAwareStore.UseAggregateStates`, `AggregateStateStorage`) |
+| m2 | `PlayerAggregateDescriptor.CompactSample` for the startup round trip, named in the fault's Fix; built-in samples for `DateOnly`, `TimeOnly`, `char`, `Int128`, `UInt128`, `Uri` |
+| m3 | `KeepPendingAsync` logs `Missing` at Warning |
+| m4 | Unix-ms due queries give the legacy strings `max(1, Limit / 10)` rows before the numbers (both stores); bound in PCR platform §25 |
+| m5 | `ModuleRegistry.KnownCollections()` (required + retired) for the in-memory and File stores: `v0.7.0` `ledger` files are loaded and anonymized by the purge |
+
+Found while fixing m4: the Couchbase test fixture had no index on `msDueAt`, so the r1 Unix-ms conformance test could not have run
+on a cluster (N1QL needs an index; the fixture provisions no primary index). The fixture now declares `ix_conf_docs_ms_due` and
+`ix_conf_docs_share_due`.
+
 ## Breaking changes
 
 "How it surfaces" quotes the real lines and codes. None of these was run against zh-pvp-server in this slice (no temp-clone
@@ -390,7 +408,7 @@ cluster (EE 7.6) before the round tag:
 | Task | Test | Proves |
 | --- | --- | --- |
 | T006, r1 M2 | `CouchbaseReceiptExpiryTests` (5 tests) | A transaction-committed receipt is stripped and given an expiry by a sub-document mutation and is gone after it; a dead letter keeps outbox and no expiry (asserted); a failure mark clears an expiry the pending receipt carries (`MutateIn` with expiry 0 and `PreserveTtl(false)`); a receipt committed over an expiring one keeps no expiry after `KeepPendingAsync` (whether the transactional replace keeps the old expiry is what this run shows); a transactionally rewritten finished receipt gets its expiry back and a late failure mark is `Skipped` |
-| r1 M1, m2, M7 | `CouchbaseStoreConformanceTests` (the shared `StoreConformanceTests`: receipt marks on missing, finished and superseded receipts; due query in Unix milliseconds, mixed numbers and strings; format refusal) | The guards and the two-range due query on N1QL |
+| r1 M1, m2, M7; r2 m4 | `CouchbaseStoreConformanceTests` (the shared `StoreConformanceTests`: receipt marks on missing, finished and superseded receipts; due query in Unix milliseconds, mixed numbers and strings; the legacy-string share `Due_query_in_unix_milliseconds_gives_legacy_strings_their_share_of_the_limit`; format refusal) | The guards and the string-share / number / string-fill due statements on N1QL, on the fixture's new `ix_conf_docs_ms_due` / `ix_conf_docs_share_due` |
 | r1 M4 | `CouchbaseStoreConformanceTests.A_reference_query_on_a_missing_collection_throws_collection_not_provisioned` | N1QL error 12003 maps to `CollectionNotProvisionedException` (the code reads `IQueryErrorContext.Errors[].Code`; the error shape is from the SDK 3.10 types, not from a cluster) |
 | T015 | `CouchbaseProvisioningTests.An_existing_ledger_collection_is_reported_unused_and_left_in_place` | FR-014 report on a real cluster |
 | T024, r2 M1 | `CouchbaseSessionTests.Five_logins_leave_one_document_and_logout_removes_it` | SC-004, the CAS logout and the MAC classification (every older token `SESSION_REPLACED`, a forged one `UNAUTHENTICATED`) on Couchbase |
