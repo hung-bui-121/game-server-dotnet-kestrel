@@ -3,19 +3,22 @@ using GameServer.LoadTest;
 
 // Local load / concurrency driver for a SampleHost running on Couchbase. See docs/guides/local-real-env-testing.md.
 //   burst       ACC-16: warm-up, burst xN, cool-down; per-window console timeline + phase table; exit 1 if burst p95 > target
-//   contention  ACC-06: two simultaneous Buy for one player on two instances; checks wallet, inventory and ledger
+//   contention  ACC-06: two simultaneous Buy for one player on two instances; checks wallet, inventory and receipts
 if (args.Length == 0 || args[0] is "-h" or "--help")
 {
     Console.WriteLine("""
         usage: GameServer.LoadTest <burst|contention> --urls http://localhost:5080/,http://localhost:5081/ [options]
           burst:      --players 150 --command-rps 50 --login-rps 20 --burst-factor 3 --warmup-s 30 --burst-s 60
                       --cooldown-s 30 --window-s 5 --p95-target-ms 300 --max-dropped 0 --retries 0 --out samples.json
-                      --verify-players 20 --verify-wait-s 90   (ledger = wallet/inventory after the run)
+                      --verify-players 20 --verify-wait-s 90   (after the run: one receipt per wallet/inventory revision)
                       --ready-file <path>                       (written when setup is done; used by couchbase-outage.ps1)
                       --purchase-every 0                        (n > 0: every n-th action of a player is an IAP purchase,
                                                                  fake verifier, Development hosts; reported as op "purchase")
-          contention: --rounds 20 --parallel 5 --retries 0
-          both:       --gm-staff admin; GM password from env GM_DEV_PASSWORD (default: the Development seed)
+          contention: --rounds 20 --parallel 5 --retries 0   (one OK + one INSUFFICIENT_FUNDS; gold 0, potion +1;
+                                                          one receipt per wallet/inventory revision)
+          both:       --gm-staff admin; GM password from env GM_DEV_PASSWORD (default: the Development seed). The receipt
+                      check reads the GM API (player view + receipts); the economy ledger is an analytics event
+                      (slice 019), so the server has no ledger to sum.
         """);
     return 2;
 }

@@ -6,7 +6,7 @@
 .DESCRIPTION
   Watch the per-window timeline: during the outage commands must fail fast with an ErrorEnvelope (503/504 codes, no
   hang past the request timeout; client timeouts are counted in the percentiles), /health/ready must turn not-ready,
-  and both must recover on their own after Couchbase is back. The run ends with the ledger = wallet check.
+  and both must recover on their own after Couchbase is back. The run ends with the receipts check (one receipt per wallet/inventory revision).
 .EXAMPLE
   ./tools/local/start-hosts.ps1 -Count 2
   ./tools/local/couchbase-outage.ps1 -StopAfterSeconds 40 -DownSeconds 30

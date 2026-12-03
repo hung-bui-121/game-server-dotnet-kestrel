@@ -146,7 +146,7 @@ public sealed class BurstScenario(Options options)
 
         var result = Report(recorder, health, target);
         var verify = options.Count("verify-players", 20);
-        return verify > 0 && !await VerifyAsync(factory, idle.Take(verify).ToArray()) ? 1 : result;
+        return verify > 0 && !await VerifyAsync(idle.Take(verify).ToArray()) ? 1 : result;
     }
 
     private static void PrintWindow(Recorder recorder, double start, double end, double window, int inFlight, string phase)
@@ -156,10 +156,13 @@ public sealed class BurstScenario(Options options)
     }
 
     /// <summary>
-    /// After the run (and any drill): wallet/inventory read from the server must equal the sum of the player's ledger —
-    /// a lost or doubled grant, or a receipt without its state, shows up here. Uses whichever instance is still ready.
+    /// After the run (and any drill): every wallet/inventory revision of the player has exactly one receipt and every receipt's
+    /// revision is in the stored state (<see cref="GmClient.ReceiptRevisionsAsync"/>) — a lost or doubled commit, or a receipt
+    /// without its state, shows up here. The balances cannot be summed: the economy ledger is an analytics event since slice
+    /// 019, battle drops are random and a call without an answer may or may not have committed. Uses whichever instance is
+    /// still ready.
     /// </summary>
-    private async Task<bool> VerifyAsync(ClientFactory factory, VirtualPlayer[] players)
+    private async Task<bool> VerifyAsync(VirtualPlayer[] players)
     {
         using var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
         Uri? live = null;
@@ -194,10 +197,8 @@ public sealed class BurstScenario(Options options)
         {
             try
             {
-                var reader = new VirtualPlayer(factory.Create(live, player.Session));
-                await reader.Client.RefreshSectionsAsync();
-                var ledger = await gm.LedgerTotalsAsync(player.Session.PlayerId!, reader.Balance("gold"), reader.Balance("potion"), wait);
-                return ledger == null ? null : $"{player.Session.PlayerId}: {ledger}";
+                var receipts = await gm.ReceiptRevisionsAsync(player.Session.PlayerId!, wait);
+                return receipts == null ? null : $"{player.Session.PlayerId}: {receipts}";
             }
             catch (Exception ex)
             {
@@ -211,7 +212,7 @@ public sealed class BurstScenario(Options options)
         }
 
         var failed = problems.Count(p => p != null);
-        Console.WriteLine($"verify: {players.Length - failed}/{players.Length} players have ledger = wallet/inventory (via {live.Authority}).");
+        Console.WriteLine($"verify: {players.Length - failed}/{players.Length} players have one receipt per wallet/inventory revision (via {live.Authority}).");
         return failed == 0;
     }
 

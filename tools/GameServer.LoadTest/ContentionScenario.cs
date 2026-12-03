@@ -1,14 +1,13 @@
-using System.Net.Http.Json;
-using System.Text.Json.Nodes;
 using GameServer.Client;
 
 namespace GameServer.LoadTest;
 
 /// <summary>
 /// ACC-06: two BuyVirtualItem for the same player sent at the same moment to two instances, with gold for exactly one.
-/// Expect one OK and one INSUFFICIENT_FUNDS, final wallet/inventory consistent, and the ledger projection (read through
-/// the GM API) summing to the same balances. Rounds run <c>parallel</c> players at once (different players must not
-/// block each other).
+/// Expect one OK and one INSUFFICIENT_FUNDS, the final wallet/inventory equal to the grants (gold topped up to the price
+/// and spent once: 0; potion +1), and one receipt per wallet/inventory revision (read through the GM API). Rounds run
+/// <c>parallel</c> players at once (different players must not block each other). The economy ledger is an analytics event
+/// since slice 019, so the server holds no ledger to sum.
 /// </summary>
 public sealed class ContentionScenario(Options options)
 {
@@ -105,123 +104,14 @@ public sealed class ContentionScenario(Options options)
         }
         else
         {
-            var ledger = await gm.LedgerTotalsAsync(login.PlayerId, expectGold: 0, expectPotion: potions, TimeSpan.FromSeconds(5));
-            if (ledger != null)
+            var receipts = await gm.ReceiptRevisionsAsync(login.PlayerId, TimeSpan.FromSeconds(5));
+            if (receipts != null)
             {
-                problem = $"round {round} {login.PlayerId}: ledger {ledger}";
+                problem = $"round {round} {login.PlayerId}: receipts {receipts}";
             }
         }
 
         Console.WriteLine($"round {round,3} {login.PlayerId}: {pair}, gold {gold}, potion {potionsBefore}→{potions}{(problem == null ? " ok" : string.Empty)}");
         return (pair, problem);
     }
-}
-
-/// <summary>Minimal GM JSON client (cookie session) used to read the ledger projection.</summary>
-public sealed class GmClient : IDisposable
-{
-    private readonly HttpClient _http;
-
-    private GmClient(HttpClient http) => _http = http;
-
-    /// <summary>GM dev seed password: env <c>GM_DEV_PASSWORD</c>, else the committed Development seed (never a CLI argument).</summary>
-    public static string DevPassword() => Environment.GetEnvironmentVariable("GM_DEV_PASSWORD") ?? "dev-only-change-me";
-
-    /// <summary>Logs in, retrying for up to <paramref name="wait"/> (the store may still be recovering after a drill).</summary>
-    public static async Task<GmClient> LoginAsync(Uri baseUrl, string staffId, string password, TimeSpan wait)
-    {
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        while (true)
-        {
-            var http = new HttpClient(new HttpClientHandler { CookieContainer = new System.Net.CookieContainer() }) { BaseAddress = baseUrl };
-            string failure;
-            try
-            {
-                using var response = await http.PostAsJsonAsync("gm/v1/auth/login", new { staffId, password });
-                if (response.IsSuccessStatusCode)
-                {
-                    return new GmClient(http);
-                }
-
-                failure = $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}";
-            }
-            catch (HttpRequestException ex)
-            {
-                failure = ex.Message;
-            }
-            catch (TaskCanceledException)
-            {
-                failure = "timeout";
-            }
-
-            http.Dispose();
-            if (watch.Elapsed >= wait)
-            {
-                throw new InvalidOperationException($"GM login failed: {failure}");
-            }
-
-            await Task.Delay(1000);
-        }
-    }
-
-    /// <summary>
-    /// Sums ledger deltas per resource; returns null when they match, otherwise a description. Polls up to
-    /// <paramref name="wait"/> because the ledger is an outbox projection (inline relay, or the sweeper after a crash).
-    /// </summary>
-    public async Task<string?> LedgerTotalsAsync(string playerId, long expectGold, long expectPotion, TimeSpan wait)
-    {
-        string? last = null;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        for (var first = true; first || watch.Elapsed < wait; first = false)
-        {
-            Dictionary<string, long> totals;
-            try
-            {
-                totals = await ReadTotalsAsync(playerId);
-            }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
-            {
-                // Query/index service may still be warming up after an outage: keep polling until the wait ends.
-                last = "ledger read failed: " + ex.GetType().Name;
-                await Task.Delay(500);
-                continue;
-            }
-
-            var gold = totals.GetValueOrDefault("gold");
-            var potion = totals.GetValueOrDefault("potion");
-            if (gold == expectGold && potion == expectPotion)
-            {
-                return null;
-            }
-
-            last = $"gold Σ{gold} (wallet {expectGold}), potion Σ{potion} (inventory {expectPotion})";
-            await Task.Delay(500);
-        }
-
-        return last;
-    }
-
-    private async Task<Dictionary<string, long>> ReadTotalsAsync(string playerId)
-    {
-        var totals = new Dictionary<string, long>(StringComparer.Ordinal);
-        string? cursor = null;
-        do
-        {
-            var page = await _http.GetFromJsonAsync<JsonObject>(
-                $"gm/v1/players/{playerId}/ledger?pageSize=200{(cursor == null ? string.Empty : "&cursor=" + Uri.EscapeDataString(cursor))}")
-                ?? throw new InvalidOperationException("empty ledger page");
-            foreach (var item in page["items"]?.AsArray() ?? [])
-            {
-                var payload = item?["payload"];
-                var resource = payload?["resource"]?.GetValue<string>() ?? "?";
-                totals[resource] = totals.GetValueOrDefault(resource) + (payload?["delta"]?.GetValue<long>() ?? 0);
-            }
-
-            cursor = page["nextCursor"]?.GetValue<string>();
-        }
-        while (!string.IsNullOrEmpty(cursor));
-        return totals;
-    }
-
-    public void Dispose() => _http.Dispose();
 }
