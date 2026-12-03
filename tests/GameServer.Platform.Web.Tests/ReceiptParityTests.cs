@@ -141,8 +141,11 @@ public sealed partial class ReceiptParityTests
             var registration = host.Services.GetRequiredService<ModuleRegistry>().GetCommand(CheatGrantHandler.Operation);
             var handler = ActivatorUtilities.CreateInstance(host.Services, registration.HandlerType);
             var outcome = await registration.InvokeAsync(handler, request, context);
+            var outbox = context.Outbox.ToArray();
             var lines = context.CheckCommit(outcome, _ => [1]);
-            context.CheckCommit(outcome, _ => [1]).ShouldBe(lines, "a second check adds no second dev_command entry");
+            context.Outbox.ShouldBe(outbox, "the check measures the dev_command entry on a copy (review r2 m2)");
+            context.Outbox.ShouldNotContain(e => e.Payload!["event"]!.GetValue<string>() == "dev_command");
+            context.CheckCommit(outcome, _ => [1]).ShouldBe(lines, "a second check measures the same");
             return lines;
         }
 

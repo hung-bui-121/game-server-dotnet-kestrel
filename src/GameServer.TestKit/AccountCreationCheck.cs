@@ -4,6 +4,7 @@ using GameServer.Commands;
 using GameServer.Errors;
 using GameServer.Modules;
 using GameServer.Platform.Commands;
+using GameServer.Platform.Outbox;
 using GameServer.Platform.Registry;
 
 namespace GameServer.TestKit;
@@ -135,7 +136,13 @@ public sealed partial class CommandContextDouble
     /// the configured actor, request id, receipt id, config version and <c>At</c>, the declared aggregates (Touches ∪ Reads), the
     /// written aggregates with their new revisions, the claims and the outbox.
     /// </summary>
-    private int MeasureReceipt(string operation, string bodyHash, ErrorCode resultCode, byte[] resultBytes, IReadOnlyList<ReceiptAggregate> writes)
+    private int MeasureReceipt(
+        string operation,
+        string bodyHash,
+        ErrorCode resultCode,
+        byte[] resultBytes,
+        IReadOnlyList<ReceiptAggregate> writes,
+        IReadOnlyList<OutboxEntry>? outbox = null)
     {
         var inner = Inner;
         var receipt = ReceiptBuilder.Build(new ReceiptInputs(
@@ -152,7 +159,7 @@ public sealed partial class CommandContextDouble
             Descriptor.Touches.Concat(Descriptor.Reads).Distinct(StringComparer.Ordinal).Select(id => _aggregates[id]),
             writes,
             inner.Claims.Keys,
-            inner.Outbox,
+            outbox ?? inner.Outbox,
             _actor.CorrelationId,
             _now));
         return ReceiptDocument.SizeOf(receipt.ToJson());

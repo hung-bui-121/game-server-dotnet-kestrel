@@ -159,6 +159,31 @@ public sealed class ConfigCheckModeTests
         probe.StoreResolved.ShouldBeFalse();
     }
 
+    /// <summary>
+    /// Review r2 m1: with the Staging cheat switch on, an analytics value that does not bind is one report line (exit 1),
+    /// not an unhandled exception.
+    /// </summary>
+    [Fact]
+    public async Task An_analytics_value_that_does_not_bind_under_the_staging_cheat_switch_is_one_line_and_exit_1()
+    {
+        var app = SampleTestHost.BuildApp(
+            settings: s =>
+            {
+                s["GameServer:DeploymentEnvironment"] = "Staging";
+                s["GameServer:EnvironmentId"] = "beta";
+                s["GameServer:Staging:AllowCheatModule"] = "true";
+                s["GameServer:Analytics:Enabled"] = "maybe";
+            },
+            testAuthentication: false);
+        var error = new StringWriter();
+
+        var code = await ConfigCheckRunner.RunAsync(app, new StringWriter(), error);
+
+        code.ShouldBe(HostExitCodes.InvalidConfiguration);
+        error.ToString().ShouldContain("- [analytics] GameServer:Analytics does not bind: ");
+        error.ToString().ShouldContain("Fix: correct the value.");
+    }
+
     [Fact]
     public async Task A_missing_manifest_is_one_line_and_exit_1()
     {

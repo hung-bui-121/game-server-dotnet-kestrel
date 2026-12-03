@@ -55,7 +55,6 @@ public sealed partial class CommandContextDouble : ICommandContext
     private Dictionary<string, LoadedAggregate>? _loaded;
     private CommandContext? _inner;
     private InitializerContext? _view;
-    private bool _devAuditAdded;
 
     private CommandContextDouble(ModuleRegistry registry, CommandRegistration registration, Dictionary<string, PlayerAggregateDescriptor> aggregates)
     {
@@ -331,16 +330,9 @@ public sealed partial class CommandContextDouble : ICommandContext
         if (resultBytes is not null)
         {
             // The runner adds the dev_command record of a Dev command after the audit check and before the receipt (slice 021
-            // FR-006, review m2): the same entry here keeps the measured receipt equal to the runner's. Added once per double.
-            if (Descriptor.Profile == SecurityProfile.Dev && !_devAuditAdded)
-            {
-                _devAuditAdded = true;
-                Inner.AddAnalyticsEvent(
-                    DevCommandAnalytics.DevCommand,
-                    DevCommandAnalytics.Fields(Descriptor.Operation, _actor.ActorType, _actor.ActorId, _actor.PlayerId ?? string.Empty));
-            }
-
-            var receiptBytes = MeasureReceipt(Descriptor.Operation, BodyHashPlaceholder, outcome.Error ?? CoreErrorCodes.Ok, resultBytes, writes);
+            // FR-006): the receipt is measured with that entry, on a copy, so Outbox keeps what the handler added (review r1 m2, r2 m2).
+            IReadOnlyList<OutboxEntry> outbox = Descriptor.Profile == SecurityProfile.Dev ? [.. Outbox, DevCommandEntry()] : Outbox;
+            var receiptBytes = MeasureReceipt(Descriptor.Operation, BodyHashPlaceholder, outcome.Error ?? CoreErrorCodes.Ok, resultBytes, writes, outbox);
             violations.Add(CommitRules.CheckReceiptSize(Descriptor.Operation, receiptBytes, _commands)?.Line);
         }
 
@@ -348,6 +340,20 @@ public sealed partial class CommandContextDouble : ICommandContext
     }
 
     private CommandContext Inner => _inner ??= CreateInner();
+
+    /// <summary>
+    /// The runner's <c>dev_command</c> entry, serialized by the runner's own context code: a scratch context takes the event and the
+    /// entry gets the next index of this double's outbox.
+    /// </summary>
+    private OutboxEntry DevCommandEntry()
+    {
+        var scratch = new CommandContext(
+            _actor, _now, _config, new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal), Descriptor, new DetachedTransaction(_seededClaims), ReceiptId);
+        scratch.AddAnalyticsEvent(
+            DevCommandAnalytics.DevCommand,
+            DevCommandAnalytics.Fields(Descriptor.Operation, _actor.ActorType, _actor.ActorId, _actor.PlayerId ?? string.Empty));
+        return scratch.Outbox[0] with { EntryId = $"{ReceiptId}:{Outbox.Count}" };
+    }
 
     /// <summary>What the code under test calls: the runner's context, or for an initializer the writer's view over it.</summary>
     private ICommandContext Surface => (ICommandContext?)View ?? Inner;
