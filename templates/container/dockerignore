@@ -1,0 +1,47 @@
+# Build context of the reference image (templates/container/host.Dockerfile, slice 021 FG-038). Copy to the GAME repository
+# root as `.dockerignore`. The image build reads: the game's solution, projects and tests, its root build files (global.json,
+# Directory.Build.props, Directory.Packages.props, ...), and the framework parts a game build reads (framework/src,
+# framework/proto, framework/build, framework/sdk, framework/tools and the framework's root build files). Add the game's own
+# large or private folders below.
+
+# Git metadata: the image never needs it (submodule tag check: pipeline checkout step, docs/guides/container.md section 2).
+# The submodule's .git is a file; both forms are excluded.
+.git
+**/.git
+
+# Build output and local runtime state (Data Protection key ring, file store, guest credentials). A local run writes logs and
+# analytics below the host's content root (the host project folder), so only those folders are excluded, not code folders
+# that happen to share the name.
+**/bin/
+**/obj/
+**/TestResults/
+src/*/logs/
+src/*/analytics/
+.local/
+.vs/
+.idea/
+*.user
+
+# Secrets and keys that could sit anywhere in a checkout: never in the image, certificates and secrets come at run time.
+**/*.secrets.json
+**/.env
+**/*.pfx
+**/*.pem
+**/*.key
+**/.secrets/
+
+# Framework parts a game build never reads (framework/samples holds a Unity project whose Library/ can be gigabytes;
+# framework/gm-console holds node_modules). Never exclude framework/build: every game project imports
+# framework/build/GameServer.Consumer.props.
+framework/samples/
+framework/gm-console/
+framework/modules/
+framework/templates/
+framework/tests/
+framework/docs/
+framework/specs/
+framework/Requirements/
+framework/AgentMemories/
+framework/tasks/
+framework/.specify/
+framework/.claude/

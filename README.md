@@ -61,11 +61,13 @@ Host của một game (repo game có framework là submodule `framework/`) chạ
 `framework/tools/local/run-local.ps1 -HostProject src/ZhPvp.Host -Name "ZhPvp"`.
 
 Flavor `Local`/`Dev`/`Beta`/`Uat`/`Live`, biến môi trường bắt buộc của từng flavor, file store, cấu hình Couchbase, TLS, quyền RBAC
-và lệnh `--provision`: `docs/guides/environments-and-local-run.md`.
+và lệnh `--provision`: `docs/guides/environments-and-local-run.md`. Image container tham chiếu cho host game
+(`templates/container/host.Dockerfile`, chưa build bằng Docker), volume, probe, job provisioning và bước `--check-config`:
+`docs/guides/container.md`.
 
 ## Dùng framework từ repo game
 
-Submodule ghim annotated tag, file build (cái gì game chép, cái gì đã niêm phong), `ProjectReference` qua `$(GameServerRoot)`, host,
+Submodule ghim annotated tag, file build (`framework/build/GameServer.Consumer.props` game import, cái gì còn chép, cái gì đã niêm phong), `ProjectReference` qua `$(GameServerRoot)`, host,
 test kit `src/GameServer.TestKit` (`TestHost`, `LocalFlavorFactory<Program>`, `CommandContextDouble`), `run-local` với host của game,
 version (`GameServerVersion`, dòng log khởi động, GM `GET /gm/v1/ops/version`), request log, dải error code của game 50000–89999, gói
 Unity theo tag và checklist khi nâng tag: `docs/guides/consumer-guide.md` (tiếng Anh). Framework version `0.7.0` (phát hành 2026-11-04) khai

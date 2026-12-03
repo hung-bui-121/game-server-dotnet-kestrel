@@ -56,9 +56,18 @@
 
 ## Phase 6 — Container (US6, FG-038)
 
-- [ ] T050 `templates/container/host.Dockerfile`, `templates/container/dockerignore`, `docs/guides/container.md`
-- [ ] T051 Repository tests (no `Dockerfile` in first 3 levels; template SDK = global.json)
-- [ ] T052 Repoint `docs/html/03-deploy.html` container references; environments guide §7.2 link
+- [x] T050 `templates/container/host.Dockerfile`, `templates/container/dockerignore`, `docs/guides/container.md` — ARGs for
+  solution/host project/assembly/flavors/test filter; test stage filters `Category=RequiresGit` (no `.git`); publish without
+  `--no-build` (MSB3030); `--check-config` per flavor in the build stage (logs/analytics to /tmp, removed); `aspnet:10.0`,
+  `/var/lib/gameserver/{logs,analytics}` owned by `app` (1654), 8080, `exec` entrypoint so modes run from the image. VERIFY: no
+  Docker here — RUN commands run outside Docker on SampleHost (publish 13 MB, check-config Dev/Beta/Uat/Live exit 0, no file
+  written) and the not-trait filter switch checked. Guide in Vietnamese like the environments guide.
+- [x] T051 Repository tests (no `Dockerfile` in first 3 levels; template SDK = global.json) — `ContainerTemplateTests`: level
+  walk (no recursion, any case, `.git` skipped) + its own fixture, SDK ARG, the measured traps, dockerignore keeps framework
+  build/src/proto/sdk/tools and root files.
+- [x] T052 Repoint `docs/html/03-deploy.html` container references; environments guide §7.2 link — 7 container "→ 015" marks
+  (TOC, §2.3, publish row, diagram 2 + its text, open-items row split into image/guide VERIFY + real manifest, OBS-04); §7.2
+  link added in phase 2; README points at the guide.
 
 ## Phase 7 — Release and verify
 
