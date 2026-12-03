@@ -7,8 +7,12 @@ using GameServer.Privacy;
 
 namespace GameServer.Platform.Registry;
 
-/// <summary>Resolved deletion treatment of one collection (FR-019). <paramref name="Owner"/> is a module name or <c>platform</c>.</summary>
-public sealed record CollectionDeletion(string Collection, DeletionTreatment Treatment, string PlayerField, string Owner)
+/// <summary>
+/// Resolved deletion treatment of one collection (FR-019). <paramref name="Owner"/> is a module name or <c>platform</c>.
+/// <paramref name="Retired"/>: a collection of an earlier version (<see cref="RetiredCollections"/>), never provisioned, which the
+/// purge treats only where it still exists.
+/// </summary>
+public sealed record CollectionDeletion(string Collection, DeletionTreatment Treatment, string PlayerField, string Owner, bool Retired = false)
 {
     /// <summary>Player aggregate collection (<c>pa_*</c>): removed by key (<c>{playerId}</c>), not found through <see cref="PlayerField"/>.</summary>
     public bool IsPlayerAggregate => Collection.StartsWith(ModuleRegistry.AggregateCollectionPrefix, StringComparison.Ordinal);
@@ -30,6 +34,20 @@ public sealed partial class ModuleRegistry
     public IReadOnlyList<CollectionDeletion> DeletionPlan() => _deletionPlan ??= ResolveDeletion(null);
 
     private void ValidateDeletion(List<string> errors) => ResolveDeletion(errors);
+
+    /// <summary>
+    /// Anonymize/Remove treatments of the <see cref="RetiredCollections"/> no registered module declares (slice 019 review r1 M4):
+    /// the purge keeps treating such a collection where an earlier version left it, and nothing provisions it or its index
+    /// (they are not in <see cref="DeletionPlan"/> nor in <see cref="RequiredCollections"/>).
+    /// </summary>
+    public IReadOnlyList<CollectionDeletion> RetiredDeletionPlan()
+    {
+        var current = RequiredCollections();
+        return RetiredCollections.All
+            .Where(r => r.Deletion is DeletionTreatment.Anonymize or DeletionTreatment.Remove && !current.Contains(r.Name, StringComparer.Ordinal))
+            .Select(r => new CollectionDeletion(r.Name, r.Deletion, r.PlayerField, PlatformOwner, Retired: true))
+            .ToArray();
+    }
 
     /// <summary>Fixed treatments of platform-owned collections (rule 1); null = excluded from the purge (purge record).</summary>
     private static IReadOnlyList<(string Collection, DeletionTreatment? Treatment)> PlatformTreatments { get; } =

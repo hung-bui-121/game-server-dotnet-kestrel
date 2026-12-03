@@ -289,6 +289,45 @@ public abstract class AccountPurgeTests
     }
 
     /// <summary>
+    /// Slice 019 review r1 M4: a database upgraded from <c>v0.7.0</c> keeps its <c>ledger</c> collection (provisioning reports it
+    /// unused, never drops it), whose documents hold the player id and the <c>v0.7.0</c> external reference; the purge still
+    /// anonymizes them under the account's anonymous id. Without the collection (every other test here) the step finds nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_ledger_document_left_by_v070_is_anonymized_by_the_purge()
+    {
+        await using var host = await StartAsync();
+        var (player, token) = await host.NewPlayerAsync();
+        var registry = host.Services.GetRequiredService<ModuleRegistry>();
+        host.Store.UseCollections([.. registry.RequiredCollections(), "ledger"]);
+        var ledgerKey = new DocumentKey("ledger", "ledger::v070-entry");
+        host.Store.Seed(ledgerKey, new JsonObject
+        {
+            ["entryId"] = "v070-entry",
+            ["kind"] = "ledger",
+            ["gameId"] = "test",
+            ["environmentId"] = "dev",
+            ["receiptId"] = "v070-receipt",
+            ["playerId"] = player.PlayerId,
+            ["actorId"] = player.PlayerId,
+            ["operation"] = "iap.purchase",
+            ["committedAtUtc"] = "2026-01-01T00:00:00.000Z",
+            ["payload"] = new JsonObject { ["resource"] = "gems", ["delta"] = 100, ["externalReference"] = "v070-store-reference" },
+        });
+        (await RequestDeletionAsync(host, token)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        host.Clock.Advance(Grace + TimeSpan.FromSeconds(1));
+
+        (await RunPurgeAsync(host)).ShouldBe(JobRunResult.Completed);
+
+        var ledger = host.Store.Peek(ledgerKey).ShouldNotBeNull();
+        var anonymousId = ledger["playerId"]!.GetValue<string>();
+        anonymousId.ShouldMatch(AnonymousIdPattern);
+        ledger["actorId"]!.GetValue<string>().ShouldBe(anonymousId);
+        ledger.ToJsonString().ShouldNotContain(player.PlayerId);
+        Owned(host, ReceiptDocument.Collection, anonymousId).ShouldNotBeEmpty();
+    }
+
+    /// <summary>
     /// Slice 019 FR-004: the purge rewrites receipts in a transaction, which writes no expiry; a receipt that was already relayed
     /// gets its expiry back (commit + retention), so the anonymized receipt still goes away on schedule.
     /// </summary>

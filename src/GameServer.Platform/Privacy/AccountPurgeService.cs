@@ -143,7 +143,8 @@ public sealed class AccountPurgeService(
 
     private List<PurgeStep> BuildSteps()
     {
-        var plan = registry.DeletionPlan().Where(d => !d.IsPlayerAggregate).ToArray();
+        // Retired collections (slice 019 review r1 M4) are treated like the others where they still exist.
+        var plan = registry.DeletionPlan().Where(d => !d.IsPlayerAggregate).Concat(registry.RetiredDeletionPlan()).ToArray();
         var receipts = plan.Single(d => d.Collection == ReceiptDocument.Collection);
         var anonymized = plan.Where(d => d.Treatment == DeletionTreatment.Anonymize && d != receipts).ToArray();
         var removed = plan.Where(d => d.Treatment == DeletionTreatment.Remove).ToArray();
@@ -170,7 +171,10 @@ public sealed class AccountPurgeService(
     private async Task<bool> DrainStepAsync(PurgeTicket ticket, PurgeBudget budget, CollectionDeletion target, PurgeAction action, CancellationToken cancellationToken) =>
         (await DrainAsync(ticket, budget, target, action, cancellationToken)).Done;
 
-    /// <summary>Processes every document of <paramref name="target"/> that references the player; false when the budget ran out.</summary>
+    /// <summary>
+    /// Processes every document of <paramref name="target"/> that references the player; false when the budget ran out. A retired
+    /// collection that does not exist (dropped by the operator, or a database that never had it) has nothing to process.
+    /// </summary>
     private async Task<(bool Done, int Found)> DrainAsync(PurgeTicket ticket, PurgeBudget budget, CollectionDeletion target, PurgeAction action, CancellationToken cancellationToken)
     {
         var found = 0;
@@ -183,7 +187,16 @@ public sealed class AccountPurgeService(
                 return (false, found);
             }
 
-            var keys = await queries.QueryReferencesAsync(new ReferenceQuery(target.Collection, target.PlayerField, ticket.PlayerId, limit), cancellationToken);
+            IReadOnlyList<DocumentKey> keys;
+            try
+            {
+                keys = await queries.QueryReferencesAsync(new ReferenceQuery(target.Collection, target.PlayerField, ticket.PlayerId, limit), cancellationToken);
+            }
+            catch (CollectionNotProvisionedException) when (target.Retired)
+            {
+                return (true, found);
+            }
+
             if (keys.Count == 0)
             {
                 return (true, found);

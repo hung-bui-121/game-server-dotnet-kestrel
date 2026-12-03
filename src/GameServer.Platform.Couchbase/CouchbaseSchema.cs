@@ -11,11 +11,6 @@ namespace GameServer.Platform.Couchbase;
 /// </summary>
 internal sealed class CouchbaseSchema(ModuleRegistry registry, string bucketName, string scopeName)
 {
-    private static readonly (string Collection, string Note)[] RetiredSinceEarlierVersions =
-    [
-        ("ledger", "since slice 019 the economy ledger is the analytics event 'ledger'"),
-    ];
-
     /// <summary><c>txn_meta</c> first (DAT-07: transactions need it before any other write), then the others in ordinal order.</summary>
     public IReadOnlyList<string> Collections() =>
     [
@@ -33,7 +28,10 @@ internal sealed class CouchbaseSchema(ModuleRegistry registry, string bucketName
     public IReadOnlyList<(string Collection, string Note)> RetiredCollections()
     {
         var current = Collections();
-        return RetiredSinceEarlierVersions.Where(r => !current.Contains(r.Collection, StringComparer.Ordinal)).ToArray();
+        return GameServer.Platform.Registry.RetiredCollections.All
+            .Where(r => !current.Contains(r.Name, StringComparer.Ordinal))
+            .Select(r => (r.Name, r.Note))
+            .ToArray();
     }
 
     /// <summary>

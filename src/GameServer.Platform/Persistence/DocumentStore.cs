@@ -102,6 +102,17 @@ public interface ITransactionalDocumentStore
     Task<IReadOnlyList<StoredDocument>> QueryPendingOutboxAsync(DateTimeOffset committedBefore, DateTimeOffset now, int limit, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// The collection a call names does not exist in the store: in memory, not declared; on Couchbase, a query on a missing keyspace
+/// (N1QL error 12003). For a provisioned collection it is a provisioning fault; the account purge expects it for a retired
+/// collection an operator dropped or a new database never had (slice 019 review r1 M4).
+/// </summary>
+public sealed class CollectionNotProvisionedException(string collection, Exception? innerException = null)
+    : InvalidOperationException($"Collection '{collection}' is not provisioned (declare it in a ModuleDescriptor).", innerException)
+{
+    public string Collection { get; } = collection;
+}
+
 /// <summary>Store that must know the provisioned collections (in-memory mirrors Couchbase "collection not found").</summary>
 public interface ICollectionAwareStore
 {

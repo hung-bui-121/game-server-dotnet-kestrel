@@ -531,7 +531,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     {
         if (_collections is not null && !_collections.Contains(key.Collection))
         {
-            throw new InvalidOperationException($"Collection '{key.Collection}' is not provisioned (declare it in a ModuleDescriptor).");
+            throw new CollectionNotProvisionedException(key.Collection);
         }
     }
 

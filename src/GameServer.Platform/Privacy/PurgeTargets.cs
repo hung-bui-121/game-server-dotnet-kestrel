@@ -7,7 +7,7 @@ namespace GameServer.Platform.Privacy;
 
 /// <summary>
 /// Which documents the purge writer may touch and how (FR-019, research R6 refusals), resolved once from the registry's
-/// deletion plan: <c>pa_profile</c> only through completion, <c>pa_*</c> only removed by the player's own key, other
+/// deletion plan and its retired collections: <c>pa_profile</c> only through completion, <c>pa_*</c> only removed by the player's own key, other
 /// collections only with their declared treatment, platform collections never through a module step.
 /// </summary>
 public sealed class PurgeTargets
@@ -16,7 +16,8 @@ public sealed class PurgeTargets
 
     public PurgeTargets(ModuleRegistry registry)
     {
-        _plan = registry.DeletionPlan().ToDictionary(d => d.Collection, StringComparer.Ordinal);
+        // Retired collections keep their treatment where they still exist (slice 019 review r1 M4).
+        _plan = registry.DeletionPlan().Concat(registry.RetiredDeletionPlan()).ToDictionary(d => d.Collection, StringComparer.Ordinal);
         ProfileCollection = registry.GetAggregate(ModuleRegistry.RequiredProfileAggregate).Collection;
         RemovedCollections = _plan.Values
             .Where(d => d.Treatment == DeletionTreatment.Remove && !d.IsPlayerAggregate)

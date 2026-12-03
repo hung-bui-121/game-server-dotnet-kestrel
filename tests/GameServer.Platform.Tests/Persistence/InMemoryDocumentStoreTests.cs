@@ -14,6 +14,18 @@ public sealed class InMemoryStoreConformanceTests : StoreConformanceTests
 /// <summary>Fault injection behaviour specific to the in-memory store.</summary>
 public sealed class InMemoryDocumentStoreFaultTests
 {
+    /// <summary>Slice 019 review r1 M4: a store restricted to its declared collections answers others with the typed exception.</summary>
+    [Fact]
+    public async Task A_reference_query_on_an_undeclared_collection_throws_collection_not_provisioned()
+    {
+        _store.UseCollections(["d"]);
+
+        var missing = await Should.ThrowAsync<CollectionNotProvisionedException>(
+            () => _store.QueryReferencesAsync(new ReferenceQuery("ledger", "playerId", "p1", 10), CancellationToken.None));
+
+        missing.Collection.ShouldBe("ledger");
+    }
+
     private readonly InMemoryDocumentStore _store = new();
     private static readonly TransactionRunOptions Options = new(TimeSpan.FromSeconds(10));
 

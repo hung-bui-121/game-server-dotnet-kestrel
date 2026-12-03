@@ -4,6 +4,7 @@ using Couchbase;
 using Couchbase.Client.Transactions;
 using Couchbase.Client.Transactions.Config;
 using Couchbase.KeyValue;
+using Couchbase.Core.Exceptions.Query;
 using Couchbase.Query;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Commands;
@@ -30,6 +31,9 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     public void UseTransactionOnlyCollections(IReadOnlySet<string> collections) => _transactionOnly = collections;
 
     private const int CasRetries = 5;
+
+    /// <summary>N1QL error code of a statement on a missing keyspace (collection).</summary>
+    private const int KeyspaceNotFoundCode = 12003;
 
     /// <summary>Couchbase reads an expiry of zero as "the document never expires".</summary>
     private static readonly TimeSpan NoExpiry = TimeSpan.Zero;
@@ -271,16 +275,26 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         }
 
         var scope = await connection.GetScopeAsync();
-        var result = await scope.QueryAsync<string>(ReferenceStatement(query), options);
-
         var keys = new List<DocumentKey>();
-        await foreach (var id in result.Rows.WithCancellation(cancellationToken))
+        try
         {
-            keys.Add(new DocumentKey(query.Collection, id));
+            var result = await scope.QueryAsync<string>(ReferenceStatement(query), options);
+            await foreach (var id in result.Rows.WithCancellation(cancellationToken))
+            {
+                keys.Add(new DocumentKey(query.Collection, id));
+            }
+        }
+        catch (CouchbaseException ex) when (IsKeyspaceNotFound(ex))
+        {
+            throw new CollectionNotProvisionedException(query.Collection, ex);
         }
 
         return keys;
     }
+
+    /// <summary>N1QL 12003 "Keyspace not found": the collection the statement names does not exist.</summary>
+    private static bool IsKeyspaceNotFound(CouchbaseException exception) =>
+        exception.Context is IQueryErrorContext { Errors: { } errors } && errors.Any(e => e.Code == KeyspaceNotFoundCode);
 
     /// <summary>
     /// N1QL of <see cref="QueryPageAsync"/>, after a cursor or not (internal for the EXPLAIN checks of the integration tests). Order
