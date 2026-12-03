@@ -49,13 +49,16 @@ public sealed class SaveNoteHandlerTests
 
         outcome.IsOk.ShouldBeFalse();
         outcome.Error!.Name.ShouldBe(code);
-        context.Writes.ShouldBeEmpty();
+        var preview = context.PreviewCommit(outcome);
+        preview.Commits.ShouldBeFalse();
+        preview.Writes.ShouldBeEmpty();
         context.CheckCommit(outcome).ShouldBeEmpty();
     }
 
-    // Consumer guide §5.1: a rejection is the declared ErrorCode on the outcome, not a code string.
+    // Consumer guide §5.1: a rejection is the declared ErrorCode on the outcome, not a code string. What commits is asked of the
+    // preview: Writes is the handler's buffer, which a handler that wrote before rejecting keeps (slice 022, FG-036).
     [Fact]
-    public async Task A_note_that_is_too_long_is_rejected_and_writes_nothing()
+    public async Task A_note_that_is_too_long_is_rejected_and_commits_nothing()
     {
         var context = Context();
 
@@ -63,6 +66,10 @@ public sealed class SaveNoteHandlerTests
 
         outcome.IsOk.ShouldBeFalse();
         outcome.Error.ShouldBe(FixtureErrors.TooLong);
-        context.Writes.ShouldBeEmpty();
+        var preview = context.PreviewCommit(outcome);
+        preview.Commits.ShouldBeFalse();
+        preview.Writes.ShouldBeEmpty();
+        preview.Outbox.ShouldBeEmpty();
+        preview.Claims.ShouldBeEmpty();
     }
 }

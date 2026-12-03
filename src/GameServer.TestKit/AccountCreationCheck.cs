@@ -101,34 +101,35 @@ public sealed partial class CommandContextDouble
     /// (0 expected), then the receipt size (<c>ReceiptMaxBytes</c>) measured with the writer's receipt builder from the creation's
     /// inputs: empty result, SHA-256 of the empty body, the configured actor, player, request id, config version and <c>At</c>.
     /// The receipt is measured only when the run wrote an aggregate, reserved a claim or added an outbox entry (no receipt
-    /// otherwise). Empty when the creation would commit.
+    /// otherwise). Empty when the creation would commit. The violations of <see cref="PreviewAccountCreation"/>.
     /// </summary>
-    public IReadOnlyList<string> CheckAccountCreation()
+    public IReadOnlyList<string> CheckAccountCreation() => PreviewAccountCreation().Violations;
+
+    /// <summary>
+    /// What the account writer would commit for the initializer's run so far (slice 022, FG-035, FG-036): the shape of
+    /// <see cref="PreviewCommit(ICommandOutcome, Func{object, byte[]})"/> with an empty result (<see cref="CommitPreview.ResultBytes"/>
+    /// 0), <see cref="CommitPreview.ReceiptBytes"/> null when the run creates no receipt, and the violations of
+    /// <see cref="CheckAccountCreation"/>. Writes, outbox and claims are filled only when the creation would commit.
+    /// </summary>
+    public CommitPreview PreviewAccountCreation()
     {
         var initializer = _initializer ?? throw new InvalidOperationException(
-            $"The double of command '{Descriptor.Operation}' checks with CheckCommit, not CheckAccountCreation().");
+            $"The double of command '{Descriptor.Operation}' previews with PreviewCommit and checks with CheckCommit, not " +
+            "PreviewAccountCreation() or CheckAccountCreation().");
         var view = View!;
         var inner = _inner!;
         var operation = AccountCreation.InitializerOperation(initializer.Registration.Name);
         var violations = new List<string?>();
-        var writes = new List<ReceiptAggregate>();
-        foreach (var aggregateId in Descriptor.Touches)
-        {
-            if (inner.TryGetNewState(aggregateId, out var json) && CommitRules.ChangesState(_loaded![aggregateId], json))
-            {
-                violations.Add(CommitRules.CheckCreationAggregateSize(operation, _loaded[aggregateId], json, _now));
-                writes.Add(new ReceiptAggregate(aggregateId, _loaded[aggregateId].Rev + 1));
-            }
-        }
-
+        var (writes, sizes) = MeasureWrites((loaded, size) => violations.Add(CommitRules.CheckCreationAggregateSize(operation, loaded.Descriptor, size)));
         violations.Add(CommitRules.CheckAudit(new CommandDescriptor(operation, [], profile: SecurityProfile.Player), view.Outbox));
+        int? receiptBytes = null;
         if (writes.Count > 0 || inner.Claims.Count > 0 || inner.Outbox.Count > 0)
         {
-            var receiptBytes = MeasureReceipt(AccountCreation.Operation, EmptyBodyHash, CoreErrorCodes.Ok, [], writes);
-            violations.Add(CommitRules.CheckCreationReceiptSize(operation, receiptBytes, _commands)?.Line);
+            receiptBytes = MeasureReceipt(AccountCreation.Operation, EmptyBodyHash, CoreErrorCodes.Ok, [], writes);
+            violations.Add(CommitRules.CheckCreationReceiptSize(operation, receiptBytes.Value, _commands)?.Line);
         }
 
-        return violations.OfType<string>().ToArray();
+        return Previewed(violations, [.. inner.Outbox], resultBytes: 0, receiptBytes, sizes);
     }
 
     /// <summary>

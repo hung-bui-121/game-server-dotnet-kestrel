@@ -386,17 +386,23 @@ runner's own context, so every access rule (Touches/Reads, state type, claim lim
 the runner throws. Pass every module whose aggregates the command touches or reads (`new IdentityModule()` for
 `profile`). Configure (`AsPlayer`, `AsGm`, `WithActor`, `At`, `WithConfig`, `WithRequestId`/`WithReceiptId`, `Seed`,
 `SeedClaim`, `WithCommandSettings`) before the handler runs; read `Writes`/`Written<T>`, `Outbox`, `Claims` afterwards.
-`Writes` holds what the runner would write: a `Set` of the loaded (seeded or default) state, or a change set back, is no
-write. `CheckCommit(outcome)` returns what the runner would refuse at commit, with the runner's rules and messages; empty =
-the runner commits:
+`Writes`, `Outbox` and `Claims` are the **handler's buffer for the attempt**: a `Set` of the loaded (seeded or default) state,
+or a change set back, is no write, but a handler that writes and then rejects keeps its writes there — the runner commits the
+buffer only for an OK outcome without violations. `CheckCommit(outcome)` returns what the runner would refuse at commit, with
+the runner's rules and messages; empty = the runner commits. `PreviewCommit(outcome)` / `PreviewCommit(outcome,
+encodeResult)` (slice 022, FG-035, FG-036) answers both questions in one record: `Commits`, `Violations` (= `CheckCommit` of
+the same overload), the `Writes`, `Outbox` (with the runner's `dev_command` entry of a Dev command) and `Claims` that commit
+(empty unless `Commits`), and the sizes the runner stores — `ResultBytes`, `ReceiptBytes` (with the encoder) and `Aggregates`
+(`AggregateId`, `DocumentBytes`, `WarnBytes`, `HardBytes` of every written aggregate). Sizes are reported even when a rule is
+broken; a rejection has none. The double's own `Outbox` is never changed by a preview:
 
 | Check | Done by the double | Note |
 | --- | --- | --- |
 | commit code catalogued and HTTP 200 (API-11) | yes | |
 | GM command exactly one audit, others none (SEC-14) | yes | |
-| written aggregate within its `HardBytes` (runner: `AGGREGATE_TOO_LARGE`, nothing commits) | yes | the runner's envelope `{schemaVersion, rev, updatedAtUtc, state}` (slice 019: no game, environment, player or aggregate id, so the measure does not depend on them) in the aggregate's state format |
-| result within `ResultCompactMaxBytes` (CMD-03, runner: `COMMAND_OUTPUT_TOO_LARGE`, part `result`, nothing commits) | only `CheckCommit(outcome, encodeResult)` | pass the endpoint's encoding, e.g. `r => ToWire((MyResult)r).ToByteArray()`; limits = framework defaults or `WithCommandSettings(...)` |
-| receipt within `ReceiptMaxBytes` (CMD-03, runner: `COMMAND_OUTPUT_TOO_LARGE`, part `receipt`, nothing commits) | only `CheckCommit(outcome, encodeResult)` (0.7.0, FG-016) | measured with the runner's own receipt builder from the configured actor, request id, receipt id, config, `At`, seeded revisions (`Seed(id, state, rev)`), claims and outbox; the request body hash is a 64-character placeholder (same length as the runner's); section 13.4 |
+| written aggregate within its `HardBytes` (runner: `AGGREGATE_TOO_LARGE`, nothing commits) | yes (size: `PreviewCommit(...).Aggregates`) | the runner's envelope `{schemaVersion, rev, updatedAtUtc, state}` (slice 019: no game, environment, player or aggregate id, so the measure does not depend on them) in the aggregate's state format |
+| result within `ResultCompactMaxBytes` (CMD-03, runner: `COMMAND_OUTPUT_TOO_LARGE`, part `result`, nothing commits) | only `CheckCommit(outcome, encodeResult)` / `PreviewCommit(outcome, encodeResult)` (size: `ResultBytes`) | pass the endpoint's encoding, e.g. `r => ToWire((MyResult)r).ToByteArray()`; limits = framework defaults or `WithCommandSettings(...)` |
+| receipt within `ReceiptMaxBytes` (CMD-03, runner: `COMMAND_OUTPUT_TOO_LARGE`, part `receipt`, nothing commits) | only `CheckCommit(outcome, encodeResult)` (0.7.0, FG-016) / `PreviewCommit(outcome, encodeResult)` (size: `ReceiptBytes`) | measured with the runner's own receipt builder from the configured actor, request id, receipt id, config, `At`, seeded revisions (`Seed(id, state, rev)`), claims and outbox; the request body hash is a 64-character placeholder (same length as the runner's); section 13.4 |
 | Touches/Reads, state type, claim limits | while the handler runs | the shared context throws, before any commit check |
 
 From `tests/ConsumerFixture/tests/Fixture.Tests/SaveNoteHandlerTests.cs`:
@@ -429,12 +435,13 @@ public async Task Save_replaces_the_note_and_the_runner_would_commit_it()
 ```
 
 A rejection is the handler's `CommandOutcome<T>.Error` (the declared `ErrorCode` instance), not a `Code` string: the
-string (`"FIXTURE_TOO_LONG"`) exists only on the wire, in `CommandResponse.Code`. A rejected outcome writes nothing (same
-file):
+string (`"FIXTURE_TOO_LONG"`) exists only on the wire, in `CommandResponse.Code`. A rejected outcome commits nothing; assert it
+on the preview, not on `context.Writes` (a handler that grants and then rejects still holds the grant in `Writes`, slice 022
+FG-036; same file):
 
 ```csharp
 [Fact]
-public async Task A_note_that_is_too_long_is_rejected_and_writes_nothing()
+public async Task A_note_that_is_too_long_is_rejected_and_commits_nothing()
 {
     var context = Context();
 
@@ -442,7 +449,11 @@ public async Task A_note_that_is_too_long_is_rejected_and_writes_nothing()
 
     outcome.IsOk.ShouldBeFalse();
     outcome.Error.ShouldBe(FixtureErrors.TooLong);
-    context.Writes.ShouldBeEmpty();
+    var preview = context.PreviewCommit(outcome);
+    preview.Commits.ShouldBeFalse();
+    preview.Writes.ShouldBeEmpty();
+    preview.Outbox.ShouldBeEmpty();
+    preview.Claims.ShouldBeEmpty();
 }
 ```
 
@@ -455,7 +466,7 @@ Time: `ICommandContext.Now` is a `DateTimeOffset`, the server time fixed for the
 loader itself, same `ConfigVersion`).
 
 An account initializer has its own double, `CommandContextDouble.ForAccountInitializer(name, modules…)` with
-`CheckAccountCreation()` (section 13.2).
+`CheckAccountCreation()` and `PreviewAccountCreation()` (section 13.2).
 
 ### 5.2 The game host on its real local flavor — `LocalFlavorFactory<Program>`
 
@@ -1679,7 +1690,9 @@ Rules (checked at startup; one report line per fault, 016/BC-9):
 
 Test it host-free with the kit: `ForAccountInitializer(name, modules…)` runs it behind the account writer's view (system
 actor for `p_test`, touches at their default state, operation `identity.create_account`), and `CheckAccountCreation()`
-returns the writer's rule lines (empty = the creation commits). From
+returns the writer's rule lines (empty = the creation commits); `PreviewAccountCreation()` returns the same lines in a
+`CommitPreview` with what the creation commits and its sizes (`ResultBytes` 0, `ReceiptBytes` null when the creation writes,
+claims and queues nothing, `Aggregates`). From
 `tests/ConsumerFixture/tests/Fixture.Tests/FixtureInitializerTests.cs`:
 
 ```csharp
@@ -1718,7 +1731,7 @@ Command 'identity.create_account (initializer {name})' would store aggregate '{a
 
 Nothing is created and the next login retries. A creation that seeds three aggregates with one grant measured about 1.1 KB
 on `v0.7.0` (zh-pvp-server: 1073 B), well under the default 4096; slice 019 receipts are smaller (no duplicate ids, a smaller
-ledger entry) — re-measure with `CheckAccountCreation()`.
+ledger entry) — re-measure with `PreviewAccountCreation().ReceiptBytes`.
 
 Every new player of a host with an initializer that has effects gets one creation receipt; a test that counts a new
 player's receipts or asserts `rev = 0` on a seeded section changes (016/BC-6).
@@ -1773,7 +1786,8 @@ Which to raise: `ReceiptMaxBytes` when a command adds many outbox entries; `Resu
 (prefer returning less: the result is stored base64url in the receipt and replayed byte-identical). An entry's size depends on
 its payload: on `v0.7.0` the grant ledger entry of the economy module was about 278 bytes in the receipt (at 4096 about 11 of
 them fit, at 16384 about 55); the slice 019 `ledger` analytics event is smaller (no player or actor copy, no null fields).
-Measure your own command's entries with `CheckCommit(outcome, encodeResult)` below instead of assuming a number. Cost: every
+Measure your own command's entries with `PreviewCommit(outcome, encodeResult).ReceiptBytes` below instead of assuming a
+number (no limit trick, no line to parse; slice 022, FG-035). Cost: every
 receipt is stored until `ReceiptRetentionHours` after its commit (with its outbox only until the relay delivered it) and read
 on every replay, so a larger limit means larger receipt documents at commit and more bytes per replay; the maximum (65536)
 keeps a receipt within the 64 KiB document budget.
@@ -1786,8 +1800,10 @@ GameServer:Commands:{SettingName} (PCR platform §22).`) and counts `command_out
 a design bug of the command. Rejection details of every HTTP 200 code reach the client in `CommandResponse.details`
 (module codes too, 016/BC-11): keep them safe to show.
 
-Check it in a unit test instead of measuring on a file store: `CheckCommit(outcome, encodeResult)` measures the receipt with
-the runner's own builder (section 5.1). From `tests/ConsumerFixture/tests/Fixture.Tests/FixtureReceiptSizeTests.cs`:
+Check it in a unit test instead of measuring on a file store: `CheckCommit(outcome, encodeResult)` checks the receipt with
+the runner's own builder and `PreviewCommit(outcome, encodeResult)` reports the measured `ResultBytes`, `ReceiptBytes` and
+aggregate `DocumentBytes` (section 5.1) — record those numbers in the game's PCR. From
+`tests/ConsumerFixture/tests/Fixture.Tests/FixtureReceiptSizeTests.cs`:
 
 ```csharp
 /// <summary>The endpoint's result mapping (<c>FixtureModule.MapPlayerApi</c>): the receipt stores these bytes.</summary>
@@ -1802,6 +1818,13 @@ public async Task A_save_fits_the_default_limits()
 
     outcome.IsOk.ShouldBeTrue();
     context.CheckCommit(outcome, Encode).ShouldBeEmpty();
+
+    // The sizes the runner would store (slice 022, FG-035): no line to parse.
+    var preview = context.PreviewCommit(outcome, Encode);
+    preview.Commits.ShouldBeTrue();
+    preview.ResultBytes.ShouldBe(Encode(outcome.Result!).Length);
+    preview.ReceiptBytes!.Value.ShouldBeLessThanOrEqualTo(new CommandSettings().ReceiptMaxBytes);
+    preview.Aggregates.ShouldHaveSingleItem().AggregateId.ShouldBe(FixtureModuleDefinition.NotesAggregate);
 }
 ```
 

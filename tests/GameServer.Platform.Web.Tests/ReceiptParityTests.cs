@@ -26,7 +26,9 @@ namespace GameServer.Platform.Web.Tests;
 /// Slice 016 T052 (FR-034, SC-005, research R14, VERIFY V7): for the same actor, player, request id, receipt id, config version and
 /// time, the receipt the host stores and the receipt the kit double measures with the runner's builder have the same size (0 bytes
 /// difference): the sample <c>shop.buy</c> and <c>battle.end</c> (full game), a seeding account creation and the sample
-/// initializer's creation (T064).
+/// initializer's creation (T064). Slice 022 T043 (FR-033, SC-003): the kit's size is read from
+/// <c>PreviewCommit(...).ReceiptBytes</c> / <c>PreviewAccountCreation().ReceiptBytes</c> (and the written aggregates' document sizes
+/// from <c>Aggregates</c>); only the Dev command case still parses the <c>CheckCommit</c> line, as a cross-check.
 /// </summary>
 public sealed partial class ReceiptParityTests
 {
@@ -44,6 +46,7 @@ public sealed partial class ReceiptParityTests
         var run = await MeasureAsync(host, player, BuyItemHandler.Operation, request, () => player.BuyAsync(request.ShopItemId, request.Quantity, RequestId));
 
         run.Measured.ShouldBe(run.Stored);
+        run.Aggregates.ShouldNotBeEmpty();
     }
 
     [Fact]
@@ -79,7 +82,11 @@ public sealed partial class ReceiptParityTests
         var initializer = ActivatorUtilities.CreateInstance<StartingStateInitializer>(host.Services);
         (await initializer.InitializeAsync(context)).ShouldBeNull();
 
-        MeasuredBytes(context.CheckAccountCreation()).ShouldBe(stored);
+        var preview = context.PreviewAccountCreation();
+        preview.Commits.ShouldBeTrue(string.Join(" | ", preview.Violations));
+        preview.ReceiptBytes.ShouldBe(stored);
+        preview.ResultBytes.ShouldBe(0);
+        ShouldMatchStoredAggregates(host, login.PlayerId, preview.Aggregates);
     }
 
     /// <summary>Slice 016 T064: the sample initializer <c>sample.starting_gold</c> on a config with <c>account.json</c> (SC-005 sample row).</summary>
@@ -109,12 +116,17 @@ public sealed partial class ReceiptParityTests
         var initializer = ActivatorUtilities.CreateInstance<SampleAccountInitializer>(host.Services);
         (await initializer.InitializeAsync(context)).ShouldBeNull();
 
-        MeasuredBytes(context.CheckAccountCreation()).ShouldBe(stored);
+        var preview = context.PreviewAccountCreation();
+        preview.Commits.ShouldBeTrue(string.Join(" | ", preview.Violations));
+        preview.ReceiptBytes.ShouldBe(stored);
+        ShouldMatchStoredAggregates(host, login.PlayerId, preview.Aggregates);
     }
 
     /// <summary>
     /// Slice 021 review m2: a Dev command's receipt carries the runner's <c>dev_command</c> outbox entry; the double adds the same
-    /// entry, so it measures the stored size, and a limit one byte below it is reported (the entry is about 200 bytes).
+    /// entry, so it measures the stored size, and a limit one byte below it is reported (the entry is about 200 bytes). Slice 022
+    /// FR-033: the one cross-check of the parsed <c>CheckCommit</c> line against <c>PreviewCommit(...).ReceiptBytes</c>; the preview's
+    /// outbox ends with the <c>dev_command</c> entry while the double's own outbox never gets it.
     /// </summary>
     [Fact]
     public async Task A_dev_command_receipt_measures_the_same_in_the_host_and_the_double_with_its_dev_command_entry()
@@ -133,7 +145,7 @@ public sealed partial class ReceiptParityTests
         var stored = ReceiptDocument.SizeOf(json);
         var receipt = ReceiptDocument.FromJson(key, json);
 
-        async Task<IReadOnlyList<string>> CheckAsync(int receiptMaxBytes)
+        async Task<(IReadOnlyList<string> Lines, CommitPreview Preview)> CheckAsync(int receiptMaxBytes)
         {
             var context = CommandContextDouble.Create(CheatGrantHandler.Operation, new IdentityModule(), new EconomyModule(), new CheatModule());
             Configure(context, host, receipt, ActorType.Player);
@@ -143,15 +155,28 @@ public sealed partial class ReceiptParityTests
             var outcome = await registration.InvokeAsync(handler, request, context);
             var outbox = context.Outbox.ToArray();
             var lines = context.CheckCommit(outcome, _ => [1]);
-            context.Outbox.ShouldBe(outbox, "the check measures the dev_command entry on a copy (review r2 m2)");
+            var preview = context.PreviewCommit(outcome, _ => [1]);
+            context.Outbox.ShouldBe(outbox, "the check and the preview measure the dev_command entry on a copy (review r2 m2)");
             context.Outbox.ShouldNotContain(e => e.Payload!["event"]!.GetValue<string>() == "dev_command");
             context.CheckCommit(outcome, _ => [1]).ShouldBe(lines, "a second check measures the same");
-            return lines;
+            preview.Violations.ShouldBe(lines);
+            return (lines, preview);
         }
 
-        MeasuredBytes(await CheckAsync(1)).ShouldBe(stored);
-        (await CheckAsync(stored)).ShouldBeEmpty();
-        MeasuredBytes(await CheckAsync(stored - 1)).ShouldBe(stored);
+        var (lines, preview) = await CheckAsync(1);
+        preview.ReceiptBytes.ShouldBe(stored);
+        MeasuredBytes(lines).ShouldBe(preview.ReceiptBytes!.Value, "the line and the preview come from one measure");
+        preview.Commits.ShouldBeFalse();
+        preview.Outbox.ShouldBeEmpty("a broken rule commits nothing");
+
+        var fits = await CheckAsync(stored);
+        fits.Lines.ShouldBeEmpty();
+        fits.Preview.Commits.ShouldBeTrue();
+        fits.Preview.ReceiptBytes.ShouldBe(stored);
+        fits.Preview.Outbox[^1].Payload!["event"]!.GetValue<string>().ShouldBe("dev_command");
+        json["outbox"]!.AsArray().Count.ShouldBe(fits.Preview.Outbox.Count);
+
+        (await CheckAsync(stored - 1)).Preview.ReceiptBytes.ShouldBe(stored);
     }
 
     /// <summary>
@@ -171,7 +196,7 @@ public sealed partial class ReceiptParityTests
         var longer = new LongerVersionConfig(host.Services.GetRequiredService<IGameConfig>(), "-longer");
         var remeasured = await MeasureDoubleAsync(host, player.PlayerId, BuyItemHandler.Operation, request, run, longer);
 
-        remeasured.ShouldBe(run.Stored + "-longer".Length);
+        remeasured.ReceiptBytes.ShouldBe(run.Stored + "-longer".Length);
     }
 
     private const string RequestId = "3f2a9c1e-7b11-4d2a-9c0d-5e6f7a8b9c0d";
@@ -187,12 +212,27 @@ public sealed partial class ReceiptParityTests
         var response = await send();
         response.Code.ShouldBe("OK");
         var receipt = host.Store.Peek(ReceiptDocument.KeyFor(response.ReceiptId)).ShouldNotBeNull();
-        var run = new Run(ReceiptDocument.FromJson(ReceiptDocument.KeyFor(response.ReceiptId), receipt), before, response.Result.ToByteArray(), ReceiptDocument.SizeOf(receipt), 0);
-        return run with { Measured = await MeasureDoubleAsync(host, player.PlayerId, operation, request, run, host.Services.GetRequiredService<IGameConfig>()) };
+        var run = new Run(ReceiptDocument.FromJson(ReceiptDocument.KeyFor(response.ReceiptId), receipt), before, response.Result.ToByteArray(), ReceiptDocument.SizeOf(receipt), 0, []);
+        var preview = await MeasureDoubleAsync(host, player.PlayerId, operation, request, run, host.Services.GetRequiredService<IGameConfig>());
+        preview.Commits.ShouldBeTrue(string.Join(" | ", preview.Violations));
+        preview.ResultBytes.ShouldBe(run.Result.Length);
+        ShouldMatchStoredAggregates(host, player.PlayerId, preview.Aggregates);
+        return run with { Measured = preview.ReceiptBytes!.Value, Aggregates = preview.Aggregates };
+    }
+
+    /// <summary>Every aggregate the preview measures has exactly the size of the document the host stored for it.</summary>
+    private static void ShouldMatchStoredAggregates(TestHost host, string playerId, IReadOnlyList<AggregateSizePreview> aggregates)
+    {
+        var registry = host.Services.GetRequiredService<ModuleRegistry>();
+        foreach (var aggregate in aggregates)
+        {
+            var key = AggregateDocumentSerializer.KeyFor(registry.GetAggregate(aggregate.AggregateId), playerId);
+            aggregate.DocumentBytes.ShouldBe(ReceiptDocument.SizeOf(host.Store.Peek(key).ShouldNotBeNull()), aggregate.AggregateId);
+        }
     }
 
     /// <summary>Runs the host's handler in the double, configured with the stored receipt's inputs and the state before the command.</summary>
-    private static async Task<int> MeasureDoubleAsync(
+    private static async Task<CommitPreview> MeasureDoubleAsync(
         TestHost host,
         string playerId,
         string operation,
@@ -212,7 +252,7 @@ public sealed partial class ReceiptParityTests
         var registration = host.Services.GetRequiredService<ModuleRegistry>().GetCommand(operation);
         var handler = ActivatorUtilities.CreateInstance(host.Services, registration.HandlerType);
         var outcome = await registration.InvokeAsync(handler, request, context);
-        return MeasuredBytes(context.CheckCommit(outcome, _ => run.Result));
+        return context.PreviewCommit(outcome, _ => run.Result);
     }
 
     /// <summary>
@@ -229,7 +269,7 @@ public sealed partial class ReceiptParityTests
             .WithReceiptId(receipt.ReceiptId)
             .WithConfig(host.Services.GetRequiredService<IGameConfig>())
             .At(receipt.CommittedAt)
-            .WithCommandSettings(new CommandSettings { ReceiptMaxBytes = 1, ResultCompactMaxBytes = 16 * 1024 });
+            .WithCommandSettings(new CommandSettings { ResultCompactMaxBytes = 16 * 1024 });
     }
 
     private static void SeedAt(CommandContextDouble context, LoadedAggregate loaded) =>
@@ -254,7 +294,7 @@ public sealed partial class ReceiptParityTests
         return result;
     }
 
-    /// <summary>The receipt size of the double's line (the double is configured with a 1-byte limit, so the line is always there).</summary>
+    /// <summary>The receipt size parsed from the double's line (the Dev case's cross-check with a 1-byte limit; nowhere else).</summary>
     private static int MeasuredBytes(IReadOnlyList<string> lines)
     {
         var line = lines.ShouldHaveSingleItem();
@@ -267,7 +307,13 @@ public sealed partial class ReceiptParityTests
     private static partial Regex ReceiptBytes();
 
     /// <summary>One command through the host: its stored receipt, the state before it, the encoded result and both sizes.</summary>
-    private sealed record Run(ReceiptDocument Receipt, Dictionary<string, LoadedAggregate> Before, byte[] Result, int Stored, int Measured);
+    private sealed record Run(
+        ReceiptDocument Receipt,
+        Dictionary<string, LoadedAggregate> Before,
+        byte[] Result,
+        int Stored,
+        int Measured,
+        IReadOnlyList<AggregateSizePreview> Aggregates);
 
     /// <summary>The host's config with a longer version label (everything else the same).</summary>
     private sealed class LongerVersionConfig(IGameConfig inner, string suffix) : IGameConfig

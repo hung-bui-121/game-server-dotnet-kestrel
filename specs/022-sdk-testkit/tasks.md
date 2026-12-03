@@ -134,21 +134,45 @@ Checkpoint 2: commit `feat(sdk): login commit semantics per error code (FG-034)`
 
 ## Phase 4 — Kit commit preview (US4, US5, FG-035, FG-036) — parallel with phases 3, 5
 
-- [ ] T040 `CommitPreview` record (TestKit) + `CommandContextDouble.PreviewCommit(outcome)` / `PreviewCommit(outcome,
+- [x] T040 `CommitPreview` record (TestKit) + `CommandContextDouble.PreviewCommit(outcome)` / `PreviewCommit(outcome,
   encodeResult)`; `CommitRules` returns the aggregate document size (helper inside `CommitRules`, research R6); `CheckCommit`
   both overloads rewritten over the preview (FR-030, FR-032, FR-034). Done when: existing `CommandContextDouble` tests green
   unchanged; the double's `Outbox` is unchanged after a preview of a Dev command.
-- [ ] T041 `PreviewAccountCreation()` on the initializer double; `CheckAccountCreation()` over it (FR-031). Done when: existing
+  — `CommitPreview` + `AggregateSizePreview` records in `src/GameServer.TestKit/CommitPreview.cs`. `CommitRules`:
+  `AggregateDocumentBytes(before, json, now)` (the runner's `BuildDocument` size) and `CheckAggregateSize` /
+  `CheckCreationAggregateSize` over a measured size; the byte[] command overload is gone (the double measures once and checks
+  the number). `CheckCommit(...)` = `PreviewCommit(...).Violations`. The Dev `dev_command` entry is added to a copy
+  (`[.. Outbox, entry]`) for every Dev command, so the preview's `Outbox` ends with it while the double's never does. No new
+  internal outside `CommitRules`, so the TestKit allow-list is unchanged. Deviation: one existing test helper changed —
+  `CommandContextDoubleTests.ReceiptBytesAsync` read the size by parsing a 1-byte-limit line; it now reads
+  `PreviewCommit(...).ReceiptBytes` (same assertions, all green).
+- [x] T041 `PreviewAccountCreation()` on the initializer double; `CheckAccountCreation()` over it (FR-031). Done when: existing
   account-creation kit tests green unchanged.
-- [ ] T042 Kit tests (FR-034): grant-then-reject handler → `Commits` false, empty lists, `context.Writes` not empty; OK over
+  — `ResultBytes` 0 (the writer stores no result), `ReceiptBytes` null when the creation writes, claims and queues nothing (no
+  receipt), `Aggregates` per written aggregate. Calling the wrong preview names both calls in the error.
+  `AccountWriterCreationTests` still parses the server's log line: it checks the writer, not a kit size, so it stays.
+- [x] T042 Kit tests (FR-034): grant-then-reject handler → `Commits` false, empty lists, `context.Writes` not empty; OK over
   `HardBytes` / result / receipt limit → `Commits` false, sizes present, lines = `CheckCommit`; Dev command → `Outbox` of the
   preview ends with `dev_command`; rejection → no sizes. Done when: green.
-- [ ] T043 `ReceiptParityTests` read `ReceiptBytes` in all six cases; one test cross-checks it against the parsed line
+  — `CommitPreviewTests` (6): grant-then-reject via `SeedClaim` on the kit probe, OK with every size, over `HardBytes`
+  (`KitSizeModule`), over result / receipt limit, audit-rule violation, wrong-preview error. The Dev case is in
+  `ReceiptParityTests` (it needs the cheat module and the host's stored receipt).
+- [x] T043 `ReceiptParityTests` read `ReceiptBytes` in all six cases; one test cross-checks it against the parsed line
   (FR-033, SC-003). Done when: green on in-memory and File; `MeasuredBytes` used once.
+  — the double is no longer forced to `ReceiptMaxBytes = 1`; the command cases also check `ResultBytes` and that every
+  `Aggregates` size equals the document the host stored; the creation cases use `PreviewAccountCreation()`. The Dev case is the
+  one cross-check (line = `ReceiptBytes`) and checks the preview's last outbox entry is `dev_command` and its outbox count
+  equals the stored receipt's. 6 / 6 on in-memory and on `GAMESERVER_TEST_STORE=File`.
 - [ ] T044 XML doc of `Writes`, `Written<T>`, `Outbox`, `Claims` (FR-035); consumer guide §5.1 table + rejection example,
   §13.2 (`:1637-1639`) and §13.4 (`:1693`, `:1706`) use the preview; ConsumerFixture `SaveNoteHandlerTests` rejection test
   asserts on the preview; TestKit allow-list updated only if a new internal is used (FR-036). Done when: fixture tests and
   `TestKitArchitectureTests` green; guide no longer says a rejection's `Writes` is empty.
+  — XML docs say `Writes`/`Written<T>`/`Outbox`/`Claims` are the handler's buffer and point to `PreviewCommit`. Guide §5.1:
+  buffer paragraph, `PreviewCommit` fields, table size column, rejection example (renamed
+  `A_note_that_is_too_long_is_rejected_and_commits_nothing`, asserts on the preview); §13.2 `PreviewAccountCreation`; §13.4
+  measure with `PreviewCommit(...).ReceiptBytes`, example extended with the sizes (`FixtureReceiptSizeTests`). Allow-list
+  unchanged. Fixture.Tests 44 / 44, Architecture.Tests 99 / 89 / 10, Platform.Web.Tests 1133 / 1129 / 4, Platform.Tests
+  844 / 841 / 3, SampleGame.Tests 312 / 305 / 7.
 
 ## Phase 5 — Interleaved snapshot reads (US6, FG-031) — parallel with phases 3, 4
 

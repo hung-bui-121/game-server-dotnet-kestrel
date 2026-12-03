@@ -342,12 +342,8 @@ public sealed class CommandContextDoubleTests
     private static async Task<IReadOnlyList<string>> CheckFloodAsync(CommandContextDouble context, int padding) =>
         context.CheckCommit(await new OutputModule.FloodHandler().HandleAsync(new OutputRun(padding, string.Empty), context), _ => []);
 
-    /// <summary>The double's receipt size, read from its line with a limit of 1 byte.</summary>
-    private static async Task<int> ReceiptBytesAsync(CommandContextDouble context, int padding)
-    {
-        var line = (await CheckFloodAsync(context.WithCommandSettings(new CommandSettings { ReceiptMaxBytes = 1 }), padding)).ShouldHaveSingleItem();
-        var match = System.Text.RegularExpressions.Regex.Match(line, @"receipt would be (\d+) bytes");
-        match.Success.ShouldBeTrue(line);
-        return int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-    }
+    /// <summary>The double's receipt size (slice 022: read from the commit preview, no longer parsed from a violation line).</summary>
+    private static async Task<int> ReceiptBytesAsync(CommandContextDouble context, int padding) =>
+        context.PreviewCommit(await new OutputModule.FloodHandler().HandleAsync(new OutputRun(padding, string.Empty), context), _ => [])
+            .ReceiptBytes.ShouldNotBeNull();
 }

@@ -18,10 +18,12 @@ namespace GameServer.TestKit;
 /// <summary>
 /// ICommandContext for handler unit tests without host, store or DI (FR-020..FR-026). Wraps the runner's own context, so
 /// every access rule, exception type and message is the runner's. Configure first; the first ICommandContext call freezes
-/// the configuration. Not simulated: transactions, retries, stored receipts and the outbox relay; the receipt size limit is
-/// measured with the runner's receipt builder (<see cref="CheckCommit(ICommandOutcome, Func{object, byte[]})"/>). The double of an
-/// account initializer (<see cref="ForAccountInitializer"/>), <see cref="Seed{TState}(string, TState, long)"/> and the receipt
-/// measure are in AccountCreationCheck.cs.
+/// the configuration. Not simulated: transactions, retries, stored receipts and the outbox relay; what commits and the sizes the
+/// runner stores (result, receipt with the runner's receipt builder, aggregate documents) come from
+/// <see cref="PreviewCommit(ICommandOutcome, Func{object, byte[]})"/>, whose violations are
+/// <see cref="CheckCommit(ICommandOutcome, Func{object, byte[]})"/>. The double of an account initializer
+/// (<see cref="ForAccountInitializer"/>), <see cref="Seed{TState}(string, TState, long)"/> and the receipt measure are in
+/// AccountCreationCheck.cs.
 /// </summary>
 public sealed partial class CommandContextDouble : ICommandContext
 {
@@ -113,15 +115,24 @@ public sealed partial class CommandContextDouble : ICommandContext
         _receiptId ?? ReceiptIds.Compute(_actor.ActorId, _actor.PlayerId ?? string.Empty, Descriptor.Operation, _requestId);
 
     /// <summary>
-    /// Aggregates the runner would write, in first-<c>Set</c> order, each with its latest state. Like the runner, a <c>Set</c> whose
-    /// state equals the loaded (seeded or default) state is no write: setting it unchanged, or changing it back, removes the entry.
+    /// The handler's write buffer for this attempt, in first-<c>Set</c> order, each with its latest state. Like the runner, a
+    /// <c>Set</c> whose state equals the loaded (seeded or default) state is no write: setting it unchanged, or changing it back,
+    /// removes the entry. The runner commits it only for an OK outcome without violations — a handler that writes and then rejects
+    /// keeps its writes here; assert what commits with <see cref="PreviewCommit(ICommandOutcome)"/> (slice 022, FG-036).
     /// </summary>
     public IReadOnlyList<RecordedWrite> Writes => _writes;
 
-    /// <summary>Outbox entries of the runner's context in call order (audit and analytics entries included).</summary>
+    /// <summary>
+    /// The handler's outbox buffer for this attempt, in call order (audit and analytics entries included; never the runner's
+    /// <c>dev_command</c> entry). The runner commits it only for an OK outcome without violations — use
+    /// <see cref="PreviewCommit(ICommandOutcome)"/>.
+    /// </summary>
     public IReadOnlyList<OutboxEntry> Outbox => _inner?.Outbox ?? [];
 
-    /// <summary>Claim markers reserved by the handler, in call order.</summary>
+    /// <summary>
+    /// The claim markers the handler reserved in this attempt, in call order. The runner commits them only for an OK outcome without
+    /// violations — use <see cref="PreviewCommit(ICommandOutcome)"/>.
+    /// </summary>
     public IReadOnlyList<RecordedClaim> Claims => _claims;
 
     public ActorContext Actor => Inner.Actor;
@@ -246,7 +257,10 @@ public sealed partial class CommandContextDouble : ICommandContext
         }
     }
 
-    /// <summary>The latest state the handler set for <paramref name="aggregateId"/>, or null when it never set it.</summary>
+    /// <summary>
+    /// The latest state the handler set for <paramref name="aggregateId"/> in its buffer (<see cref="Writes"/>), or null when it never
+    /// set it. The runner commits it only for an OK outcome without violations — use <see cref="PreviewCommit(ICommandOutcome)"/>.
+    /// </summary>
     public TState? Written<TState>(string aggregateId)
         where TState : class => (TState?)_writes.Find(w => w.AggregateId == aggregateId)?.State;
 
@@ -279,11 +293,7 @@ public sealed partial class CommandContextDouble : ICommandContext
     /// result size and the receipt size are checked only by the overload that takes the result encoder: without the encoded result
     /// there is no receipt to measure.
     /// </summary>
-    public IReadOnlyList<string> CheckCommit(ICommandOutcome outcome)
-    {
-        ArgumentNullException.ThrowIfNull(outcome);
-        return CheckCommit(outcome, resultBytes: null);
-    }
+    public IReadOnlyList<string> CheckCommit(ICommandOutcome outcome) => PreviewCommit(outcome).Violations;
 
     /// <summary>
     /// <see cref="CheckCommit(ICommandOutcome)"/> plus the resultCompact limit (<c>ResultCompactMaxBytes</c>, CMD-03) on the bytes
@@ -294,20 +304,45 @@ public sealed partial class CommandContextDouble : ICommandContext
     /// <c>At</c>, seeded revisions (<see cref="Seed{TState}(string, TState, long)"/>), claims and outbox. Placeholder: the request
     /// body hash (64 characters, as the runner's SHA-256 hex). Same configured values as the host give the same receipt size.
     /// </summary>
-    public IReadOnlyList<string> CheckCommit(ICommandOutcome outcome, Func<object, byte[]> encodeResult)
+    public IReadOnlyList<string> CheckCommit(ICommandOutcome outcome, Func<object, byte[]> encodeResult) =>
+        PreviewCommit(outcome, encodeResult).Violations;
+
+    /// <summary>
+    /// What the runner would commit for <paramref name="outcome"/> (slice 022, FG-036): <see cref="CommitPreview.Commits"/> is true for an
+    /// OK outcome without a <see cref="CheckCommit(ICommandOutcome)"/> violation, and only then are <see cref="CommitPreview.Writes"/>,
+    /// <see cref="CommitPreview.Outbox"/> (with the <c>dev_command</c> entry of a Dev command) and <see cref="CommitPreview.Claims"/>
+    /// filled. A rejection commits nothing even when the handler wrote before rejecting (<see cref="Writes"/> still shows that buffer).
+    /// Reports the stored document size of every written aggregate; result and receipt sizes need the overload with the encoder.
+    /// The double's own <see cref="Outbox"/> is never changed.
+    /// </summary>
+    public CommitPreview PreviewCommit(ICommandOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        return Preview(outcome, resultBytes: null);
+    }
+
+    /// <summary>
+    /// <see cref="PreviewCommit(ICommandOutcome)"/> with the result encoder of <see cref="CheckCommit(ICommandOutcome, Func{object, byte[]})"/>
+    /// (slice 022, FG-035): also reports <see cref="CommitPreview.ResultBytes"/> and <see cref="CommitPreview.ReceiptBytes"/>, measured with
+    /// the runner's receipt builder from the same inputs, so they equal what the host stores for the same configured values; the
+    /// violations are those of that <c>CheckCommit</c> overload. Sizes are reported even when a rule is broken.
+    /// </summary>
+    public CommitPreview PreviewCommit(ICommandOutcome outcome, Func<object, byte[]> encodeResult)
     {
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(encodeResult);
-        return CheckCommit(outcome, outcome.IsOk ? encodeResult(outcome.Result!) : null);
+        return Preview(outcome, outcome.IsOk ? encodeResult(outcome.Result!) : null);
     }
 
-    private string[] CheckCommit(ICommandOutcome outcome, byte[]? resultBytes)
+    /// <summary>The one measuring path of <c>CheckCommit</c> and <c>PreviewCommit</c> (FR-032).</summary>
+    private CommitPreview Preview(ICommandOutcome outcome, byte[]? resultBytes)
     {
         var registration = _registration ?? throw new InvalidOperationException(
-            $"The double of account initializer '{_initializer!.Registration.Name}' checks with CheckAccountCreation(), not CheckCommit.");
+            $"The double of account initializer '{_initializer!.Registration.Name}' previews with PreviewAccountCreation() and checks with " +
+            "CheckAccountCreation(), not PreviewCommit or CheckCommit.");
         if (!outcome.IsOk)
         {
-            return [];
+            return CommitPreview.Rejected;
         }
 
         // The runner's order: code, result size, aggregate sizes (Touches order), audit, receipt size.
@@ -316,27 +351,64 @@ public sealed partial class CommandContextDouble : ICommandContext
             CommitRules.CheckCode(registration, _registry, outcome.Error),
             resultBytes is { } bytes ? CommitRules.CheckResultSize(Descriptor.Operation, bytes.Length, _commands)?.Line : null,
         };
+        var (writes, sizes) = MeasureWrites((loaded, size) => violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, loaded.Descriptor, size)));
+        violations.Add(CommitRules.CheckAudit(Descriptor, Outbox));
+
+        // The runner adds the dev_command record of a Dev command after the audit check and before the receipt (slice 021 FR-006):
+        // a copy holds it, so Outbox keeps what the handler added (021 review r1 m2, r2 m2).
+        IReadOnlyList<OutboxEntry> outbox = Descriptor.Profile == SecurityProfile.Dev ? [.. Outbox, DevCommandEntry()] : [.. Outbox];
+        int? receiptBytes = null;
+        if (resultBytes is not null)
+        {
+            receiptBytes = MeasureReceipt(Descriptor.Operation, BodyHashPlaceholder, outcome.Error ?? CoreErrorCodes.Ok, resultBytes, writes, outbox);
+            violations.Add(CommitRules.CheckReceiptSize(Descriptor.Operation, receiptBytes.Value, _commands)?.Line);
+        }
+
+        return Previewed(violations, outbox, resultBytes?.Length, receiptBytes, sizes);
+    }
+
+    /// <summary>
+    /// The aggregates the runner would write (Touches order) with their receipt revision and stored document size; calls
+    /// <paramref name="check"/> with each measured size.
+    /// </summary>
+    private (List<ReceiptAggregate> Writes, List<AggregateSizePreview> Sizes) MeasureWrites(Action<LoadedAggregate, int> check)
+    {
         var writes = new List<ReceiptAggregate>();
+        var sizes = new List<AggregateSizePreview>();
         foreach (var aggregateId in Descriptor.Touches)
         {
             if (_inner is not null && _inner.TryGetNewState(aggregateId, out var json) && CommitRules.ChangesState(_loaded![aggregateId], json))
             {
-                violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, _loaded[aggregateId], json, _now));
-                writes.Add(new ReceiptAggregate(aggregateId, _loaded[aggregateId].Rev + 1));
+                var loaded = _loaded[aggregateId];
+                var size = CommitRules.AggregateDocumentBytes(loaded, json, _now);
+                check(loaded, size);
+                sizes.Add(new AggregateSizePreview(aggregateId, size, loaded.Descriptor.WarnBytes, loaded.Descriptor.HardBytes));
+                writes.Add(new ReceiptAggregate(aggregateId, loaded.Rev + 1));
             }
         }
 
-        violations.Add(CommitRules.CheckAudit(Descriptor, Outbox));
-        if (resultBytes is not null)
-        {
-            // The runner adds the dev_command record of a Dev command after the audit check and before the receipt (slice 021
-            // FR-006): the receipt is measured with that entry, on a copy, so Outbox keeps what the handler added (review r1 m2, r2 m2).
-            IReadOnlyList<OutboxEntry> outbox = Descriptor.Profile == SecurityProfile.Dev ? [.. Outbox, DevCommandEntry()] : Outbox;
-            var receiptBytes = MeasureReceipt(Descriptor.Operation, BodyHashPlaceholder, outcome.Error ?? CoreErrorCodes.Ok, resultBytes, writes, outbox);
-            violations.Add(CommitRules.CheckReceiptSize(Descriptor.Operation, receiptBytes, _commands)?.Line);
-        }
+        return (writes, sizes);
+    }
 
-        return violations.OfType<string>().ToArray();
+    /// <summary>The preview of an OK run: the committed lists only when no rule line was found; sizes always.</summary>
+    private CommitPreview Previewed(
+        List<string?> violations,
+        IReadOnlyList<OutboxEntry> outbox,
+        int? resultBytes,
+        int? receiptBytes,
+        List<AggregateSizePreview> sizes)
+    {
+        string[] lines = [.. violations.OfType<string>()];
+        var commits = lines.Length == 0;
+        return new CommitPreview(
+            commits,
+            lines,
+            commits ? [.. _writes] : [],
+            commits ? outbox : [],
+            commits ? [.. _claims] : [],
+            resultBytes,
+            receiptBytes,
+            sizes);
     }
 
     private CommandContext Inner => _inner ??= CreateInner();

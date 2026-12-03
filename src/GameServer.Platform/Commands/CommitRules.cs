@@ -79,38 +79,45 @@ internal static class CommitRules
     internal static bool ExceedsHardBytes(PlayerAggregateDescriptor aggregate, int documentBytes) => documentBytes > aggregate.HardBytes;
 
     /// <summary>
-    /// <see cref="ExceedsHardBytes"/> for the document the runner would store for <paramref name="newStateJson"/> (same envelope,
-    /// next revision).
+    /// <see cref="ExceedsHardBytes"/> for a command: <paramref name="documentBytes"/> is the size of the document the runner would
+    /// store, measured with <see cref="AggregateDocumentBytes"/> (the test kit's commit preview reports that size and checks it with
+    /// this rule, slice 022 FR-032).
     /// </summary>
-    internal static string? CheckAggregateSize(string operation, LoadedAggregate before, byte[] newStateJson, DateTimeOffset now) =>
+    internal static string? CheckAggregateSize(string operation, PlayerAggregateDescriptor aggregate, int documentBytes) =>
         CheckAggregateSize(
             operation,
-            before,
-            newStateJson,
-            now,
+            aggregate,
+            documentBytes,
             $"the runner rejects the command with {CoreErrorCodes.AggregateTooLarge.Name} and nothing commits");
 
     /// <summary>
-    /// <see cref="CheckAggregateSize(string, LoadedAggregate, byte[], DateTimeOffset)"/> for an aggregate an account initializer
+    /// <see cref="CheckAggregateSize(string, PlayerAggregateDescriptor, int)"/> for an aggregate an account initializer
     /// wrote, which is no command rejection: the account writer refuses the creation and the login answers <c>INTERNAL</c> (D15;
     /// T082 round 2, the receipt line's wording).
     /// </summary>
     internal static string? CheckCreationAggregateSize(string operation, LoadedAggregate before, byte[] newStateJson, DateTimeOffset now) =>
+        CheckCreationAggregateSize(operation, before.Descriptor, AggregateDocumentBytes(before, newStateJson, now));
+
+    /// <summary><see cref="CheckCreationAggregateSize(string, LoadedAggregate, byte[], DateTimeOffset)"/> for a measured size.</summary>
+    internal static string? CheckCreationAggregateSize(string operation, PlayerAggregateDescriptor aggregate, int documentBytes) =>
         CheckAggregateSize(
             operation,
-            before,
-            newStateJson,
-            now,
+            aggregate,
+            documentBytes,
             $"the account writer refuses the creation and the login answers {CoreErrorCodes.Internal.Name}");
 
-    private static string? CheckAggregateSize(string operation, LoadedAggregate before, byte[] newStateJson, DateTimeOffset now, string consequence)
-    {
-        var (_, size) = AggregateDocumentSerializer.BuildDocument(before, newStateJson, before.Rev + 1, now);
-        return ExceedsHardBytes(before.Descriptor, size)
-            ? $"Command '{operation}' would store aggregate '{before.Descriptor.AggregateId}' as {size} bytes; its HardBytes is " +
-              $"{before.Descriptor.HardBytes}: {consequence}. Fix: keep the state smaller or split it into another aggregate."
+    /// <summary>
+    /// Size of the document the runner (and the account writer) stores for <paramref name="newStateJson"/>: the same envelope at the
+    /// next revision, stamped <paramref name="now"/>.
+    /// </summary>
+    internal static int AggregateDocumentBytes(LoadedAggregate before, byte[] newStateJson, DateTimeOffset now) =>
+        AggregateDocumentSerializer.BuildDocument(before, newStateJson, before.Rev + 1, now).SizeBytes;
+
+    private static string? CheckAggregateSize(string operation, PlayerAggregateDescriptor aggregate, int size, string consequence) =>
+        ExceedsHardBytes(aggregate, size)
+            ? $"Command '{operation}' would store aggregate '{aggregate.AggregateId}' as {size} bytes; its HardBytes is " +
+              $"{aggregate.HardBytes}: {consequence}. Fix: keep the state smaller or split it into another aggregate."
             : null;
-    }
 
     /// <summary>
     /// CMD-03 (FG-016): the encoded result is stored in the receipt as resultCompact and must fit

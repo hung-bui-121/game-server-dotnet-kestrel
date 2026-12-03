@@ -37,6 +37,13 @@ public sealed class FixtureReceiptSizeTests
 
         outcome.IsOk.ShouldBeTrue();
         context.CheckCommit(outcome, Encode).ShouldBeEmpty();
+
+        // The sizes the runner would store (slice 022, FG-035): no line to parse.
+        var preview = context.PreviewCommit(outcome, Encode);
+        preview.Commits.ShouldBeTrue();
+        preview.ResultBytes.ShouldBe(Encode(outcome.Result!).Length);
+        preview.ReceiptBytes!.Value.ShouldBeLessThanOrEqualTo(new CommandSettings().ReceiptMaxBytes);
+        preview.Aggregates.ShouldHaveSingleItem().AggregateId.ShouldBe(FixtureModuleDefinition.NotesAggregate);
     }
 
     [Fact]
