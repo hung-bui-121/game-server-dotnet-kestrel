@@ -291,15 +291,16 @@ public abstract class AccountPurgeTests
     /// <summary>
     /// Slice 019 review r1 M4: a database upgraded from <c>v0.7.0</c> keeps its <c>ledger</c> collection (provisioning reports it
     /// unused, never drops it), whose documents hold the player id and the <c>v0.7.0</c> external reference; the purge still
-    /// anonymizes them under the account's anonymous id. Without the collection (every other test here) the step finds nothing.
+    /// anonymizes them under the account's anonymous id. Review r2 m5: the in-memory and File stores know the retired collection
+    /// without any test setup (before, the store refused it and the purge skipped the step). Without documents in it (every other
+    /// test here) the step finds nothing.
     /// </summary>
     [Fact]
     public async Task A_ledger_document_left_by_v070_is_anonymized_by_the_purge()
     {
         await using var host = await StartAsync();
         var (player, token) = await host.NewPlayerAsync();
-        var registry = host.Services.GetRequiredService<ModuleRegistry>();
-        host.Store.UseCollections([.. registry.RequiredCollections(), "ledger"]);
+        host.Services.GetRequiredService<ModuleRegistry>().RequiredCollections().ShouldNotContain("ledger");
         var ledgerKey = new DocumentKey("ledger", "ledger::v070-entry");
         host.Store.Seed(ledgerKey, new JsonObject
         {

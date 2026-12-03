@@ -361,7 +361,7 @@ public static class GameServerApplicationExtensions
                     "Fix: set GameServer:Store=Couchbase and the Couchbase settings; the InMemory and File stores are for Development/Test only (FR-007).");
             }
 
-            (store as ICollectionAwareStore)?.UseCollections(registry.RequiredCollections());
+            (store as ICollectionAwareStore)?.UseCollections(registry.KnownCollections());
             var transactionOnly = registry.TransactionOnlyCollections();
             (store as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);
             (services.GetService<IKeyValueStore>() as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);

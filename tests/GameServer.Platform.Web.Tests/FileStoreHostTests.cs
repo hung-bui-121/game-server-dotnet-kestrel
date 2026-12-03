@@ -1,6 +1,10 @@
+using System.Net;
 using System.Text.Json.Nodes;
 using GameServer.Aggregates;
+using GameServer.Modules.Identity;
 using GameServer.Modules.Identity.Protocol.V1;
+using GameServer.Platform.Jobs;
+using GameServer.Platform.Persistence;
 using GameServer.Platform.Testing;
 using GameServer.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
@@ -95,6 +99,56 @@ public sealed class FileStoreHostTests : IDisposable
         }
 
         Directory.Exists(folder).ShouldBeFalse();
+    }
+
+    /// <summary>
+    /// Slice 019 review r2 m5: a File store folder written by <c>v0.7.0</c> still holds <c>ledger</c> document files (a retired
+    /// collection, never provisioned). The store loads them (it knows the retired collection) and the purge anonymizes them on
+    /// disk. Before, the loader ignored the folder of the undeclared collection and the purge skipped the step: the player id stayed
+    /// in the files.
+    /// </summary>
+    [Fact]
+    public async Task A_v070_ledger_file_is_loaded_and_anonymized_on_disk_by_the_purge()
+    {
+        LoginResponse login;
+        using (var fileStore = NewStore())
+        {
+            await using var host = await StartAsync(fileStore);
+            login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        }
+
+        var ledgerFile = Path.Combine(_folder, "g_test", "ledger", "v070-entry.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(ledgerFile)!);
+        var v070Document = new JsonObject
+        {
+            ["key"] = "v070-entry",
+            ["expiresAtUtc"] = null,
+            ["content"] = new JsonObject
+            {
+                ["entryId"] = "v070-entry",
+                ["kind"] = "ledger",
+                ["receiptId"] = "v070-receipt",
+                ["playerId"] = login.PlayerId,
+                ["actorId"] = login.PlayerId,
+                ["committedAtUtc"] = "2026-01-01T00:00:00.000Z",
+                ["payload"] = new JsonObject { ["resource"] = "gems", ["delta"] = 100 },
+            },
+        };
+        await File.WriteAllTextAsync(ledgerFile, v070Document.ToJsonString());
+
+        using var restarted = NewStore();
+        await using var second = await StartAsync(restarted);
+        restarted.Store.Peek(new DocumentKey("ledger", "v070-entry")).ShouldNotBeNull()["playerId"]!.GetValue<string>().ShouldBe(login.PlayerId);
+        (await second.BearerClient(login.SessionToken).PostProtobufAsync(IdentityModule.DeleteAccountRoute, new RequestAccountDeletionRequest(), ProtobufHttp.NewRequestId()))
+            .StatusCode.ShouldBe(HttpStatusCode.OK);
+        _clock.Advance(TimeSpan.FromDays(DeletionSettings.MaxGraceDays) + TimeSpan.FromSeconds(1));
+
+        (await second.Services.GetRequiredService<LeaseJobRunner>().RunOnceAsync(AccountPurgeJob.JobName, CancellationToken.None)).ShouldBe(JobRunResult.Completed);
+
+        var onDisk = JsonNode.Parse(await File.ReadAllTextAsync(ledgerFile))!["content"]!.AsObject();
+        onDisk["playerId"]!.GetValue<string>().ShouldNotBe(login.PlayerId);
+        onDisk["actorId"]!.GetValue<string>().ShouldBe(onDisk["playerId"]!.GetValue<string>());
+        onDisk.ToJsonString().ShouldNotContain(login.PlayerId);
     }
 
     /// <summary>The <c>key</c> of every counter document file (one file per document).</summary>

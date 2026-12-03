@@ -84,7 +84,9 @@ bằng anonymous id, marker vẫn chặn cấp lại. Từ slice 019 economy kh�
 **retired** `(ledger, Anonymize)` có bước verify (review r1 M4): database provision bởi `v0.7.0` còn document ledger mang player
 id tới khi người vận hành drop collection. Mục này không phải collection bắt buộc: `--provision` không tạo collection hay index
 cho nó; database không có collection (mới, hoặc đã drop) → reference query ném `CollectionNotProvisionedException` (Couchbase
-N1QL 12003) và purge bỏ qua bước. Record analytics `ledger` nằm ngoài purge — người vận hành xử lý yêu cầu xoá với file
+N1QL 12003) và purge bỏ qua bước. Store in-memory/File biết các collection retired (`ModuleRegistry.KnownCollections()`, review
+r2 m5): thư mục File store do `v0.7.0` ghi có file `ledger` được nạp và purge anonymize chúng (trước đó loader bỏ qua thư mục
+collection không khai báo và purge bỏ bước). Record analytics `ledger` nằm ngoài purge — người vận hành xử lý yêu cầu xoá với file
 analytics theo `docs/guides/analytics.md` mục 8.
 `economy.adjust` trên player đang chờ xoá/đang purge → 404 (`IGmTargetValidator`).
 

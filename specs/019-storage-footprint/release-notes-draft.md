@@ -88,7 +88,10 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   `(ledger, Anonymize)` with its verify step (`RetiredCollections.All`, `ModuleRegistry.RetiredDeletionPlan()`). It is not a
   required collection: provisioning creates neither the collection nor an index for it (and still reports an existing one
   unused). On a database without it (new, or dropped), the reference query fails with the new
-  `CollectionNotProvisionedException` (Couchbase N1QL 12003; in-memory/File: undeclared collection) and the purge skips the step.
+  `CollectionNotProvisionedException` (Couchbase N1QL 12003) and the purge skips the step. The in-memory and File stores know
+  the retired collections (`ModuleRegistry.KnownCollections()`, review r2 m5): a File store folder written by `v0.7.0` has its
+  `ledger` files loaded and anonymized by the purge (before, the loader ignored the undeclared folder and the step was skipped);
+  without such files the step finds nothing.
 - **Compatibility consumer:** `LegacyLedgerOutboxConsumer` delivers `ledger` outbox entries of `v0.7.0` receipts still pending
   across the upgrade as the `ledger` event (same entry id, so the same event id on retry); a `v0.7.0` external reference
   becomes its digest `h:{first 32 hex of SHA-256}`. Remove it once no such receipt can be pending.

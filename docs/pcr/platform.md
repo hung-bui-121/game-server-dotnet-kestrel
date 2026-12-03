@@ -2030,6 +2030,8 @@ PCR identity; route GM: PCR gm. Số đo trước/sau: `specs/019-storage-footpr
 - `InMemoryDocumentStore` (cả File) xoá entry đã hết hạn, tối đa một lần mỗi phút thời gian store, lúc ghi; File ghi việc xoá
   xuống đĩa (review r1 m6). Test dùng fake clock nên vẫn tất định.
 - Collection `ledger` của database cũ: `--provision` không tạo, báo `unused`, không xoá; purge vẫn anonymize (PCR economy).
+  In-memory/File nhận `ModuleRegistry.KnownCollections()` = `RequiredCollections()` + collection retired (review r2 m5): file
+  `ledger` của thư mục File store cũ được nạp và purge xử lý; provision chỉ dùng `RequiredCollections()`.
 
 ### Document framework khác (FR-023)
 

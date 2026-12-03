@@ -55,6 +55,15 @@ public sealed partial class ModuleRegistry
     public IReadOnlyDictionary<string, AggregateStateStorage> AggregateStates() =>
         Aggregates.Values.ToDictionary(a => a.Collection, a => new AggregateStateStorage(a.StateType, a.StateFormat), StringComparer.Ordinal);
 
+    /// <summary>
+    /// Collections a development store (in-memory, File) accepts: <see cref="RequiredCollections"/> and the
+    /// <see cref="RetiredCollections"/> (slice 019 review r2 m5), so documents an earlier version left in a retired collection (a File
+    /// store folder written by <c>v0.7.0</c>) are loaded and the purge still treats them, as it does on Couchbase where the operator
+    /// kept the collection. Provisioning uses <see cref="RequiredCollections"/> only: nothing creates a retired collection.
+    /// </summary>
+    public IReadOnlyList<string> KnownCollections() =>
+        RequiredCollections().Concat(RetiredCollections.All.Select(r => r.Name)).Distinct(StringComparer.Ordinal).ToArray();
+
     /// <summary>Collections to provision: platform collections, every <c>pa_*</c>, module collections and projection targets (DAT-07).</summary>
     public IReadOnlyList<string> RequiredCollections() =>
         new[]
