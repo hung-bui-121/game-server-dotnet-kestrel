@@ -95,6 +95,15 @@ public sealed class IapPurchaseHandler(
         var orderId = string.IsNullOrEmpty(purchase.OrderId) ? null : purchase.OrderId;
         var state = context.Get<IapState>(IapAggregates.Iap);
         var grants = await IapGrantResolution.ResolveAsync(grantResolver, resources, purchase, catalogGrants, context, state);
+        if (IapGrantLimits.OverCap(grants, resources) is { } over)
+        {
+            // Review r1 M1: grants that cannot fit even from a zero balance could never be delivered. Parking would keep the money and
+            // the claim for nothing, so nothing commits: the client does not acknowledge and the store refunds or presents it again.
+            // Unreachable with a validated iap.json and resolver (both refuse such totals); kept for handlers built from other catalogs.
+            _reporter.PurchaseNeverFits(context.Actor.PlayerId ?? string.Empty, purchase.Store, purchase.ProductId, transactionId, over.Resource, over.Total, over.MaxQuantity);
+            return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.QuantityLimitExceeded);
+        }
+
         IapPurchaseResult result;
         ErrorCode? code = null;
         if (EconomyOperations.Fits(context, resources, grants.Select(g => (g.Resource, g.Quantity))))

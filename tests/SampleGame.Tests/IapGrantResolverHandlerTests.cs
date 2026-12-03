@@ -126,7 +126,26 @@ public sealed class IapGrantResolverHandlerTests
         { "quantity 0 of 'gem' (allowed 1..1000)", [new IapGrant("gem", 0)] },
         { "quantity -5 of 'gem' (allowed 1..1000)", [new IapGrant("gem", -5)] },
         { "quantity 11 of 'sword' (allowed 1..10)", [new IapGrant("gem", 1), new IapGrant("sword", 11)] },
+
+        // Review r1 M1: each line fits, the total of one resource does not; it could never be delivered, so it is not parked either.
+        { "grants of 'gem' adding up to 1200 (maxQuantity 1000)", [new IapGrant("gold", 1), new IapGrant("gem", 600), new IapGrant("gem", 600)] },
+
+        // Review r1 m3: the list is bounded.
+        { $"{IapGrantRequest.MaxGrants + 1} grants (at most {IapGrantRequest.MaxGrants})", [.. Enumerable.Repeat(new IapGrant("gold", 1), IapGrantRequest.MaxGrants + 1)] },
     };
+
+    [Fact]
+    public async Task The_most_grants_and_a_total_at_the_cap_are_accepted()
+    {
+        _probe.Answer = [.. Enumerable.Repeat(new IapGrant("gold", 1), IapGrantRequest.MaxGrants - 2), new IapGrant("gem", 400), new IapGrant("gem", 600)];
+        var context = Purchase();
+
+        var outcome = await Handler().HandleAsync(Valid("t7b"), context);
+
+        outcome.Error.ShouldBeNull();
+        outcome.Result!.Granted.Count.ShouldBe(IapGrantRequest.MaxGrants);
+        context.PreviewCommit(outcome).Commits.ShouldBeTrue();
+    }
 
     [Theory]
     [MemberData(nameof(InvalidAnswers))]

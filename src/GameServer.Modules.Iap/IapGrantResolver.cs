@@ -15,15 +15,23 @@ namespace GameServer.Modules.Iap;
 public interface IIapGrantResolver
 {
     /// <summary>
-    /// The grants of <paramref name="request"/>: null keeps <see cref="IapGrantRequest.CatalogGrants"/>; otherwise a non-empty list of
-    /// known resources with quantities from 1 to the resource's <c>maxQuantity</c>. Anything else is a programming error: the purchase
+    /// The grants of <paramref name="request"/>: null keeps <see cref="IapGrantRequest.CatalogGrants"/>; otherwise 1 to
+    /// <see cref="IapGrantRequest.MaxGrants"/> grants of known resources, each quantity at least 1 and the quantities of one resource
+    /// adding up to at most its <c>maxQuantity</c> (more could never be delivered). Anything else is a programming error: the purchase
     /// fails with <c>INTERNAL</c> and nothing commits.
     /// </summary>
     ValueTask<IReadOnlyList<IapGrant>?> ResolveAsync(IapGrantRequest request, IIapGrantContext context);
 }
 
 /// <summary>The verified purchase and the grants <c>iap.json</c> configures for its product (the product must be configured, FR-043).</summary>
-public sealed record IapGrantRequest(VerifiedPurchase Purchase, IReadOnlyList<IapGrant> CatalogGrants);
+public sealed record IapGrantRequest(VerifiedPurchase Purchase, IReadOnlyList<IapGrant> CatalogGrants)
+{
+    /// <summary>
+    /// Most grants a resolver may return (review r1 m3): the list is kept in a parked entry and in the command result, so it is
+    /// bounded like the rest of the player's state. More answers <c>INTERNAL</c>.
+    /// </summary>
+    public const int MaxGrants = 32;
+}
 
 /// <summary>
 /// Read-only view of the purchase's command context (FR-040): no write, claim or outbox member. <see cref="Get{TState}"/> reads
@@ -110,7 +118,8 @@ internal static class IapGrantResolution
             // commits, the claim stays free and the client must not acknowledge (the store presents the purchase again).
             throw new InvalidOperationException(
                 $"IAP grant resolver {resolver.GetType().FullName} returned {problem} for '{purchase.Store}:{purchase.ProductId}'. Fix: return " +
-                "null for the iap.json grants, or a non-empty list of resources.json resources with quantities from 1 to their maxQuantity (FR-046).");
+                $"null for the iap.json grants, or 1 to {IapGrantRequest.MaxGrants} grants of resources.json resources whose quantities, added up " +
+                "per resource, are from 1 to its maxQuantity (FR-046).");
         }
 
         return grants;
@@ -121,6 +130,11 @@ internal static class IapGrantResolution
         if (grants.Length == 0)
         {
             return "an empty grant list";
+        }
+
+        if (grants.Length > IapGrantRequest.MaxGrants)
+        {
+            return $"{grants.Length} grants (at most {IapGrantRequest.MaxGrants})";
         }
 
         foreach (var grant in grants)
@@ -141,6 +155,9 @@ internal static class IapGrantResolution
             }
         }
 
-        return null;
+        // Review r1 M1: grants of one resource adding up past its maxQuantity could never be delivered, so they are not parked either.
+        return IapGrantLimits.OverCap(grants, resources) is { } over
+            ? $"grants of '{over.Resource}' adding up to {over.Total} (maxQuantity {over.MaxQuantity})"
+            : null;
     }
 }

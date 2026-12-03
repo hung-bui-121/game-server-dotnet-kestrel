@@ -23,8 +23,9 @@ public sealed record IapDeliverParkedResult(IReadOnlyList<DeliveredPurchase> Del
 /// <summary>
 /// <c>iap.deliver_parked</c> (Player, slice 023 FR-006, FR-007): for each parked entry in order, grants all of it when it fits now
 /// (<see cref="EconomyOperations.Fits"/>) with the ledger source of its purchase (<c>iap</c>, the payment's transaction id, the order id)
-/// and removes it; an entry that does not fit stays and never blocks a later one. An entry naming a resource missing from the catalog
-/// is kept and reported. Always OK, an empty delivery included; no second <c>payment</c> record.
+/// and removes it; an entry that does not fit stays and never blocks a later one. An entry naming a resource missing from the catalog,
+/// or whose grants of one resource add up to more than its maxQuantity now, is kept and reported (support discards it after a refund).
+/// Always OK, an empty delivery included; no second <c>payment</c> record.
 /// </summary>
 public sealed class IapDeliverParkedHandler(ResourceCatalog resources, IIapReporter? reporter = null)
     : ICommandHandler<IapDeliverParkedCommand, IapDeliverParkedResult>
@@ -47,6 +48,14 @@ public sealed class IapDeliverParkedHandler(ResourceCatalog resources, IIapRepor
             if (entry.Grants.FirstOrDefault(g => resources.Find(g.Resource) is null) is { } unknown)
             {
                 _reporter.ParkedResourceUnknown(context.Actor.PlayerId ?? string.Empty, entry.Id, unknown.Resource);
+                kept.Add(entry);
+                continue;
+            }
+
+            // Review r1 M1: a cap lowered after the purchase was parked. Kept (never discarded automatically) and reported in every run.
+            if (IapGrantLimits.OverCap(entry.Grants, resources) is { } over)
+            {
+                _reporter.ParkedNeverFits(context.Actor.PlayerId ?? string.Empty, entry.Id, over.Resource, over.Total, over.MaxQuantity);
                 kept.Add(entry);
                 continue;
             }

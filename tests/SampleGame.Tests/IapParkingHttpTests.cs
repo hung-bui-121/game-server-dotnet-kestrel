@@ -1,4 +1,7 @@
 using System.Diagnostics.Metrics;
+using System.Text.Json.Nodes;
+using GameServer.Platform.LocalStore;
+using GameServer.Platform.Testing;
 using GameServer.Modules.Iap;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
@@ -135,6 +138,54 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
         IapLedger(player).Count.ShouldBe(1);
     }
 
+    /// <summary>
+    /// Review r1 M1: a purchase parked under one <c>resources.json</c> can exceed a cap lowered later. Delivery keeps it (never
+    /// discarded automatically), logs a warning naming the entry and counts it in every run, so support can refund and discard it.
+    /// </summary>
+    [Fact]
+    public async Task An_entry_over_a_cap_lowered_after_parking_is_kept_warned_and_counted_in_every_delivery()
+    {
+        using var listener = new MeterListener();
+        var counted = 0L;
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == IapMetrics.MeterName && instrument.Name == "iap_parked_never_fits_total")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref counted, value));
+        listener.Start();
+        using var before = new SeededConfig();
+        before.With("iap.json", Edited(before, "iap.json", json => json["products"]!["google:swords_5"] = JsonNode.Parse("""{"grants": [{"resource": "sword", "quantity": 5}]}""")));
+        using var after = new SeededConfig();
+        after.With("resources.json", Edited(after, "resources.json", json =>
+            json["resources"]!.AsArray().Single(r => r!["id"]!.GetValue<string>() == "sword")!["maxQuantity"] = 4));
+        var clock = new FakeClock();
+        var store = new InMemoryDocumentStore(clock);
+        await using var parking = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = before.Path, store, clock);
+        await using var lowered = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = after.Path, store, clock);
+        var (player, token) = await parking.NewPlayerAsync();
+        (await player.CheatAsync("sword", SwordCap)).Code.ShouldBe("OK");
+        var parked = IapWire.IapPurchaseResult.Parser.ParseFrom((await player.IapAsync("google", "swords_5", "valid:lowered-1")).Result).ParkedId;
+        var onLowered = player.On(lowered, token);
+
+        for (var run = 1; run <= 2; run++)
+        {
+            var delivery = IapWire.IapDeliverParkedResult.Parser.ParseFrom((await DeliverAsync(onLowered, Guid.NewGuid().ToString())).Result);
+            delivery.Delivered.ShouldBeEmpty();
+            delivery.Remaining.ShouldBe(1);
+            Interlocked.Read(ref counted).ShouldBe(run, "counted in every delivery run");
+        }
+
+        (await IapStateAsync(onLowered)).Parked.ShouldHaveSingleItem().Id.ShouldBe(parked);
+        var warnings = lowered.LogEntries.Where(e => e.Message.StartsWith($"iap.deliver_parked kept parked purchase {parked}", StringComparison.Ordinal)).ToList();
+        warnings.Count.ShouldBe(2);
+        warnings.ShouldAllBe(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+        warnings[0].Message.ShouldContain(player.PlayerId);
+        warnings[0].Message.ShouldContain("it grants 5 'sword', more than its maxQuantity 4 now");
+    }
+
     /// <summary>T013 (FR-005): the 21st purchase over a cap keeps today's rejection, commits nothing, logs an error and counts.</summary>
     [Fact]
     public async Task A_purchase_over_the_cap_with_a_full_parked_list_is_rejected_logged_and_counted()
@@ -173,6 +224,13 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
         line.Message.ShouldNotContain("secret-token-21");
     }
 
+    private static string Edited(SeededConfig config, string file, Action<JsonNode> edit)
+    {
+        var json = JsonNode.Parse(File.ReadAllText(Path.Combine(config.BasePath, file)))!;
+        edit(json);
+        return json.ToJsonString();
+    }
+
     private static Task<CommandResponse> DeliverAsync(GamePlayer player, string requestId) =>
         player.CommandAsync(IapModule.DeliverParkedRoute, new IapWire.IapDeliverParkedRequest(), requestId);
 
@@ -182,6 +240,8 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
     private List<System.Text.Json.Nodes.JsonObject> Payments(GamePlayer player) =>
         [.. _host.Analytics.OfEvent(IapAnalytics.Payment.Name).Where(d => d["userID"]?.GetValue<string>() == player.PlayerId)];
 
-    private List<System.Text.Json.Nodes.JsonObject> IapLedger(GamePlayer player) =>
-        [.. _host.Ledger(player.PlayerId).Where(d => d["sourceType"]!.GetValue<string>() == IapPurchaseHandler.LedgerSourceType)];
+    private List<System.Text.Json.Nodes.JsonObject> IapLedger(GamePlayer player) => IapLedger(_host, player);
+
+    private static List<System.Text.Json.Nodes.JsonObject> IapLedger(TestHost host, GamePlayer player) =>
+        [.. host.Ledger(player.PlayerId).Where(d => d["sourceType"]!.GetValue<string>() == IapPurchaseHandler.LedgerSourceType)];
 }

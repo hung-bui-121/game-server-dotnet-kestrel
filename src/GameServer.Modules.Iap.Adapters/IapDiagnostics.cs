@@ -10,15 +10,27 @@ public sealed class IapMetrics : IDisposable
 
     private readonly Meter _meter = new(MeterName);
     private readonly Counter<long> _parkingFull;
+    private readonly Counter<long> _purchaseNeverFits;
+    private readonly Counter<long> _parkedNeverFits;
 
     public IapMetrics()
     {
         _parkingFull = _meter.CreateCounter<long>(
             "iap_parking_full_total",
             description: "Paid purchases rejected because they did not fit and the parked list was full (QUANTITY_LIMIT_EXCEEDED)");
+        _purchaseNeverFits = _meter.CreateCounter<long>(
+            "iap_purchase_never_fits_total",
+            description: "Paid purchases rejected because their grants of one resource exceed its maxQuantity (QUANTITY_LIMIT_EXCEEDED, not parked)");
+        _parkedNeverFits = _meter.CreateCounter<long>(
+            "iap_parked_never_fits_total",
+            description: "Parked purchases kept by iap.deliver_parked because their grants of one resource now exceed its maxQuantity (per entry per run)");
     }
 
     public void ParkingFull() => _parkingFull.Add(1);
+
+    public void PurchaseNeverFits() => _purchaseNeverFits.Add(1);
+
+    public void ParkedNeverFits() => _parkedNeverFits.Add(1);
 
     public void Dispose() => _meter.Dispose();
 }
@@ -57,4 +69,35 @@ internal sealed class IapReporter(ILogger<IapReporter> logger, IapMetrics metric
             parkedId,
             playerId,
             resource);
+
+    public void PurchaseNeverFits(string playerId, string store, string productId, string transactionId, string resource, long total, long maxQuantity)
+    {
+        metrics.PurchaseNeverFits();
+        logger.LogError(
+            "iap purchase can never fit: player {PlayerId}, product {Store}:{ProductId}, transactionID {TransactionId} grants {Total} '{Resource}' " +
+            "(maxQuantity {MaxQuantity}); answered QUANTITY_LIMIT_EXCEEDED with nothing committed and did not park it. Fix: correct the " +
+            "grants of the product (iap.json or the game's grant resolver) or the maxQuantity (resources.json); the store presents the " +
+            "unacknowledged purchase again or refunds it (PCR iap).",
+            playerId,
+            store,
+            productId,
+            transactionId,
+            total,
+            resource,
+            maxQuantity);
+    }
+
+    public void ParkedNeverFits(string playerId, string parkedId, string resource, long total, long maxQuantity)
+    {
+        metrics.ParkedNeverFits();
+        logger.LogWarning(
+            "iap.deliver_parked kept parked purchase {ParkedId} of player {PlayerId}: it grants {Total} '{Resource}', more than its " +
+            "maxQuantity {MaxQuantity} now, so no delivery can grant it. Fix: raise the maxQuantity in resources.json, or refund the " +
+            "purchase in the store console and discard it (GM iap.discard_parked) (PCR iap).",
+            parkedId,
+            playerId,
+            total,
+            resource,
+            maxQuantity);
+    }
 }

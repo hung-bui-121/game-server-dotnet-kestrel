@@ -15,6 +15,24 @@ public interface IIapReporter
 
     /// <summary><c>iap.deliver_parked</c> kept an entry naming a resource missing from the resource catalog.</summary>
     void ParkedResourceUnknown(string playerId, string parkedId, string resource);
+
+    /// <summary>
+    /// A purchase whose grants of <paramref name="resource"/> add up to more than its maxQuantity: it could never be delivered, so it
+    /// is not parked (answer <c>QUANTITY_LIMIT_EXCEEDED</c>, nothing committed; review r1 M1). Default: nothing (an implementation
+    /// written before slice 023 review r1 still compiles).
+    /// </summary>
+    void PurchaseNeverFits(string playerId, string store, string productId, string transactionId, string resource, long total, long maxQuantity)
+    {
+    }
+
+    /// <summary>
+    /// <c>iap.deliver_parked</c> kept an entry whose grants of <paramref name="resource"/> add up to more than its maxQuantity now (the
+    /// cap was lowered after the purchase was parked): no delivery can grant it until the config changes or support discards it.
+    /// Called for every such entry in every delivery run (review r1 M1). Default: nothing.
+    /// </summary>
+    void ParkedNeverFits(string playerId, string parkedId, string resource, long total, long maxQuantity)
+    {
+    }
 }
 
 /// <summary>The reporter of a handler built without one: reports nothing.</summary>

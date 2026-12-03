@@ -31,6 +31,9 @@ public sealed class IapParkingHandlerTests
         {
             ["google:gems_100"] = [new IapGrant("gem", 100)],
             ["google:starter_pack"] = [new IapGrant("gold", 500), new IapGrant("sword", 1)],
+
+            // Review r1 M1: two lines that each fit but add up past the gem cap (iap.json refuses this at start; a hand-built catalog does not).
+            ["google:double_gems"] = [new IapGrant("gem", 600), new IapGrant("gem", 600)],
         },
     };
 
@@ -159,6 +162,22 @@ public sealed class IapParkingHandlerTests
     }
 
     [Fact]
+    public async Task A_purchase_that_could_never_fit_is_rejected_not_parked_and_reported()
+    {
+        var context = Purchase(gems: 0);
+
+        var outcome = await Handler().HandleAsync(Valid("double_gems", "t9"), context);
+
+        outcome.IsOk.ShouldBeFalse("nothing commits: the client must not acknowledge, the store refunds or presents it again");
+        outcome.Error.ShouldBe(EconomyErrors.QuantityLimitExceeded);
+        var preview = context.PreviewCommit(outcome);
+        preview.Commits.ShouldBeFalse();
+        context.Writes.ShouldBeEmpty("not parked, not counted");
+        context.Outbox.ShouldBeEmpty("no payment record");
+        _reporter.Lines.ShouldBe([$"purchase_never_fits {Player} google double_gems google:GPA.t9 gem 1200 1000"]);
+    }
+
+    [Fact]
     public async Task The_purchase_count_grows_for_granted_and_parked_purchases()
     {
         var seeded = new IapState { PurchaseCounts = new Dictionary<string, long> { ["google:gems_100"] = 2, ["google:starter_pack"] = 7 } };
@@ -221,6 +240,27 @@ public sealed class IapParkingHandlerTests
         outcome.Result!.Delivered.Select(d => d.ParkedId).ShouldBe(["ok"]);
         context.Written<IapState>(IapAggregates.Iap)!.Parked.Select(p => p.Id).ShouldBe(["gone"]);
         _reporter.Lines.ShouldBe([$"unknown_resource {Player} gone removed_item"]);
+    }
+
+    [Fact]
+    public async Task An_entry_over_a_lowered_cap_is_kept_and_reported_in_every_run_and_does_not_block_later_ones()
+    {
+        // Parked under an older resources.json: 11 swords when the cap is now 10, and two gem lines adding up past the gem cap.
+        var parked = new IapState { Parked = [Entry("lowered", ("sword", SwordCap + 1)), Entry("summed", ("gem", 600), ("gem", 600)), Entry("ok", ("gem", 10))] };
+        var context = Deliver(gems: 0, swords: 0, parked);
+
+        var outcome = await new IapDeliverParkedHandler(Resources, _reporter).HandleAsync(new IapDeliverParkedCommand(), context);
+
+        outcome.Result!.Delivered.Select(d => d.ParkedId).ShouldBe(["ok"]);
+        outcome.Result.Remaining.ShouldBe(2);
+        context.Written<IapState>(IapAggregates.Iap)!.Parked.Select(p => p.Id).ShouldBe(["lowered", "summed"], "never discarded automatically");
+        _reporter.Lines.ShouldBe([$"parked_never_fits {Player} lowered sword 11 10", $"parked_never_fits {Player} summed gem 1200 1000"]);
+
+        _reporter.Lines.Clear();
+        var again = Deliver(gems: 0, swords: 0, context.Written<IapState>(IapAggregates.Iap)!);
+        (await new IapDeliverParkedHandler(Resources, _reporter).HandleAsync(new IapDeliverParkedCommand(), again)).Result!.Delivered.ShouldBeEmpty();
+        _reporter.Lines.Count.ShouldBe(2, "reported again in the next run, so support sees it");
+        again.Writes.ShouldBeEmpty();
     }
 
     [Fact]
@@ -294,5 +334,11 @@ public sealed class IapParkingHandlerTests
             Lines.Add($"parking_full {playerId} {store} {productId} {transactionId}");
 
         public void ParkedResourceUnknown(string playerId, string parkedId, string resource) => Lines.Add($"unknown_resource {playerId} {parkedId} {resource}");
+
+        public void PurchaseNeverFits(string playerId, string store, string productId, string transactionId, string resource, long total, long maxQuantity) =>
+            Lines.Add($"purchase_never_fits {playerId} {store} {productId} {transactionId} {resource} {total} {maxQuantity}");
+
+        public void ParkedNeverFits(string playerId, string parkedId, string resource, long total, long maxQuantity) =>
+            Lines.Add($"parked_never_fits {playerId} {parkedId} {resource} {total} {maxQuantity}");
     }
 }

@@ -58,6 +58,12 @@ public sealed class ResourceReferences
     }
 
     /// <summary>
+    /// The maxQuantity of <paramref name="resource"/> from a well-formed row; false when the resource is not defined, its row has no
+    /// usable maxQuantity, or <c>resources.json</c> is absent. Lets a rule check the total of several lines of one resource.
+    /// </summary>
+    public bool TryGetMaxQuantity(string resource, out long maxQuantity) => _maxQuantity.TryGetValue(resource, out maxQuantity);
+
+    /// <summary>
     /// Checks <c>resource</c> and <paramref name="quantityProperty"/> of one line (a grant, reward or price): the resource must be
     /// defined; the quantity is an integer of at least 1, and at most the resource's maxQuantity when <paramref name="capAtMaxQuantity"/>.
     /// </summary>

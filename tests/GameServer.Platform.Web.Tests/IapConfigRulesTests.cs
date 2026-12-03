@@ -66,6 +66,19 @@ public sealed class IapConfigRulesTests
     }
 
     [Fact]
+    public void Grants_of_one_resource_adding_up_past_its_max_quantity_are_one_line_on_the_product()
+    {
+        // Slice 023 review r1 M1: each line fits, the total cannot, so the purchase could never be delivered (not even parked).
+        Errors(Products("google:swords", Grant("sword", 6), Grant("gem", 1), Grant("sword", 5))).ShouldBe(
+            [$"{Prefix} key 'google:swords': the grants of 'sword' add up to 11, more than its maxQuantity 10: the purchase could never be delivered. " +
+             "Fix: merge or lower the grants of that resource, or raise its maxQuantity (IAP-01)."]);
+        Errors(Products("google:swords", Grant("sword", 6), Grant("sword", 4))).ShouldBeEmpty("a total at the cap fits from zero");
+        Errors(Products("google:swords", Grant("sword", 11), Grant("sword", 5))).ShouldBe(
+            [$"{Prefix} at $.products['google:swords'].grants[0]: 'quantity' must be an integer from 1 to 10 (maxQuantity of 'sword'), found 11. Fix: correct the grant (IAP-01)."],
+            "a line over the cap is its own line and is left out of the total");
+    }
+
+    [Fact]
     public void A_missing_quantity_and_an_empty_product_id_use_the_shared_wording()
     {
         Errors("""{"products": {"apple:p": {"grants": [{"resource": "gem"}]}}}""")

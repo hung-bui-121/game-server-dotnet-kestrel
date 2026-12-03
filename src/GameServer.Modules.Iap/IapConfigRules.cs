@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using GameServer.Config;
 using GameServer.Modules.Economy;
@@ -16,7 +17,8 @@ public static class IapConfigRules
 
     /// <summary>
     /// Rule <c>iap.products</c>: <c>"{store}:{productId}"</c> keys, non-empty grants, each naming a resource of
-    /// <c>resources.json</c> (well-formed rows only) with a quantity from 1 to that resource's maxQuantity.
+    /// <c>resources.json</c> (well-formed rows only) with a quantity from 1 to that resource's maxQuantity, and the quantities of one
+    /// resource in a product adding up to at most its maxQuantity (review r1 M1: more could never be delivered, not even parked).
     /// </summary>
     public static ConfigRule Products { get; } = new("iap.products", CheckProducts);
 
@@ -59,6 +61,7 @@ public static class IapConfigRules
         }
 
         var index = 0;
+        var totals = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var grant in grants.EnumerateArray())
         {
             var grantAt = ConfigLocation.Path(ConfigJson.PathOf("products", product.Name, "grants", index++));
@@ -69,6 +72,33 @@ public static class IapConfigRules
             }
 
             resources.CheckLine(grant, "quantity", grantAt, problems, capAtMaxQuantity: true, GrantFix, "add it to resources.json or correct the grant (ECO-07, IAP-01)");
+            AddToTotal(grant, resources, totals);
+        }
+
+        foreach (var (resource, total) in totals)
+        {
+            if (resources.TryGetMaxQuantity(resource, out var max) && total > max)
+            {
+                problems.Error(
+                    at,
+                    $"the grants of '{resource}' add up to {total.ToString(CultureInfo.InvariantCulture)}, more than its maxQuantity " +
+                    $"{max.ToString(CultureInfo.InvariantCulture)}: the purchase could never be delivered",
+                    "merge or lower the grants of that resource, or raise its maxQuantity (IAP-01)");
+            }
+        }
+    }
+
+    /// <summary>Adds a line whose own quantity is valid (1..maxQuantity) to its resource's total; a faulty line is reported by CheckLine.</summary>
+    private static void AddToTotal(JsonElement grant, ResourceReferences resources, Dictionary<string, long> totals)
+    {
+        if (grant.TryGetProperty("resource", out var resource) && resource.ValueKind == JsonValueKind.String
+            && resource.GetString() is { } name && resources.TryGetMaxQuantity(name, out var max)
+            && grant.TryGetProperty("quantity", out var quantity) && quantity.ValueKind == JsonValueKind.Number
+            && quantity.TryGetInt64(out var value) && value >= 1 && value <= max)
+        {
+            // Saturates instead of overflowing: the total only has to be compared with maxQuantity.
+            var sum = totals.GetValueOrDefault(name);
+            totals[name] = value > long.MaxValue - sum ? long.MaxValue : sum + value;
         }
     }
 
