@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Aggregates;
 using GameServer.Platform;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Web.Aggregates;
 using Google.Protobuf;
 
@@ -106,7 +107,7 @@ internal sealed class AggregateConformance
     {
         if (state is null)
         {
-            return SampleDocument.Build(StateMembers.Of(_stateType));
+            return SampleStateDocument.Build(StateMembers.Of(_stateType));
         }
 
         return _stateType.IsInstanceOfType(state)

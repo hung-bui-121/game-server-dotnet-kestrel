@@ -143,6 +143,54 @@ public sealed class ModuleRegistryTests
             "StateFormat.Standard (FR-032).");
     }
 
+    /// <summary>
+    /// Slice 019 review r1 M6: the startup check runs the compact round trip of every member, so the initializer trap (a stored
+    /// default read back as the initializer's value) fails startup with one line per member; a standard aggregate is not checked.
+    /// </summary>
+    [Fact]
+    public void Compact_aggregate_whose_members_do_not_survive_the_round_trip_fails_with_a_line_per_member()
+    {
+        var compact = Module("compact", d => new ModuleDescriptor
+        {
+            Name = d.Name,
+            Aggregates =
+            [
+                new PlayerAggregateDescriptor<InitializedState>("compact_level", 1, false, () => new InitializedState()) { StateFormat = StateFormat.Compact },
+                new PlayerAggregateDescriptor<InitializedState>("standard_level", 1, false, () => new InitializedState()),
+            ],
+        });
+
+        var errors = Validate(Registry(TestModules.Identity(), compact));
+
+        errors.ShouldBe(
+        [
+            "[module compact] aggregate 'compact_level' is stored compact but InitializedState.Level does not survive it: set to its default (0), " +
+            "the member is left out of the compact document and reads back as 1. Fix: remove the member initializer or constructor default (the " +
+            "type's default must be the member's default), or keep StateFormat.Standard (FR-032).",
+            "[module compact] aggregate 'compact_level' is stored compact but InitializedState.Slots.Count does not survive it: set to its default " +
+            "(0), the member is left out of the compact document and reads back as 1. Fix: remove the member initializer or constructor default " +
+            "(the type's default must be the member's default), or keep StateFormat.Standard (FR-032).",
+        ]);
+    }
+
+    /// <summary>Review r1 M6: a state type the check cannot build a sample of is reported (startup fails), never an exception.</summary>
+    [Fact]
+    public void Compact_aggregate_the_check_cannot_sample_fails_with_a_clear_line()
+    {
+        var compact = Module("compact", d => new ModuleDescriptor
+        {
+            Name = d.Name,
+            Aggregates = [new PlayerAggregateDescriptor<DatedState>("compact_dated", 1, false, () => new DatedState()) { StateFormat = StateFormat.Compact }],
+        });
+
+        var line = Validate(Registry(TestModules.Identity(), compact)).ShouldHaveSingleItem();
+
+        line.ShouldStartWith("[module compact] aggregate 'compact_dated' is stored compact but the startup check cannot build a sample of DatedState (");
+        line.ShouldEndWith(
+            "), so its compact round trip is unverified. Fix: keep StateFormat.Standard, or use member types StorageConformance.Check<TState>() " +
+            "can fill (FR-032).");
+    }
+
     [Fact]
     public void Missing_upgrader_fails()
     {
@@ -493,5 +541,23 @@ public sealed class ModuleRegistryTests
     public sealed record RequiredItem
     {
         public required string Name { get; init; }
+    }
+
+    /// <summary>The initializer trap: a stored 0 would read back as 1 (also in a list element's constructor default).</summary>
+    public sealed record InitializedState
+    {
+        public int Level { get; init; } = 1;
+
+        public long Xp { get; init; }
+
+        public IReadOnlyList<InitializedSlot> Slots { get; init; } = [];
+    }
+
+    public sealed record InitializedSlot(string Item, int Count = 1);
+
+    /// <summary>A member type the check has no sample value for.</summary>
+    public sealed record DatedState
+    {
+        public DateOnly Day { get; init; }
     }
 }

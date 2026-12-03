@@ -42,8 +42,24 @@ public sealed class TestKitArchitectureTests
         "GameServer.Platform.Commands.CommitViolation",
         "GameServer.Platform.Registry.RegisteredAccountInitializer",
 
-        // The compact storage check (slice 019 T035, FR-032): the required-member rule shared with the startup check.
-        "GameServer.Platform.Aggregates.CompactStateRules",
+        // The compact storage check (slice 019 T035, FR-032; review r1 M6): the round trip shared with the startup check.
+        "GameServer.Platform.Aggregates.CompactStorageCheck",
+        "GameServer.Platform.Aggregates.CompactStorageFinding",
+        "GameServer.Platform.Aggregates.CompactStorageProblem",
+
+        // The member tree of aggregate states and its sample document, shared by the startup checks (hidden members, compact storage)
+        // and the kit's wire and storage checks (slice 014 FG-027; moved from GameServer.Platform.Web by slice 019 review r1 M6).
+        "GameServer.Platform.Aggregates.StateMembers",
+        "GameServer.Platform.Aggregates.StateMember",
+        "GameServer.Platform.Aggregates.StateNode",
+        "GameServer.Platform.Aggregates.StateLeaf",
+        "GameServer.Platform.Aggregates.StateObject",
+        "GameServer.Platform.Aggregates.StateNullable",
+        "GameServer.Platform.Aggregates.StateCollection",
+        "GameServer.Platform.Aggregates.StateDictionary",
+        "GameServer.Platform.Aggregates.StateUnfillable",
+        "GameServer.Platform.Aggregates.SampleStates",
+        "GameServer.Platform.Aggregates.SampleStateDocument",
     ];
 
     private static readonly string[] AllowedInternalMembers =
@@ -62,21 +78,11 @@ public sealed class TestKitArchitectureTests
     ];
 
     /// <summary>
-    /// Platform.Web internals the kit may use: the member tree of aggregate states shared with the startup hidden-member check (slice 014,
-    /// FG-027) and the startup-failure marker of LocalFlavorFactory (slice 015).
+    /// Platform.Web internals the kit may use: the startup-failure marker of LocalFlavorFactory (slice 015). The member tree of
+    /// aggregate states moved to GameServer.Platform (slice 019 review r1 M6).
     /// </summary>
     private static readonly string[] AllowedWebInternalTypes =
     [
-        "GameServer.Platform.Web.Aggregates.StateMembers",
-        "GameServer.Platform.Web.Aggregates.StateMember",
-        "GameServer.Platform.Web.Aggregates.StateNode",
-        "GameServer.Platform.Web.Aggregates.StateLeaf",
-        "GameServer.Platform.Web.Aggregates.StateObject",
-        "GameServer.Platform.Web.Aggregates.StateNullable",
-        "GameServer.Platform.Web.Aggregates.StateCollection",
-        "GameServer.Platform.Web.Aggregates.StateDictionary",
-        "GameServer.Platform.Web.Aggregates.StateUnfillable",
-
         // LocalFlavorFactory (slice 015 T071 G3): a startup failure is rethrown to the test instead of exit code 1.
         "GameServer.Platform.Web.Hosting.StartupFailureMode",
     ];
@@ -129,20 +135,21 @@ public sealed class TestKitArchitectureTests
             .ShouldBeEmpty(
                 "GameServer.TestKit may use only CommandContext, CommitRules, the LoadedAggregate constructor, the config declaration " +
                 "engine, ModuleRegistry.ValidateConfig, the GameConfigStatus constructor and publish methods, and the account initializer " +
-                "view, receipt builder and initializer list of GameServer.Platform's internals (InternalsVisibleTo for the command-context " +
+                "view, receipt builder and initializer list, and the state member tree with the compact storage check of GameServer.Platform's " +
+                "internals (InternalsVisibleTo for the command-context " +
                 "double, FR-025, the config check, FR-018, TestGameConfigStatus, FG-023, and the initializer double, FR-017); anything " +
                 "else needs a review and a new entry here");
     }
 
     [Fact]
-    public void The_kit_uses_only_the_state_member_tree_of_the_web_platform_internals()
+    public void The_kit_uses_only_the_startup_failure_marker_of_the_web_platform_internals()
     {
         var used = InternalsUsedByKit(PlatformWeb);
 
         used.Where(u => !AllowedWebInternalTypes.Any(t => u == t || u.StartsWith(t + "::", StringComparison.Ordinal)))
             .ShouldBeEmpty(
-                "GameServer.TestKit may use only the state member tree (StateMembers and its node types) of GameServer.Platform.Web's " +
-                "internals (InternalsVisibleTo for the conformance check, FG-027); anything else needs a review and a new entry here");
+                "GameServer.TestKit may use only the startup-failure marker of GameServer.Platform.Web's internals (LocalFlavorFactory); " +
+                "anything else needs a review and a new entry here");
     }
 
     /// <summary>Non-public types and members of <paramref name="target"/> the kit's IL refers to (type references and member references).</summary>

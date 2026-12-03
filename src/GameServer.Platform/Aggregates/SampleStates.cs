@@ -1,9 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using GameServer.Platform;
 
-namespace GameServer.TestKit;
+namespace GameServer.Platform.Aggregates;
 
 /// <summary>
 /// Sample and perturbation values per leaf kind (data-model §7.2). Each leaf gets a distinct ordinal <c>n</c>, so a mapper that

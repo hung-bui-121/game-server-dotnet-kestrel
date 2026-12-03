@@ -249,10 +249,8 @@ public sealed partial class ModuleRegistry
                         "Fix: 0 < warn <= hard <= 65536 (DAT-09).");
                 }
 
-                if (CompactStateRules.CheckRegistration(owner, aggregate) is { } compact)
-                {
-                    errors.Add(compact);
-                }
+                // Required members and the compact round trip of every member (review r1 M6: an initializer trap fails startup too).
+                errors.AddRange(CompactStateRules.CheckRegistration(owner, aggregate));
             }
         }
 

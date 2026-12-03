@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using GameServer.Actors;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Validation;
 using GameServer.Routing;

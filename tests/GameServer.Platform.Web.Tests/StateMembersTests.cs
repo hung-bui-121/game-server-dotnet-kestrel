@@ -1,4 +1,4 @@
-using GameServer.Platform.Web.Aggregates;
+using GameServer.Platform.Aggregates;
 using Shouldly;
 
 namespace GameServer.Platform.Web.Tests;

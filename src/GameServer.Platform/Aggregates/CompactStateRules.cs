@@ -23,15 +23,21 @@ internal static class CompactStateRules
         return found;
     }
 
-    /// <summary>The startup line for a compact aggregate with required members; null when it has none.</summary>
-    public static string? CheckRegistration(string owner, PlayerAggregateDescriptor aggregate)
+    /// <summary>
+    /// The startup lines of a compact aggregate (review r1 M6): one for its required members, then one per member that does not
+    /// survive the compact round trip of <see cref="CompactStorageCheck"/> (an initializer or constructor default), or one when the
+    /// check cannot build a sample of the state type. Empty for a standard aggregate or a state type that passes.
+    /// </summary>
+    public static IReadOnlyList<string> CheckRegistration(string owner, PlayerAggregateDescriptor aggregate)
     {
         ArgumentNullException.ThrowIfNull(aggregate);
         if (aggregate.StateFormat != StateFormat.Compact)
         {
-            return null;
+            return [];
         }
 
+        var prefix = $"[module {owner}] aggregate '{aggregate.AggregateId}' is stored compact but";
+        var type = aggregate.StateType.Name;
         IReadOnlyList<string> required;
         try
         {
@@ -39,15 +45,29 @@ internal static class CompactStateRules
         }
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
         {
-            return $"[module {owner}] aggregate '{aggregate.AggregateId}' is stored compact but its state type {aggregate.StateType.Name} has no " +
-                   $"System.Text.Json contract ({ex.Message}). Fix: make the state type serializable (FR-030).";
+            return [$"{prefix} its state type {type} has no System.Text.Json contract ({ex.Message}). Fix: make the state type serializable (FR-030)."];
         }
 
-        return required.Count == 0
-            ? null
-            : $"[module {owner}] aggregate '{aggregate.AggregateId}' is stored compact but {aggregate.StateType.Name} has required member(s) " +
-              $"{string.Join(", ", required)}: compact storage leaves a default value out and reading it back would fail. Fix: drop " +
-              "'required' (give the member its type's default) or keep StateFormat.Standard (FR-032).";
+        var lines = new List<string>();
+        if (required.Count > 0)
+        {
+            lines.Add(
+                $"{prefix} {type} has required member(s) {string.Join(", ", required)}: compact storage leaves a default value out and reading " +
+                "it back would fail. Fix: drop 'required' (give the member its type's default) or keep StateFormat.Standard (FR-032).");
+        }
+
+        foreach (var finding in CompactStorageCheck.Check(aggregate.StateType).Where(f => f.Problem != CompactStorageProblem.RequiredMember))
+        {
+            lines.Add(finding.Problem switch
+            {
+                CompactStorageProblem.DefaultNotPreserved => $"{prefix} {type}.{finding.Path} does not survive it: {finding.Message.TrimEnd('.')} (FR-032).",
+                CompactStorageProblem.SampleNotPreserved => $"{prefix} {type} does not survive it: {finding.Message.TrimEnd('.')} (FR-032).",
+                _ => $"{prefix} the startup check cannot build a sample of {type} ({finding.Reason}), so its compact round trip is unverified. " +
+                     "Fix: keep StateFormat.Standard, or use member types StorageConformance.Check<TState>() can fill (FR-032).",
+            });
+        }
+
+        return lines;
     }
 
     private static void Visit(Type type, string path, HashSet<Type> enclosing, List<string> found)

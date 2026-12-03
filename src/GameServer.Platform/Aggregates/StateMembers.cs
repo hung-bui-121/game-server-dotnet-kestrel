@@ -3,7 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text.Json.Serialization.Metadata;
 
-namespace GameServer.Platform.Web.Aggregates;
+namespace GameServer.Platform.Aggregates;
 
 /// <summary>A node of a state's member tree (data-model §7.1).</summary>
 internal abstract record StateNode(Type Type);
