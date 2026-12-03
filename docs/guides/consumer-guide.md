@@ -394,7 +394,8 @@ encodeResult)` (slice 022, FG-035, FG-036) answers both questions in one record:
 the same overload), the `Writes`, `Outbox` (with the runner's `dev_command` entry of a Dev command) and `Claims` that commit
 (empty unless `Commits`), and the sizes the runner stores — `ResultBytes`, `ReceiptBytes` (with the encoder) and `Aggregates`
 (`AggregateId`, `DocumentBytes`, `WarnBytes`, `HardBytes` of every written aggregate). Sizes are reported even when a rule is
-broken; a rejection has none. The double's own `Outbox` is never changed by a preview:
+broken; a rejection has none. Without the encoder the result and receipt limits are not checked: `OutputLimitsChecked` is false and
+`Commits` can be true for a command the runner refuses with `COMMAND_OUTPUT_TOO_LARGE` (review r1 m4). The double's own `Outbox` is never changed by a preview:
 
 | Check | Done by the double | Note |
 | --- | --- | --- |
@@ -768,7 +769,9 @@ Commands are deduplicated by request id, so the SDK retries every retryable code
 logins (not deduplicated, section 13.1) and for a game's own retry decisions. A business code (HTTP 200, in
 `CommandResult.Code`) can be committed: `CommandOutcome<T>.Commit(result, code)` writes state and a receipt with a code (for
 example `BATTLE_EXPIRED` of the sample game). Ask `CommandResult.Committed` (review r1 M1): a non-empty `ReceiptId` = committed
-(or replayed); an empty one = rejected, nothing committed.
+(or replayed); an empty one = rejected, nothing committed. The two HTTP 200 codes of the "no" rows above, `AGGREGATE_TOO_LARGE` and
+`COMMAND_OUTPUT_TOO_LARGE`, cannot be committed: the runner (and the kit) refuse such a commit as a programming error (review r1
+m8).
 
 From `tests/ConsumerFixture/src/Fixture.Game/FixtureModuleDefinition.cs`:
 
@@ -1523,7 +1526,7 @@ A name outside the rule (1 to `PersistentConfigCache.MaxFolderNameLength` = 64 o
 no Windows device name) throws `ArgumentException`. Check it early in the Editor with the SDK's own rule instead of a copy
 (slice 022, FG-032): `UnityConfigCache.NameProblem(name)` / `UnityPendingCommandStore.NameProblem(name)` (or the Core forms
 `PersistentConfigCache.FolderNameProblem(name)` / `PersistentPendingCommandStore.FolderNameProblem(name)`) return null for a
-valid name, otherwise exactly the factory's exception message. Pass the exact name the game hands to `Create` (with any
+valid name, otherwise the message passed to the factory's `ArgumentException` (its `Message` also appends the parameter name). Pass the exact name the game hands to `Create` (with any
 suffix it appends):
 
 ```csharp
@@ -1633,17 +1636,18 @@ A section the server cannot read is left out and listed (section 13.3). Login st
 **What a failed login wrote (slice 022, FG-034)** — the same table as PCR identity and PCR unity-sdk. The identity mapping is
 written outside and before the profile transaction (guest: a KV insert on the first login; provider: its own claim
 transaction), so it exists after every failed first login past that step; the next login reuses it. Which failures keep
-`is_new_player = true` for the retry: every "nothing" and "only the mapping" row; after `COMMIT_UNKNOWN_RETRY`, `INTERNAL`,
+`is_new_player = true` for the retry: every "nothing" and "only the mapping" row, unless another login of the same identity (another
+device, a parallel call) committed in between; after `COMMIT_UNKNOWN_RETRY`, `INTERNAL`,
 `REQUEST_TIMEOUT` or no answer the creation may be committed and the retry may answer `false`.
 
 | Code (HTTP) | What the failed login wrote | Retry of a first login | SDK retries the login |
 | --- | --- | --- | --- |
-| `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | nothing (answered before the mapping or right after reading it) | `is_new_player = true` | `RATE_LIMITED` (guest and provider) |
+| `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | nothing (answered before the mapping or right after reading it) | `is_new_player = true` unless another login of the same identity committed in between | `RATE_LIMITED` (guest and provider) |
 | `ACCOUNT_SUSPENDED` (403), `ACCOUNT_DELETED` (401), `SWITCH_ACCOUNT` (409) | nothing (before the profile transaction or inside a rolled-back attempt) | — (the account exists) | no |
-| `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) of `profile` | nothing (read before the transaction or inside a rolled-back attempt) | — | no |
-| `CONCURRENT_UPDATE` (409) | **only the mapping** (first login): the profile transaction expired or lost three races, the guest mapping vanished, the provider claim raced or expired | `is_new_player = true` | **guest: yes** (same bytes, `retry_after_ms`, up to `MaxRetries`); provider: no (single-use Play Games codes) |
+| `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) | of `profile`: nothing (read before the transaction or inside a rolled-back attempt); at a first login, an initializer's aggregate that cannot be read: **only the mapping** | — (existing account); first login: `is_new_player = true` unless another login of the same identity committed in between | no |
+| `CONCURRENT_UPDATE` (409) | **only the mapping** (first login): the profile transaction expired or lost three races, the guest mapping vanished, the provider claim raced or expired | `is_new_player = true` unless another login of the same identity committed in between | **guest: yes** (same bytes, `retry_after_ms`, at most 2 retries — each counts against the per-device login rate limit — within `MaxRetries`); provider: no (single-use Play Games codes) |
 | `COMMIT_UNKNOWN_RETRY` (503) | **may have committed** the profile (epoch + 1; first login: account, initializers, receipt) | may be `false` | no |
-| `INTERNAL` (500) | failed transaction or initializer: only the mapping; **after** the profile commit (session write, section read) or an ambiguous/failed provider claim: the profile **may be committed** | may be `false` | no |
+| `INTERNAL` (500) | failed transaction, failed initializer, or an ambiguous/failed provider claim (the claim runs before the profile transaction): at most the mapping; **after** the profile commit (session write, section read): the profile **may be committed** | may be `false` | no |
 | `REQUEST_TIMEOUT` (503) | **may have committed**: the profile transaction ignores the request token, the session write and the section read take it | may be `false` | no |
 | `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | unknown | may be `false` | no (the game calls again) |
 

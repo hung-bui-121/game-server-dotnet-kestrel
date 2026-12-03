@@ -59,7 +59,8 @@ trong `Touches`; dùng `ctx.Now` (không `DateTime.UtcNow`, `DateTime.Today`, `T
 ứng "một lần" dùng `ctx.TryClaimAsync(collection, key)` (collection đó phải khai trong `Collections` kèm `Deletion`, xem
 mục 4). Reject → không ghi gì, không receipt. `CommandOutcome.Commit(result, code)` commit và trả `code`: `code` phải có
 trong catalog (mã core hoặc `ErrorCodeSet` của một module đã `AddModule`, đúng instance đã khai), HTTP 200; nếu không,
-command trả `INTERNAL` và không commit gì (receipt lưu code theo tên). Mã HTTP ≠ 200 thì dùng `Reject`.
+command trả `INTERNAL` và không commit gì (receipt lưu code theo tên). Mã HTTP ≠ 200 thì dùng `Reject`. `AGGREGATE_TOO_LARGE` và
+`COMMAND_OUTPUT_TOO_LARGE` cũng không commit được (client đọc chúng là "không commit gì"; slice 022 review r1 m8).
 Result (đã encode) lớn hơn `GameServer:Commands:ResultCompactMaxBytes` hoặc receipt lớn hơn
 `GameServer:Commands:ReceiptMaxBytes` → runner từ chối bằng `COMMAND_OUTPUT_TOO_LARGE` (HTTP 200, `details` `part`/`bytes`/`limit`),
 không commit gì (slice 016, FG-016; giới hạn và chi phí: PCR platform §22). Kiểm trong unit test bằng

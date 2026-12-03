@@ -129,7 +129,7 @@ public sealed partial class CommandContextDouble
             violations.Add(CommitRules.CheckCreationReceiptSize(operation, receiptBytes.Value, _commands)?.Line);
         }
 
-        return Previewed(violations, [.. inner.Outbox], resultBytes: 0, receiptBytes, sizes);
+        return Previewed(violations, [.. inner.Outbox], resultBytes: 0, receiptBytes, sizes, outputLimitsChecked: true);
     }
 
     /// <summary>

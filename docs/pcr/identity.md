@@ -233,12 +233,12 @@ idempotent: login sau dùng lại nó, nên nó tồn tại sau **mọi** login 
 
 | Mã (HTTP) | Login đã ghi gì | Retry của login đầu | SDK tự retry login |
 | --- | --- | --- | --- |
-| `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | không gì (trả lời trước mapping hoặc ngay sau khi đọc mapping) | `is_new_player = true` | `RATE_LIMITED` (guest và provider) |
+| `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | không gì (trả lời trước mapping hoặc ngay sau khi đọc mapping) | `is_new_player = true` trừ khi một login khác của cùng identity đã commit ở giữa | `RATE_LIMITED` (guest và provider) |
 | `ACCOUNT_SUSPENDED` (403), `ACCOUNT_DELETED` (401), `SWITCH_ACCOUNT` (409) | không gì (trước transaction profile hoặc trong attempt bị rollback) | — (tài khoản đã có) | không |
-| `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) của `profile` | không gì (đọc trước transaction hoặc load trong attempt bị rollback) | — | không |
-| `CONCURRENT_UPDATE` (409) | **chỉ mapping** (login đầu): transaction profile hết hạn hoặc thua 3 vòng race, mapping guest biến mất, claim provider đua/hết hạn | `is_new_player = true` | **guest: có** (cùng bytes, `retry_after_ms`, tối đa `MaxRetries`); provider: không (code Play Games dùng một lần) |
+| `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) | của `profile`: không gì (đọc trước transaction hoặc load trong attempt bị rollback); login đầu, aggregate của một initializer không đọc được (`AccountWriter.cs:142-147`): **chỉ mapping** | — (tài khoản đã có); login đầu: `is_new_player = true` trừ khi một login khác của cùng identity đã commit ở giữa | không |
+| `CONCURRENT_UPDATE` (409) | **chỉ mapping** (login đầu): transaction profile hết hạn hoặc thua 3 vòng race, mapping guest biến mất, claim provider đua/hết hạn | `is_new_player = true` trừ khi một login khác của cùng identity đã commit ở giữa | **guest: có** (cùng bytes, `retry_after_ms`, tối đa 2 lần — mỗi lần tính vào giới hạn login theo thiết bị — và trong `MaxRetries`); provider: không (code Play Games dùng một lần) |
 | `COMMIT_UNKNOWN_RETRY` (503) | **có thể đã commit** profile (epoch + 1; login đầu: tạo tài khoản, initializer, receipt) | có thể `false` | không |
-| `INTERNAL` (500) | transaction fail hoặc initializer lỗi: chỉ mapping; **sau** commit profile (ghi session, đọc section) hoặc claim provider mơ hồ/lỗi: profile **có thể đã commit** | có thể `false` | không |
+| `INTERNAL` (500) | transaction fail, initializer lỗi, hoặc claim provider mơ hồ/lỗi (claim chạy trước transaction profile): tối đa mapping; **sau** commit profile (ghi session, đọc section): profile **có thể đã commit** | có thể `false` | không |
 | `REQUEST_TIMEOUT` (503) | **có thể đã commit**: transaction profile không nhận token của request, ghi session và đọc section thì có | có thể `false` | không |
 | `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | không rõ | có thể `false` | không (game gọi lại) |
 

@@ -47,6 +47,13 @@ internal static class CommitRules
             problem = $"whose HTTP status is {code.HttpStatus}; a commit always answers HTTP 200";
             fix = "use CommandOutcome.Reject for non-200 codes (nothing is committed)";
         }
+        else if (code == CoreErrorCodes.AggregateTooLarge || code == CoreErrorCodes.CommandOutputTooLarge)
+        {
+            // Slice 022 review r1 m8: the runner answers these only when it refuses a commit, and clients read them as "nothing
+            // committed" (SDK ErrorCodes.IsDefinitelyNotCommitted). They are the only HTTP 200 codes of that list.
+            problem = "which the runner answers only when it refuses a commit; clients read it as nothing committed";
+            fix = "use CommandOutcome.Reject with it, or commit with a code of the module's ErrorCodeSet";
+        }
         else
         {
             return null;

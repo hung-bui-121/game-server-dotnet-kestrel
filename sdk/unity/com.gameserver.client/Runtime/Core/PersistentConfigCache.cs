@@ -210,8 +210,9 @@ namespace GameServer.Client
         /// </summary>
         /// <param name="name">The folder name the game would pass to <c>UnityConfigCache.Create</c>.</param>
         /// <returns>
-        /// Null when <paramref name="name"/> is valid, otherwise exactly the message of the <see cref="ArgumentException"/> that
-        /// <c>UnityConfigCache.Create</c> throws (the pending store's message: <see cref="PersistentPendingCommandStore.FolderNameProblem(string)"/>).
+        /// Null when <paramref name="name"/> is valid, otherwise the message passed to the <see cref="ArgumentException"/> that
+        /// <c>UnityConfigCache.Create</c> throws (its <c>Message</c> also appends the parameter name). The pending store's message:
+        /// <see cref="PersistentPendingCommandStore.FolderNameProblem(string)"/>.
         /// </returns>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> is null.</exception>
         public static string? FolderNameProblem(string name) => FolderNameProblem(name, ConfigCacheKind);

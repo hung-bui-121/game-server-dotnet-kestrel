@@ -128,6 +128,13 @@ namespace GameServer.Client
             Sections.HandlerFailed += ReportHandlerFailure;
         }
 
+        /// <summary>
+        /// Most <c>CONCURRENT_UPDATE</c> retries of one guest login call, whatever <c>MaxRetries</c> is (review r1 m3): every attempt
+        /// counts against the server's per-device login rate limit (<c>Identity:LoginPerLocalIdPerMinute</c>, 10 by default), so the
+        /// retries must not use up the budget of the game's own next calls.
+        /// </summary>
+        public const int MaxLoginConflictRetries = 2;
+
         /// <summary>How a request may be retried when its outcome is unknown.</summary>
         private enum RetryMode
         {
@@ -144,7 +151,9 @@ namespace GameServer.Client
             /// <summary>
             /// Guest login (slice 022 FR-013): <see cref="RejectedOnly"/> plus CONCURRENT_UPDATE. An answered 409 has no late duplicate
             /// that could revoke the kept session, and it committed nothing but the identity mapping (a retry reuses it), so a retried
-            /// first login still reports <c>IsNewPlayer = true</c>. Never a lost, ambiguous or failed attempt.
+            /// first login still reports <c>IsNewPlayer = true</c> unless another login of the same identity committed in between. At
+            /// most <see cref="MaxLoginConflictRetries"/> such retries per call (each one counts against the server's per-device login
+            /// rate limit). Never a lost, ambiguous or failed attempt.
             /// </summary>
             GuestLogin,
         }
@@ -207,7 +216,9 @@ namespace GameServer.Client
         /// Guest login (IDN-01): stores the token and the returned sections. Not retried after a lost or ambiguous attempt
         /// (a late duplicate would revoke the session the client keeps); on <c>NETWORK_ERROR</c> the game calls it again.
         /// <c>RATE_LIMITED</c> and <c>CONCURRENT_UPDATE</c> (nothing committed but the identity mapping) are retried with the same bytes
-        /// after <c>retry_after_ms</c>, up to <c>MaxRetries</c> and only when the delay is within <c>MaxRetryAfter</c>.
+        /// after <c>retry_after_ms</c>, up to <c>MaxRetries</c> and only when the delay is within <c>MaxRetryAfter</c>;
+        /// <c>CONCURRENT_UPDATE</c> at most <see cref="MaxLoginConflictRetries"/> times (every attempt counts against the server's
+        /// per-device login rate limit, 10 a minute by default).
         /// <c>COMMIT_UNKNOWN_RETRY</c>, <c>INTERNAL</c> and <c>REQUEST_TIMEOUT</c> may have committed the login (a retried first login
         /// can then answer <c>IsNewPlayer = false</c>); <see cref="GameServerError.IsDefinitelyNotCommitted"/> tells them apart.
         /// The sections are applied as one batch before the first <see cref="SectionStore"/> event (FG-033): a section the store
@@ -447,6 +458,7 @@ namespace GameServer.Client
             // Review r1 C1: an earlier attempt of this call that got no answer, or an answer that does not prove nothing committed
             // (COMMIT_UNKNOWN_RETRY, REQUEST_TIMEOUT, a proxy's 502), may have committed: the final error must not claim otherwise.
             var earlierAttemptMayHaveCommitted = false;
+            var loginConflictRetries = 0;
             for (var attempt = 0; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -502,16 +514,22 @@ namespace GameServer.Client
                     throw new GameServerException(error);
                 }
 
+                var loginConflict = mode == RetryMode.GuestLogin && error.Code == ErrorCodes.ConcurrentUpdate;
                 var retryable = mode switch
                 {
                     RetryMode.Idempotent => error.Retryable,
-                    RetryMode.GuestLogin => error.Code == ErrorCodes.RateLimited || error.Code == ErrorCodes.ConcurrentUpdate,
+                    RetryMode.GuestLogin => error.Code == ErrorCodes.RateLimited || (loginConflict && loginConflictRetries < MaxLoginConflictRetries),
                     _ => error.Code == ErrorCodes.RateLimited,
                 };
                 var retryAfter = TimeSpan.FromMilliseconds(Math.Max(0, error.RetryAfterMs));
                 if (retryable && attempt < _options.MaxRetries && retryAfter <= _options.MaxRetryAfter)
                 {
                     earlierAttemptMayHaveCommitted |= !ErrorCodes.IsDefinitelyNotCommitted(error.Code);
+                    if (loginConflict)
+                    {
+                        loginConflictRetries++;
+                    }
+
                     var backoff = Backoff(attempt);
                     await _delay.DelayAsync(backoff > retryAfter ? backoff : retryAfter, cancellationToken);
                     continue;

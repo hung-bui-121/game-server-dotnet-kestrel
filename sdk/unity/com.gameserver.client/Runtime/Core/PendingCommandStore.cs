@@ -134,8 +134,9 @@ namespace GameServer.Client
 
         /// <summary>
         /// The folder-name rule of <c>UnityPendingCommandStore.Create</c> (the rule of <see cref="PersistentConfigCache.FolderNameProblem(string)"/>,
-        /// slice 022 FG-032): null for a valid name, otherwise exactly the message of the factory's <see cref="ArgumentException"/>
-        /// (it names the pending command store). For an Editor check of the exact name the game passes.
+        /// slice 022 FG-032): null for a valid name, otherwise the message passed to the factory's <see cref="ArgumentException"/>
+        /// (it names the pending command store; <c>ArgumentException.Message</c> also appends the parameter name). For an Editor
+        /// check of the exact name the game passes.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> is null.</exception>
         public static string? FolderNameProblem(string name) => PersistentConfigCache.FolderNameProblem(name, PersistentConfigCache.PendingStoreKind);

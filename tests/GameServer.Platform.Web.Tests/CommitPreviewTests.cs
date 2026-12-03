@@ -37,7 +37,8 @@ public sealed class CommitPreviewTests
             p => p.Claims.ShouldBeEmpty(),
             p => p.ResultBytes.ShouldBeNull(),
             p => p.ReceiptBytes.ShouldBeNull(),
-            p => p.Aggregates.ShouldBeEmpty());
+            p => p.Aggregates.ShouldBeEmpty(),
+            p => p.OutputLimitsChecked.ShouldBeFalse());
         context.PreviewCommit(outcome).Commits.ShouldBeFalse("the overload without the encoder agrees");
     }
 
@@ -60,8 +61,10 @@ public sealed class CommitPreviewTests
             a => a.AggregateId.ShouldBe(KitProbeModule.Notes),
             a => a.DocumentBytes.ShouldBeGreaterThan(0));
 
+        preview.OutputLimitsChecked.ShouldBeTrue();
         var withoutEncoder = context.PreviewCommit(outcome);
         withoutEncoder.Commits.ShouldBeTrue();
+        withoutEncoder.OutputLimitsChecked.ShouldBeFalse();
         withoutEncoder.ResultBytes.ShouldBeNull();
         withoutEncoder.ReceiptBytes.ShouldBeNull();
         withoutEncoder.Aggregates.ShouldBe(preview.Aggregates);
@@ -105,6 +108,9 @@ public sealed class CommitPreviewTests
         overResult.Violations.ShouldHaveSingleItem().ShouldStartWith("Command 'kit.size' result is 11 bytes; ResultCompactMaxBytes is 10:");
         overResult.Writes.ShouldBeEmpty();
         overResult.Aggregates.ShouldHaveSingleItem();
+        var noEncoder = result.PreviewCommit(resultOutcome);
+        noEncoder.Commits.ShouldBeTrue("without the encoder the result limit is not checked (review r1 m4)");
+        noEncoder.OutputLimitsChecked.ShouldBeFalse();
 
         overReceipt.Commits.ShouldBeFalse();
         overReceipt.Violations.ShouldBe(receipt.CheckCommit(receiptOutcome, Encode));

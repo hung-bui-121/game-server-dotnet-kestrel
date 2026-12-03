@@ -156,6 +156,20 @@ public sealed class InterleavedReadTests
         Values(await ReadAllAsync()).ShouldBe([1, 1, 1]);
     }
 
+    /// <summary>Review r1 m6: the second half of the read checks the store again after the action.</summary>
+    [Fact]
+    public async Task A_store_made_unavailable_by_the_action_fails_the_second_half()
+    {
+        await SeedAsync();
+        _store.Faults.InterleaveNextGetMany(1, () =>
+        {
+            _store.Faults.Unavailable = true;
+            return Task.CompletedTask;
+        });
+
+        await Should.ThrowAsync<InvalidOperationException>(ReadAllAsync);
+    }
+
     [Fact]
     public void Arguments_are_checked()
     {

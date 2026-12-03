@@ -7,12 +7,14 @@ round-close step, not part of this slice.
 
 **Fixed:** FG-033 (the Unity SDK's section store raises an event for every change of a section at login, logout, deletion and
 `Clear()`, removals included, and one `SectionsReset` per batch), FG-034 (login commit semantics per error code: pinned by
-server tests, documented per code, `IsDefinitelyNotCommitted` in the SDK, guest login retries `CONCURRENT_UPDATE`), FG-032 (the
+server tests, documented per code, `IsDefinitelyNotCommitted` in the SDK, guest login retries `CONCURRENT_UPDATE` at most twice), FG-032 (the
 SDK's folder-name rule for the config cache and the pending-command store is public), FG-035 (the test kit returns the sizes the
 runner would store: `PreviewCommit(...).ReceiptBytes`, `ResultBytes`, `Aggregates`), FG-036 (the kit says what the runner would
 commit: `PreviewCommit(...).Commits`, and a rejection's buffer is documented as a buffer), FG-031 (the local store can
 reproduce a snapshot whose sections come from two commits: `StoreFaultInjector.InterleaveNextGetMany`). **Breaking:** BC-1 to
-BC-4 (table below), all in the Unity SDK or in documented contracts; no server behaviour change.
+BC-6 (table below): BC-1 to BC-5 in the Unity SDK or in documented contracts; BC-6 is the one server change (a commit can no
+longer carry `AGGREGATE_TOO_LARGE` / `COMMAND_OUTPUT_TOO_LARGE`, review r1 m8). Review r1 (2026-12-03) fixes are folded into the
+sections below and listed in "Review r1".
 
 **Unchanged:** no route, wire message, proto field, error code number or persisted document shape changes; no WireGen output
 or golden file changed; server login behaviour is unchanged (FG-034 only pins and documents it); the kit's `CheckCommit` /
@@ -50,12 +52,12 @@ C# 9 / netstandard2.1 with additive public API only (`SdkPublicApiTests` unchang
 
   | Code (HTTP) | What the login wrote | Retry of a first login | SDK retries the login |
   | --- | --- | --- | --- |
-  | `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | nothing | `is_new_player = true` | `RATE_LIMITED` (guest and provider) |
+  | `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | nothing | `is_new_player = true` unless another login of the same identity committed in between | `RATE_LIMITED` (guest and provider) |
   | `ACCOUNT_SUSPENDED` (403), `ACCOUNT_DELETED` (401), `SWITCH_ACCOUNT` (409) | nothing (before W2 or rolled back) | — | no |
-  | `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) of `profile` | nothing | — | no |
-  | `CONCURRENT_UPDATE` (409) | **mapping only** (first login): W2 expired or lost 3 race rounds, guest mapping vanished, provider claim raced/expired | `is_new_player = true` | **guest: yes** (same bytes and request id, `retry_after_ms`, up to `MaxRetries`); provider: no (one-use auth code) |
+  | `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) | of `profile`: nothing; at a first login, an initializer's aggregate that cannot be read (`AccountWriter.cs:142-147`): **mapping only** | — ; first login: `is_new_player = true` unless another login of the same identity committed in between | no |
+  | `CONCURRENT_UPDATE` (409) | **mapping only** (first login): W2 expired or lost 3 race rounds, guest mapping vanished, provider claim raced/expired | `is_new_player = true` unless another login of the same identity committed in between | **guest: yes** (same bytes and request id, `retry_after_ms`, at most 2 retries within `MaxRetries`; each counts against the login rate limit); provider: no (one-use auth code) |
   | `COMMIT_UNKNOWN_RETRY` (503) | **may have committed** W2 | may be `false` | no |
-  | `INTERNAL` (500) | W2 failed or an initializer failed: mapping only; **after** W2 (session write, section read) or an ambiguous provider claim: W2 **may have committed** | may be `false` | no |
+  | `INTERNAL` (500) | W2 failed, an initializer failed, or an ambiguous/failed provider claim (W1', before W2): mapping only at most; **after** W2 (session write, section read): W2 **may have committed** | may be `false` | no |
   | `REQUEST_TIMEOUT` (503) | **may have committed**: W2 ignores the request token, W3 and the read take it | may be `false` | no |
   | `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | unknown | may be `false` | no (the game calls again) |
 
@@ -79,10 +81,13 @@ C# 9 / netstandard2.1 with additive public API only (`SdkPublicApiTests` unchang
 - New `ErrorCodes` constants: `Forbidden`, `NotFound`, `MethodNotAllowed`, `PayloadTooLarge`, `UnsupportedMediaType`,
   `IdempotencyPayloadMismatch`, `Internal`, `CsrfFailed`, `StoreUnavailable`, `AggregateTooLarge`; every constant has a
   `<summary>` (HTTP, retryable, commit meaning).
-- Guest login retries `CONCURRENT_UPDATE` like `RATE_LIMITED` (BC-3); provider login is unchanged.
+- Guest login retries `CONCURRENT_UPDATE` like `RATE_LIMITED` (BC-3), but at most `GameServerClient.MaxLoginConflictRetries` (2)
+  times per call whatever `MaxRetries` is (review r1 m3): every attempt counts against the server's per-device login rate limit
+  (`Identity:LoginPerLocalIdPerMinute`, 10 by default; `GuestLoginService.cs:65-66`). Provider login is unchanged.
 - Tests: `LoginCommitStateTests` (Platform.Web, 8, in-memory and File), `LoginCommitSemanticsTests` (Client: allow-list,
-  guard over every server catalog code — a new server code fails the guard with its name —, constant docs, guest 409 retry,
-  provider 409), `AccountWriterTests.Exhausted_race_rounds_are_concurrent_update_and_write_nothing` (3 lost race rounds).
+  guard over every server catalog code — a new server code fails the guard with its name; since review r1 m8 the code sets are
+  discovered by reflection (every `public static ErrorCodeSet All` of a `GameServer.*` assembly next to the tests), with a check
+  that the five framework sets are found —, constant docs, guest 409 retry and its cap, provider 409), `AccountWriterTests.Exhausted_race_rounds_are_concurrent_update_and_write_nothing` (3 lost race rounds).
 
 ### Correction of the `v0.7.0` note (016/BC-10)
 
@@ -95,7 +100,8 @@ of a first guest login excepted, which is idempotent). The round note should car
 ## FG-032 — public folder-name rule (US3)
 
 - `PersistentConfigCache.FolderNameProblem(string name)` and `PersistentPendingCommandStore.FolderNameProblem(string name)`
-  (public, null when valid, else the message the factory throws), `PersistentConfigCache.MaxFolderNameLength` (64).
+  (public, null when valid, else the message passed to the factory's `ArgumentException` — its `Message` also appends the
+  parameter name, review r1 m5), `PersistentConfigCache.MaxFolderNameLength` (64).
 - Unity: `UnityConfigCache.NameProblem(string environmentName)` / `UnityPendingCommandStore.NameProblem(string environmentName)`
   forward to them; `Create` checks with the same call, so an Editor `OnValidate` check and the runtime agree. Messages are
   unchanged.
@@ -107,8 +113,10 @@ of a first guest login excepted, which is idempotent). The round note should car
 - `CommandContextDouble.PreviewCommit(outcome)` / `PreviewCommit(outcome, encodeResult)` return a `CommitPreview`:
   `Commits`, `Violations` (= `CheckCommit` of the same overload), the `Writes`, `Outbox` and `Claims` that commit (empty unless
   `Commits`), `ResultBytes`, `ReceiptBytes` (with the encoder) and `Aggregates` (`AggregateSizePreview`: `AggregateId`,
-  `DocumentBytes`, `WarnBytes`, `HardBytes` of every written aggregate). Sizes are reported even when a rule is broken; a
-  rejection has none.
+  `DocumentBytes`, `WarnBytes`, `HardBytes` of every written aggregate), and `OutputLimitsChecked` (review r1 m4). Sizes are
+  reported even when a rule is broken; a rejection has none. Without the encoder the result and receipt limits are not checked:
+  `OutputLimitsChecked` is false and `Commits` can be true for a command the runner refuses with `COMMAND_OUTPUT_TOO_LARGE`
+  (`PreviewAccountCreation()` always checks its receipt limit: true).
 - `PreviewAccountCreation()` on the initializer double (`ResultBytes` 0; `ReceiptBytes` null when the creation writes, claims
   and queues nothing).
 - `CheckCommit` and `CheckAccountCreation` are built on the preview: one measure, the same lines as before.
@@ -129,7 +137,8 @@ of a first guest login excepted, which is idempotent). The round note should car
   `afterKeys` keys under the lock, releases it, awaits `action` (for example a command that commits), then reads the rest.
   One-shot, in order (only the oldest entry is checked; one that does not match stays queued); transactional reads and
   `GetAsync` never take one; a read inside `action` does not take the same entry. `Pending` counts entries; `Clear()` drops
-  them. `afterKeys` ≥ 1. File store: same (it is the in-memory store).
+  them. `afterKeys` ≥ 1. File store: same (it is the in-memory store). The second half checks the store again (open, not
+  `Unavailable`) after `action` (review r1 m6).
 - Without an entry nothing changes: the local store reads every key of one call atomically; Couchbase reads them in parallel,
   each document consistent at its own CAS. The SDK never moves a section back (`Set` stores only `rev` ≥ the local one), so a
   skewed snapshot and the command's update end at the newest revisions in either order.
@@ -144,16 +153,18 @@ of a first guest login excepted, which is idempotent). The round note should car
 | --- | --- | --- | --- | --- |
 | BC-1 | `SectionChanged` is raised for removed sections (`Get` returns null, `TryGet` false) and for kept sections at a same-player login; `Clear()` raises `SectionChanged` and `AvailabilityChanged` (FR-001, FR-004) | Unity handlers that assume a section is present when its event fires; code that relied on `Clear()` raising nothing | A `NullReferenceException` in a handler that dereferences `Get(...)` at logout, deletion, another player's login or `Clear()`; a screen redrawn with "no data" at logout | Treat a null `Get` as "no copy"; optionally refill a read model on `SectionsReset` instead of after the login call |
 | BC-2 | Login events are raised after the whole login is stored, all `SectionChanged` before all `AvailabilityChanged` (was: interleaved per section, raised while the store was being filled) (FR-002, FR-003) | Handlers that relied on the per-section order | A handler now sees every section of the login, never a half-applied store; the order of its calls changes | None expected; re-run the client boot and RETRY flows |
-| BC-3 | Guest login retries `CONCURRENT_UPDATE` (409) before throwing, with the same bytes and request id, honouring `retry_after_ms`, up to `MaxRetries` (FR-013) | Games that count or show 409 popups on guest login; tests that expect one 409 | Fewer 409s reach the game; a first login retried after a 409 still answers `is_new_player = true` | None; the game's RETRY path still covers the exhausted case |
+| BC-3 | Guest login retries `CONCURRENT_UPDATE` (409) before throwing, with the same bytes and request id, honouring `retry_after_ms`, up to `MaxRetries` (FR-013) | Games that count or show 409 popups on guest login; tests that expect one 409 | Fewer 409s reach the game; a first login retried after a 409 still answers `is_new_player = true` unless another login of the same identity committed in between; at most 2 such retries per call (review r1 m3), each counted by the server's per-device login rate limit (`Identity:LoginPerLocalIdPerMinute`, default 10) | None; the game's RETRY path still covers the exhausted case |
 | BC-4 | Documented contract: a login answered `INTERNAL`, `REQUEST_TIMEOUT` or `COMMIT_UNKNOWN_RETRY` **may have committed** (was "nothing written", `v0.7.0` 016/BC-10) (FR-010, FR-014) | Games that relied on the old sentence (for example to keep `is_new_player` across a retry) | No code change; `is_new_player` can be `false` on the retry after these three codes | Decide first-login work from game state, not from `is_new_player` alone after an unknown outcome |
 | BC-5 | A command whose earlier attempt got no answer or an unknown-outcome answer keeps its pending entry even when the last attempt is a final answer (`UPDATE_REQUIRED`, `FORBIDDEN`, `BAD_REQUEST`, …) (review r1 C1; was: removed) | Games with a pending-command store | `PendingCommands` lists the entry after such a call; a resend with the same request id replays the earlier commit or gets the same answer | Resend it after the gate is passed (or discard it from game state), as for any unknown outcome |
+| BC-6 | The runner (and the kit's `CheckCommit`/`PreviewCommit`) refuses `CommandOutcome.Commit(result, code)` with `AGGREGATE_TOO_LARGE` or `COMMAND_OUTPUT_TOO_LARGE` (review r1 m8): clients read these codes as "nothing committed". They are the only HTTP 200 codes of the SDK's not-committed list; the non-200 ones (`CONCURRENT_UPDATE`, `RATE_LIMITED`, …) were already refused by the HTTP 200 rule | A handler that commits with one of these two codes (none in the framework, its samples or zh-pvp `103a88a`; zh-pvp throws `AGGREGATE_TOO_LARGE` in `LinkTakeOverWriter`, a rejection, unaffected) | `INTERNAL` (500), nothing committed, log line `Command '…' committed with error code AGGREGATE_TOO_LARGE(14), which the runner answers only when it refuses a commit; clients read it as nothing committed. Fix: …` | `CommandOutcome.Reject` with it, or commit with a module code |
 
 Additive (no break): `SectionStoreReset` / `SectionsReset`, `ErrorCodes.IsDefinitelyNotCommitted`,
 `GameServerError.IsDefinitelyNotCommitted`, `GameServerError.EarlierAttemptMayHaveCommitted`, `CommandResult<T>.Committed`, ten
 `ErrorCodes` constants, the public folder-name rule and `MaxFolderNameLength`,
 `UnityConfigCache.NameProblem` / `UnityPendingCommandStore.NameProblem`, `CommitPreview` / `AggregateSizePreview`,
-`PreviewCommit`, `PreviewAccountCreation`, `StoreFaultInjector.InterleaveNextGetMany`. `StoreFaultInjector.Pending` counts the
-interleaved reads too (no existing caller queues one).
+`PreviewCommit`, `PreviewAccountCreation`, `CommitPreview.OutputLimitsChecked`, `GameServerClient.MaxLoginConflictRetries`,
+`StoreFaultInjector.InterleaveNextGetMany`. `StoreFaultInjector.Pending` counts the interleaved reads too (no existing caller
+queues one).
 
 ## zh-pvp migration checklist
 
@@ -189,7 +200,7 @@ results here.
    Editor suffix (`:325`, `environment.Name + GuestCredentialStore.EditorProjectSuffix`) and `EnvironmentProblem`
    (`:188-195`, runtime safety net in `OnlineSession.cs:125`): only the copied rule goes. The friction log names the copy
    `EnvironmentNameProblem`; in the code it is `FolderNameProblem` used by `EnvironmentProblem`.
-4. **Commit sizes (FG-035) — server tests.** `tests/ZhPvp.Tests/Support/CommitSizes.cs` (used by 22 test files) measures the
+4. **Commit sizes (FG-035) — server tests.** `tests/ZhPvp.Tests/Support/CommitSizes.cs` (used by 21 test files at `103a88a`) measures the
    receipt by running the handler twice and parsing `" receipt would be N bytes;"` out of a `ReceiptMaxBytes = 0` violation
    line (FG-035 marker at `:16`). It still works unchanged (the line text is the same), and can be replaced by one run:
    `var preview = context.PreviewCommit(outcome, encode); preview.Commits.ShouldBeTrue(); (preview.ResultBytes, preview.ReceiptBytes)`
@@ -219,7 +230,8 @@ results here.
 
 ## Rolling deploy
 
-- No server change in behaviour, wire or documents: old and new instances serve side by side.
+- No wire or document change: old and new instances serve side by side. The one server behaviour change (BC-6) only refuses a
+  commit no framework or zh-pvp handler makes.
 - Client: the SDK changes (events, guest 409 retry) ship with a client build; old clients keep the old behaviour against the
   same server.
 

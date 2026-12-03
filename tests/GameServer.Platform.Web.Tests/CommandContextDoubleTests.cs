@@ -234,6 +234,18 @@ public sealed class CommandContextDoubleTests
         ]);
     }
 
+    /// <summary>Slice 022 review r1 m8: the kit refuses a commit with a runner rejection code, like the runner.</summary>
+    [Fact]
+    public async Task Check_commit_refuses_a_commit_with_a_runner_rejection_code()
+    {
+        var context = Save();
+
+        var preview = context.PreviewCommit(await RunSaveAsync(context, new KitSave("x", CommitCode: CoreErrorCodes.AggregateTooLarge)));
+
+        preview.Commits.ShouldBeFalse();
+        preview.Violations.ShouldHaveSingleItem().ShouldContain("which the runner answers only when it refuses a commit");
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(2)]

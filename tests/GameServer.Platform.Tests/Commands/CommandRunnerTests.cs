@@ -357,6 +357,24 @@ public sealed class CommandRunnerTests : IDisposable
         _h.Store.Count("receipts").ShouldBe(0);
     }
 
+    /// <summary>Slice 022 review r1 m8: a commit cannot carry a code clients read as "nothing committed".</summary>
+    [Theory]
+    [InlineData("AGGREGATE_TOO_LARGE")]
+    [InlineData("COMMAND_OUTPUT_TOO_LARGE")]
+    public async Task Commit_with_a_runner_rejection_code_is_a_programming_error(string name)
+    {
+        var code = CoreErrorCodes.All.Codes.Single(c => c.Name == name);
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(() => _h.RunAsync(CommitCodeHandler.Descriptor.Operation, code));
+
+        ex.Message.ShouldBe(
+            $"Command 'probe.commit_code' (module 'probe') committed with error code {code}, which the runner answers only when it refuses " +
+            "a commit; clients read it as nothing committed. Fix: use CommandOutcome.Reject with it, or commit with a code of the module's " +
+            "ErrorCodeSet (API-11).");
+        _h.Store.Count("pa_probe").ShouldBe(0);
+        _h.Store.Count("receipts").ShouldBe(0);
+    }
+
     [Fact]
     public async Task Commit_with_a_non_200_code_is_a_programming_error()
     {
@@ -392,18 +410,18 @@ public sealed class CommandRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Commit_with_a_core_or_other_module_business_code_commits_and_replays_it()
+    public async Task Commit_with_another_module_business_code_commits_and_replays_it()
     {
+        // The core HTTP 200 codes other than OK (AGGREGATE_TOO_LARGE, COMMAND_OUTPUT_TOO_LARGE) are refused since slice 022 review r1
+        // m8 (Commit_with_a_runner_rejection_code_is_a_programming_error); another module's code still commits.
         var requestId = Guid.NewGuid().ToString("D");
-        var core = await _h.RunAsync(CommitCodeHandler.Descriptor.Operation, CoreErrorCodes.AggregateTooLarge);
         var other = await _h.RunAsync(CommitCodeHandler.Descriptor.Operation, CounterErrors.LimitExceeded, requestId: requestId);
         var replay = await _h.RunAsync(CommitCodeHandler.Descriptor.Operation, CounterErrors.LimitExceeded, requestId: requestId);
 
-        core.Code.ShouldBe(CoreErrorCodes.AggregateTooLarge);
         other.Code.ShouldBe(CounterErrors.LimitExceeded);
         replay.Replayed.ShouldBeTrue();
         replay.Code.ShouldBe(CounterErrors.LimitExceeded);
-        _h.Store.Count("receipts").ShouldBe(2);
+        _h.Store.Count("receipts").ShouldBe(1);
     }
 
     [Fact]

@@ -61,7 +61,8 @@ namespace GameServer.Client
         /// <summary>
         /// HTTP 409, retryable (<c>retry_after_ms</c>). The transaction expired or lost three races: not committed. A command is retried
         /// with the same bytes. Login: only the identity mapping may have been written (a retry reuses it), so a retried first login still
-        /// answers <c>IsNewPlayer = true</c>; the guest login retries it (up to <c>MaxRetries</c>), the provider login does not
+        /// answers <c>IsNewPlayer = true</c> unless another login of the same identity committed in between; the guest login retries it
+        /// (at most <c>GameServerClient.MaxLoginConflictRetries</c> times, within <c>MaxRetries</c>), the provider login does not
         /// (single-use Play Games codes).
         /// </summary>
         public const string ConcurrentUpdate = "CONCURRENT_UPDATE";

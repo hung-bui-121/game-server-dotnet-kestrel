@@ -86,6 +86,7 @@ public sealed partial class ReceiptParityTests
         preview.Commits.ShouldBeTrue(string.Join(" | ", preview.Violations));
         preview.ReceiptBytes.ShouldBe(stored);
         preview.ResultBytes.ShouldBe(0);
+        preview.OutputLimitsChecked.ShouldBeTrue();
         ShouldMatchStoredAggregates(host, login.PlayerId, preview.Aggregates);
     }
 

@@ -7,7 +7,11 @@ namespace GameServer.TestKit;
 /// FG-036): <see cref="CommandContextDouble.PreviewCommit(GameServer.Commands.ICommandOutcome)"/> and
 /// <see cref="CommandContextDouble.PreviewAccountCreation"/>.
 /// </summary>
-/// <param name="Commits">True when the outcome is OK and no commit rule is broken.</param>
+/// <param name="Commits">
+/// True when the outcome is OK and no commit rule this preview checked is broken. Without the result encoder the result and receipt
+/// limits are not checked (<see cref="OutputLimitsChecked"/> false), so the runner may still refuse with
+/// <c>COMMAND_OUTPUT_TOO_LARGE</c>.
+/// </param>
 /// <param name="Violations">The runner's rule lines, as <c>CheckCommit</c> / <c>CheckAccountCreation</c> return them; empty when it commits.</param>
 /// <param name="Writes">Aggregates the runner would write (first-<c>Set</c> order); empty unless <see cref="Commits"/>.</param>
 /// <param name="Outbox">
@@ -24,6 +28,10 @@ namespace GameServer.TestKit;
 /// or for an account creation that creates no receipt.
 /// </param>
 /// <param name="Aggregates">Stored document size of every written aggregate, in Touches order; empty for a rejection.</param>
+/// <param name="OutputLimitsChecked">
+/// True when the result and receipt limits (<c>ResultCompactMaxBytes</c>, <c>ReceiptMaxBytes</c>) were checked: a command preview
+/// with the encoder, or an account creation preview. False without the encoder and for a rejection (review r1 m4).
+/// </param>
 public sealed record CommitPreview(
     bool Commits,
     IReadOnlyList<string> Violations,
@@ -32,10 +40,11 @@ public sealed record CommitPreview(
     IReadOnlyList<RecordedClaim> Claims,
     int? ResultBytes,
     int? ReceiptBytes,
-    IReadOnlyList<AggregateSizePreview> Aggregates)
+    IReadOnlyList<AggregateSizePreview> Aggregates,
+    bool OutputLimitsChecked)
 {
     /// <summary>A rejected outcome: nothing commits and nothing is measured.</summary>
-    internal static CommitPreview Rejected { get; } = new(false, [], [], [], [], null, null, []);
+    internal static CommitPreview Rejected { get; } = new(false, [], [], [], [], null, null, [], false);
 }
 
 /// <summary>The stored document size of a written aggregate and the aggregate's budgets (<c>WarnBytes</c>, <c>HardBytes</c>).</summary>

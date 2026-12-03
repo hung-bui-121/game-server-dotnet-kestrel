@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using ErrorCode = GameServer.Errors.ErrorCode;
 using CoreErrorCodes = GameServer.Errors.CoreErrorCodes;
+using ErrorCodeSet = GameServer.Errors.ErrorCodeSet;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Gm;
 using GameServer.Modules.Iap;
@@ -116,8 +117,9 @@ public sealed class LoginCommitSemanticsTests : IAsyncLifetime
         delay.Delays.ShouldHaveSingleItem().ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(200));
     }
 
+    /// <summary>Review r1 m3: at most two 409 retries per call (each attempt counts against the per-device login rate limit).</summary>
     [Fact]
-    public async Task A_guest_login_answered_409_on_every_attempt_throws_after_max_retries()
+    public async Task A_guest_login_answered_409_on_every_attempt_throws_after_two_retries()
     {
         var (client, transport, _) = _harness.NewClient();
         transport.Before = (request, _) => IsLogin(request) ? ScriptedTransport.Error(409, ErrorCodes.ConcurrentUpdate, true, 200) : null;
@@ -127,8 +129,29 @@ public sealed class LoginCommitSemanticsTests : IAsyncLifetime
 
         ex.Error.Code.ShouldBe(ErrorCodes.ConcurrentUpdate);
         ex.Error.IsDefinitelyNotCommitted.ShouldBeTrue();
-        transport.RequestsTo(GameServerClient.LoginRoute).Count().ShouldBe(new GameServerClientOptions(new Uri("http://x/"), "1", "p", "b").MaxRetries + 1);
+        new GameServerClientOptions(new Uri("http://x/"), "1", "p", "b").MaxRetries.ShouldBeGreaterThan(GameServerClient.MaxLoginConflictRetries);
+        transport.RequestsTo(GameServerClient.LoginRoute).Count().ShouldBe(GameServerClient.MaxLoginConflictRetries + 1);
         client.HasSession.ShouldBeFalse();
+    }
+
+    /// <summary>Review r1 m3: the 409 cap is separate from the RATE_LIMITED retries; both stay within MaxRetries.</summary>
+    [Fact]
+    public async Task Rate_limited_retries_do_not_use_up_the_409_cap()
+    {
+        var (client, transport, _) = _harness.NewClient();
+        var logins = 0;
+        transport.Before = (request, _) => !IsLogin(request) ? null : logins++ switch
+        {
+            0 or 1 => ScriptedTransport.Error(429, ErrorCodes.RateLimited, true, 10),
+            2 or 3 => ScriptedTransport.Error(409, ErrorCodes.ConcurrentUpdate, true, 10),
+            _ => null,
+        };
+        var (localId, secret) = SdkHarness.NewDevice();
+
+        var login = await client.LoginGuestAsync(localId, secret);
+
+        login.IsNewPlayer.ShouldBeTrue();
+        transport.RequestsTo(GameServerClient.LoginRoute).Count().ShouldBe(5);
     }
 
     [Fact]
@@ -198,16 +221,50 @@ public sealed class LoginCommitSemanticsTests : IAsyncLifetime
 
     private static bool IsLogin(TransportRequest request) => request.Url.AbsolutePath.TrimStart('/') == GameServerClient.LoginRoute;
 
-    /// <summary>Core codes (all) and the non-200 codes of the framework modules; with <paramref name="includeBusiness"/> every code.</summary>
+    /// <summary>
+    /// Core codes (all) and the non-200 codes of every other framework code set; with <paramref name="includeBusiness"/> every code.
+    /// The sets are discovered (review r1 m8): every public static <c>ErrorCodeSet All</c> of a <c>GameServer.*</c> assembly.
+    /// </summary>
     private static List<ErrorCode> ServerCodes(bool includeBusiness = false)
     {
-        var codes = new List<ErrorCode>(CoreErrorCodes.All.Codes);
-        foreach (var set in new[] { IdentityErrors.All, IapErrors.All, EconomyErrors.All, GmErrorCodes.All })
+        var codes = new List<ErrorCode>();
+        foreach (var (owner, set) in FrameworkCodeSets())
         {
-            codes.AddRange(set.Codes.Where(c => includeBusiness || c.HttpStatus != 200));
+            codes.AddRange(set.Codes.Where(c => includeBusiness || owner == typeof(CoreErrorCodes) || c.HttpStatus != 200));
         }
 
         return codes;
+    }
+
+    /// <summary>Every <c>public static ErrorCodeSet All</c> declared in a <c>GameServer.*</c> assembly next to the tests.</summary>
+    private static List<(Type Owner, ErrorCodeSet Set)> FrameworkCodeSets()
+    {
+        var sets = new List<(Type, ErrorCodeSet)>();
+        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "GameServer.*.dll").Order(StringComparer.Ordinal))
+        {
+            var assembly = Assembly.Load(AssemblyName.GetAssemblyName(file));
+            foreach (var type in assembly.GetExportedTypes())
+            {
+                if (type.GetProperty("All", BindingFlags.Public | BindingFlags.Static) is { } all && all.PropertyType == typeof(ErrorCodeSet))
+                {
+                    sets.Add((type, (ErrorCodeSet)all.GetValue(null)!));
+                }
+            }
+        }
+
+        return sets;
+    }
+
+    /// <summary>The discovery cannot go vacuous: the framework's known sets are all found (a new one is guarded without listing it).</summary>
+    [Fact]
+    public void The_guard_discovers_every_framework_code_set()
+    {
+        var owners = FrameworkCodeSets().Select(s => s.Owner).ToList();
+
+        foreach (var expected in new[] { typeof(CoreErrorCodes), typeof(IdentityErrors), typeof(IapErrors), typeof(EconomyErrors), typeof(GmErrorCodes) })
+        {
+            owners.ShouldContain(expected);
+        }
     }
 
     private static string[] Unclassified(IEnumerable<ErrorCode> codes) =>

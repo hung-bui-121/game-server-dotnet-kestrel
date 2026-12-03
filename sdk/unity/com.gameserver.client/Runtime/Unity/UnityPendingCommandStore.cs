@@ -22,7 +22,9 @@ namespace GameServer.Client
         /// <see cref="NameProblem"/>.
         /// </param>
         /// <exception cref="ArgumentNullException"><paramref name="environmentName"/> is null.</exception>
-        /// <exception cref="ArgumentException"><paramref name="environmentName"/> breaks the rule above (message: <see cref="NameProblem"/>).</exception>
+        /// <exception cref="ArgumentException">
+        /// <paramref name="environmentName"/> breaks the rule above (the message passed to it: <see cref="NameProblem"/>).
+        /// </exception>
         /// <seealso cref="PersistentPendingCommandStore.FolderNameProblem(string)"/>
         public static PersistentPendingCommandStore Create(string environmentName)
         {
@@ -50,8 +52,9 @@ namespace GameServer.Client
         }
 
         /// <summary>
-        /// The rule <see cref="Create"/> applies (slice 022, FG-032): null for a valid name, otherwise the message of its
-        /// <see cref="ArgumentException"/>. Call it from an Editor <c>OnValidate</c> with the exact name the game passes.
+        /// The rule <see cref="Create"/> applies (slice 022, FG-032): null for a valid name, otherwise the message passed to its
+        /// <see cref="ArgumentException"/> (<c>ArgumentException.Message</c> also appends the parameter name). Call it from an Editor
+        /// <c>OnValidate</c> with the exact name the game passes.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="environmentName"/> is null.</exception>
         public static string? NameProblem(string environmentName) => PersistentPendingCommandStore.FolderNameProblem(environmentName);

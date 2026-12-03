@@ -78,8 +78,16 @@ public sealed class CommitRulesTests : IDisposable
     {
         CheckCode(null).ShouldBeNull();
         CheckCode(ProbeErrors.AlreadyClaimed).ShouldBeNull();
-        CheckCode(CoreErrorCodes.AggregateTooLarge).ShouldBeNull();
+        CheckCode(CoreErrorCodes.Ok).ShouldBeNull();
         CheckCode(CounterErrors.LimitExceeded).ShouldBeNull();
+    }
+
+    /// <summary>Slice 022 review r1 m8: the two HTTP 200 runner rejection codes are catalogued but never committable.</summary>
+    [Fact]
+    public void The_runner_rejection_codes_are_not_committable()
+    {
+        CheckCode(CoreErrorCodes.AggregateTooLarge).ShouldNotBeNull().ShouldContain("which the runner answers only when it refuses a commit");
+        CheckCode(CoreErrorCodes.CommandOutputTooLarge).ShouldNotBeNull().ShouldContain("which the runner answers only when it refuses a commit");
     }
 
     [Fact]

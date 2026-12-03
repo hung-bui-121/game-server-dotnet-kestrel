@@ -313,6 +313,8 @@ public sealed partial class CommandContextDouble : ICommandContext
     /// <see cref="CommitPreview.Outbox"/> (with the <c>dev_command</c> entry of a Dev command) and <see cref="CommitPreview.Claims"/>
     /// filled. A rejection commits nothing even when the handler wrote before rejecting (<see cref="Writes"/> still shows that buffer).
     /// Reports the stored document size of every written aggregate; result and receipt sizes need the overload with the encoder.
+    /// Without the encoder the result and receipt limits are not checked: <see cref="CommitPreview.OutputLimitsChecked"/> is false and
+    /// <see cref="CommitPreview.Commits"/> can be true for a command the runner refuses with <c>COMMAND_OUTPUT_TOO_LARGE</c>.
     /// The double's own <see cref="Outbox"/> is never changed.
     /// </summary>
     public CommitPreview PreviewCommit(ICommandOutcome outcome)
@@ -364,7 +366,7 @@ public sealed partial class CommandContextDouble : ICommandContext
             violations.Add(CommitRules.CheckReceiptSize(Descriptor.Operation, receiptBytes.Value, _commands)?.Line);
         }
 
-        return Previewed(violations, outbox, resultBytes?.Length, receiptBytes, sizes);
+        return Previewed(violations, outbox, resultBytes?.Length, receiptBytes, sizes, outputLimitsChecked: resultBytes is not null);
     }
 
     /// <summary>
@@ -396,7 +398,8 @@ public sealed partial class CommandContextDouble : ICommandContext
         IReadOnlyList<OutboxEntry> outbox,
         int? resultBytes,
         int? receiptBytes,
-        List<AggregateSizePreview> sizes)
+        List<AggregateSizePreview> sizes,
+        bool outputLimitsChecked)
     {
         string[] lines = [.. violations.OfType<string>()];
         var commits = lines.Length == 0;
@@ -408,7 +411,8 @@ public sealed partial class CommandContextDouble : ICommandContext
             commits ? [.. _claims] : [],
             resultBytes,
             receiptBytes,
-            sizes);
+            sizes,
+            outputLimitsChecked);
     }
 
     private CommandContext Inner => _inner ??= CreateInner();

@@ -216,7 +216,7 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   — read against zh-pvp-server `103a88a` and zh-pvp-client `97d0bc2fc` (both read-only). Facts found: `PlayerReadModel.Read`
   already returns null and `OnSectionChanged` refreshes from it (the risk is in `Changed` subscribers); the folder-rule copy is
   the private `OnlineSettings.FolderNameProblem` (the friction log calls it `EnvironmentNameProblem`); `CommitSizes.cs` parses a
-  `ReceiptMaxBytes = 0` line and keeps working until it is replaced (22 files use it); `OnlineSession.LoginAsync` retries only
+  `ReceiptMaxBytes = 0` line and keeps working until it is replaced (21 test files use it; review r1 m7); `OnlineSession.LoginAsync` retries only
   no-answer. `v0.7.0.md` not edited: the 016/BC-10 correction is a section of the draft.
 - [x] T061 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
   Architecture.Tests. Done when: totals recorded here (expected: baseline + new tests, 0 failed).
@@ -254,3 +254,33 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   `SectionChanged` and the reset still fire, the session is set, the login returns) and during a committed grant (`OK`, wallet
   event fired); store-level `Clear()` with a throwing `HandlerFailed`. Docs: XML of both events, consumer guide §10.5, PCR
   unity-sdk.
+- [x] m1 "A retried first login stays new" now reads "…`IsNewPlayer = true` unless another login of the same identity committed in
+  between": `RetryMode.GuestLogin` XML (`GameServerClient.cs`), `ErrorCodes.ConcurrentUpdate` XML, and the "nothing" and
+  `CONCURRENT_UPDATE` rows of the login table in every copy (PCR identity, PCR unity-sdk, consumer guide §13.1 with its lead-in
+  sentence, release draft table and BC-3). Both rows, not only 409: the "nothing" row has the same caveat.
+- [x] m2 Login table, every copy: `AGGREGATE_VERSION_AHEAD`/`AGGREGATE_UNREADABLE` row adds "at a first login, an initializer's
+  aggregate that cannot be read (`AccountWriter.cs:142-147`): only the mapping; the retry is a new player"; `INTERNAL` row: an
+  ambiguous/failed provider claim runs before the profile transaction, so it can only have committed the mapping.
+- [x] m3 Guest login retries `CONCURRENT_UPDATE` at most `GameServerClient.MaxLoginConflictRetries` (2, public const) per call,
+  separately from `RATE_LIMITED` and within `MaxRetries` (each attempt counts in `GuestLoginService.cs:65-66`). Tests:
+  `LoginCommitSemanticsTests` 409 on every attempt → 3 requests (was `MaxRetries + 1` = 5), and 2 × 429 + 2 × 409 then OK → 5
+  requests, new player. Docs: XML (`LoginGuestAsync`, `RetryMode`, `ErrorCodes.ConcurrentUpdate`), login table rows, BC-3.
+- [x] m4 `CommitPreview.OutputLimitsChecked` (last positional member): true with the encoder and for `PreviewAccountCreation()`,
+  false without the encoder and for a rejection; `Commits` and `PreviewCommit(outcome)` XML say the result/receipt limits are not
+  checked without it. Tests: `CommitPreviewTests` (an over-limit result previewed without the encoder → `Commits` true,
+  `OutputLimitsChecked` false), `ReceiptParityTests` (creation → true). Guide §5.1.
+- [x] m5 FG-032 wording: "the message passed to the factory's `ArgumentException` (its `Message` also appends the parameter name)"
+  in consumer guide §12.8, PCR unity-sdk, the XML of both `FolderNameProblem` and both `NameProblem` (and the factories'
+  `<exception>` lines).
+- [x] m6 The interleaved read calls `EnsureOpen()` and `Faults.ThrowIfUnavailable()` again before its second half. Test:
+  `InterleavedReadTests.A_store_made_unavailable_by_the_action_fails_the_second_half`.
+- [x] m7 Release draft: `CommitSizes.cs` is used by 21 test files at `103a88a` (`git grep -l` gives 22 with the file itself; T060
+  note fixed too); the `STORE_UNAVAILABLE` login-loop example was dropped in the C1 commit.
+- [x] m8 (a) `LoginCommitSemanticsTests.ServerCodes()` discovers every `public static ErrorCodeSet All` of the `GameServer.*`
+  assemblies in the test output (core: every code; others: non-200), plus `The_guard_discovers_every_framework_code_set` (core,
+  identity, iap, economy, gm must be found). Limit: a module assembly the Client.Tests project does not reference is not scanned.
+  (b) `CommitRules.CheckCode` refuses a commit with `AGGREGATE_TOO_LARGE` / `COMMAND_OUTPUT_TOO_LARGE`. Checked the rest of the
+  not-committed list: every other code is non-200 (`CONCURRENT_UPDATE` 409, `RATE_LIMITED` 429, …) and already refused by the
+  HTTP 200 rule, so only these two needed a new rule. Tests: `CommandRunnerTests.Commit_with_a_runner_rejection_code_…` (both codes,
+  nothing written) and the kit's `CommandContextDoubleTests.Check_commit_refuses_a_commit_with_a_runner_rejection_code`. BC-6 in
+  the release draft (no known caller); docs: PCR platform §3 row, module-authoring, consumer guide §9.

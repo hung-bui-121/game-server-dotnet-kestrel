@@ -341,6 +341,10 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         var result = new StoredDocument?[keys.Count];
         ReadCommittedInto(result, keys, 0, interleaved.AfterKeys);
         await interleaved.Action();
+
+        // The action may have closed the store or made it unavailable (review r1 m6): the second half checks again.
+        EnsureOpen();
+        Faults.ThrowIfUnavailable();
         ReadCommittedInto(result, keys, interleaved.AfterKeys, keys.Count);
         return result;
     }
