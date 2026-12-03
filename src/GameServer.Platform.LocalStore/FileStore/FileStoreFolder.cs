@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Platform.Persistence;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// The file store's folder (research R7, R9): the exclusive <c>.lock</c>, the <c>store.json</c> format file, document paths

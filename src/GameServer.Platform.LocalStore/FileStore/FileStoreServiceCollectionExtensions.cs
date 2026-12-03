@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 public static class FileStoreServiceCollectionExtensions
 {
@@ -25,7 +25,7 @@ public static class FileStoreServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(environment);
 
-        // Read by hand: GameServer.Platform.Testing has no configuration binder (no new package, plan T017).
+        // Read by hand: GameServer.Platform.LocalStore has no configuration binder (no new package, plan T017).
         var options = new FileStoreOptions { Folder = configuration[FolderKey] ?? string.Empty };
         string? error = null;
         if (configuration[ResetKey] is { Length: > 0 } reset)

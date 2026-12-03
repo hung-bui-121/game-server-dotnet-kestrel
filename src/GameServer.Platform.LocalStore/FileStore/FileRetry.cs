@@ -1,4 +1,4 @@
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// Rename/delete with a bounded retry on Windows sharing violations (antivirus, indexer holding a file briefly; research R8).

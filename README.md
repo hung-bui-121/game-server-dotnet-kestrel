@@ -112,7 +112,8 @@ dotnet test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Re
 | `src/GameServer.Platform.Web` | hosting (`AddGameServer`/`UseGameServer`), Protobuf, lỗi, profile, limit |
 | `src/GameServer.Platform.Couchbase` | store Couchbase (transactions, GetMulti, provisioning) |
 | `src/GameServer.Platform.Observability` | Serilog file log, OpenTelemetry, health checks (`AddObservability()`) |
-| `src/GameServer.Platform.Testing` | store in-memory + tiêm lỗi, `FakeClock`, file store của flavor local |
+| `src/GameServer.Platform.LocalStore` | store in-memory (+ tiêm lỗi `StoreFaultInjector`) và file store của flavor local/dev (slice 021, FG-005); host tham chiếu project này |
+| `src/GameServer.Platform.Testing` | test double: `FakeClock`, `InMemoryAnalyticsSink` (không bao giờ tham chiếu từ host) |
 | `src/GameServer.Modules.Identity*` | aggregate bắt buộc `profile`, guest login, session |
 | `src/GameServer.Modules.Economy*`, `src/GameServer.Modules.Iap*` | wallet/inventory, ledger (event analytics `ledger`, slice 019); mua IAP |
 | `src/GameServer.Modules.Gm*` | GM API: staff, cookie session, lookup, audit, CORS cho console, trang `/gm/v1/ui` (chỉ Development/Test) |

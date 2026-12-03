@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using GameServer.Config;
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Web.Endpoints;
 using GameServer.Platform.Web.Hosting;
 using GameServer.Protocol.Core.V1;

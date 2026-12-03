@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Testing;
 using Shouldly;

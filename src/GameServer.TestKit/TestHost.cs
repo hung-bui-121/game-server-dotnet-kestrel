@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using GameServer.Config;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Analytics;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Testing;
 using GameServer.Platform.Web.Auth;
 using GameServer.Platform.Web.Hosting;

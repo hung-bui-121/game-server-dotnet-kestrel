@@ -3,7 +3,7 @@ using GameServer.Time;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 public static class InMemoryServiceCollectionExtensions
 {

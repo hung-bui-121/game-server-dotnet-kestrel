@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// Document key ↔ file name stem (research R7). Literal bytes are <c>a-z 0-9 . _ -</c>; every other UTF-8 byte is <c>%XX</c>

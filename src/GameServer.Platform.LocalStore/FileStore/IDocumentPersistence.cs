@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
 using GameServer.Platform.Persistence;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// Receives every committed change of an <see cref="InMemoryDocumentStore"/> under the store lock, before it is visible

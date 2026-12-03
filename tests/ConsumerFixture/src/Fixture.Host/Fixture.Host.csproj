@@ -4,7 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Web/GameServer.Platform.Web.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Testing/GameServer.Platform.Testing.csproj" />
+    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.LocalStore/GameServer.Platform.LocalStore.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Couchbase/GameServer.Platform.Couchbase.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Observability/GameServer.Platform.Observability.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Modules.Identity.Adapters/GameServer.Modules.Identity.Adapters.csproj" />

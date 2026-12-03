@@ -38,7 +38,7 @@ public sealed class SessionTests
     public async Task Takeover_on_another_instance_reaches_every_instance_within_the_cache_window()
     {
         var clock = new GameServer.Platform.Testing.FakeClock();
-        var store = new GameServer.Platform.Testing.InMemoryDocumentStore(clock);
+        var store = new GameServer.Platform.LocalStore.InMemoryDocumentStore(clock);
         void Cache60(Dictionary<string, string?> s) => s["Identity:CacheSeconds"] = "60";
         await using var instanceA = await SampleTestHost.StartAsync(settings: Cache60, store: store, clock: clock);
         await using var instanceB = await SampleTestHost.StartAsync(settings: Cache60, store: store, clock: clock);

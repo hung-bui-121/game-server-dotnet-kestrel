@@ -1,4 +1,4 @@
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>Section <c>FileStore</c> (data-model §5): the development-only file store of the local flavor.</summary>
 public sealed class FileStoreOptions

@@ -1,5 +1,5 @@
 using System.Net;
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
 using Sample.Counter.Protocol.V1;

@@ -1,5 +1,6 @@
 using GameServer.Config;
 using GameServer.Modules.Identity;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Testing;
 using GameServer.Platform.Web.Hosting;
 using GameServer.Routing;

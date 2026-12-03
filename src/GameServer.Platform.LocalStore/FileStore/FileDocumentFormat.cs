@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Platform.Persistence;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// JSON shapes of the file store (data-model §6): the document file <c>{key, expiresAtUtc, content}</c> and the journal

@@ -1,6 +1,6 @@
 extern alias sdk;
 
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Web.Middleware;
 using Google.Protobuf;
 using sdk::GameServer.Client;

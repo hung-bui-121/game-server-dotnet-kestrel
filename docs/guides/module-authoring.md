@@ -536,8 +536,9 @@ transaction).
 
 Test kit của framework là project `src/GameServer.TestKit` (namespace `GameServer.TestKit`): `TestHost`,
 `LocalFlavorFactory<TEntryPoint>`, `CommandContextDouble`, `QueryContextDouble` + `QueryCheck` (slice 020), `TestGameConfig`,
-`ProtobufHttp`, `IdentityHttp`, `TestStores`, `GmBrowser`. Store và clock giả nằm trong `GameServer.Platform.Testing` (`InMemoryDocumentStore`,
-`FakeClock`, `StoreFaultInjector`). `GAMESERVER_TEST_STORE=File` chạy cùng test trên file store (slice 011).
+`ProtobufHttp`, `IdentityHttp`, `TestStores`, `GmBrowser`. Store in-memory và tiêm lỗi nằm trong `GameServer.Platform.LocalStore`
+(`InMemoryDocumentStore`, `StoreFaultInjector`, `StoreFault`; slice 021), clock giả và sink analytics trong `GameServer.Platform.Testing`
+(`FakeClock`, `InMemoryAnalyticsSink`). `GAMESERVER_TEST_STORE=File` chạy cùng test trên file store (slice 011).
 
 **Trong repo framework** (module ở `modules/` hoặc `samples/`, test trong `GameServer.slnx`): test project dưới `tests/`
 link `tests/Shared/*.cs` và gọi `SampleTestHost.StartAsync(...)` (mặc định Identity + `Sample.Counter`, config mẫu)

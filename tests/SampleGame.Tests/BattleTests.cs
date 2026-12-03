@@ -1,4 +1,4 @@
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using GameServer.Tests.Shared;
 using Shouldly;
 using Wire = SampleGame.Protocol.V1;

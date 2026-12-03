@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using GameServer.Jobs;
 using GameServer.Modules;
 using GameServer.Platform.Jobs;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Testing;
 using GameServer.Tests.Shared;

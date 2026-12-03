@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// Writes every committed change to the folder before it becomes visible (research R8). One change: temp file, then rename

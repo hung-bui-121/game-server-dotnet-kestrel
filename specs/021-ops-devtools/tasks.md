@@ -24,9 +24,12 @@
 
 ## Phase 3 — LocalStore assembly (US4, FG-005)
 
-- [ ] T020 Create `GameServer.Platform.LocalStore`; move in-memory + File stores and DI extensions; namespace change
-- [ ] T021 `Platform.Testing` keeps test doubles, references LocalStore; update every reference (src, samples C# projects, TestKit, ConsumerFixture, tests)
-- [ ] T022 Architecture tests updated (FR-031)
+- [x] T020 Create `GameServer.Platform.LocalStore`; move in-memory + File stores and DI extensions; namespace change
+  — `git mv` (history kept). Deviation: `StoreFault`/`StoreFaultInjector` moved too — they are the in-memory store's own public seam (`InMemoryDocumentStore.Faults`, ~75 call sites); keeping them in Testing would need a cycle or a breaking `Faults()` API. Testing keeps `FakeClock` and `InMemoryAnalyticsSink`.
+- [x] T021 `Platform.Testing` keeps test doubles, references LocalStore; update every reference (src, samples C# projects, TestKit, ConsumerFixture, tests)
+  — 52 C# files, SampleHost + Fixture.Host reference LocalStore only, TestKit and Platform.Tests both, `GameServer.slnx`; no tool referenced Testing. Docs: README, module-authoring, PCR §17, ADR 0001 note, consumer guide §3/§4, HTML 01/02.
+- [x] T022 Architecture tests updated (FR-031)
+  — `Only_the_local_store_assembly_knows_the_file_store` (renamed, Testing now also refused), transaction rule exempts LocalStore instead of Testing; new `LocalStoreArchitectureTests` (LocalStore → Core + Platform only, Testing exports test doubles only, host projects/binary never reference Testing).
 
 ## Phase 4 — Hosting helpers (US3, FG-009)
 

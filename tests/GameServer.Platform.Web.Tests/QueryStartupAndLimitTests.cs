@@ -275,7 +275,7 @@ public sealed class QueryStartupAndLimitTests
         ex.Violations.ShouldContain($"{Module} 'qhandler.raw' handler RawHandler takes CouchbaseConnection 'connection'{Rule}");
         ex.Violations.ShouldContain($"{Module} 'qhandler.raw' handler RawHandler takes FileDocumentStore 'files'{Rule}");
         typeof(IRawStoreAccess).IsAssignableFrom(typeof(GameServer.Platform.Couchbase.CouchbaseConnection)).ShouldBeTrue();
-        typeof(IRawStoreAccess).IsAssignableFrom(typeof(GameServer.Platform.Testing.FileDocumentStore)).ShouldBeTrue();
+        typeof(IRawStoreAccess).IsAssignableFrom(typeof(GameServer.Platform.LocalStore.FileDocumentStore)).ShouldBeTrue();
     }
 
     [Fact]
@@ -375,7 +375,7 @@ public sealed class QueryStartupAndLimitTests
     public sealed class RawHandler(
         IStoreInitializer initializer,
         GameServer.Platform.Couchbase.CouchbaseConnection connection,
-        GameServer.Platform.Testing.FileDocumentStore files) : IQueryHandler<ProbeQuery, string>
+        GameServer.Platform.LocalStore.FileDocumentStore files) : IQueryHandler<ProbeQuery, string>
     {
         public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
             ValueTask.FromResult(QueryOutcome<string>.Ok($"{initializer}{connection}{files}"));

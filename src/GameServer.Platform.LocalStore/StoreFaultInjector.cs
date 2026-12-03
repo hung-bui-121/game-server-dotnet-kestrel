@@ -1,4 +1,4 @@
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 public enum StoreFault
 {

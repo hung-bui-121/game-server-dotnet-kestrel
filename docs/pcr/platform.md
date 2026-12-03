@@ -735,9 +735,11 @@ Store bị từ chối thì thư mục/kết nối không bị chạm tới (l�
 
 ### File store (semantic với công cụ dev)
 
-`FileDocumentStore` (`GameServer.Platform.Testing`) = `InMemoryDocumentStore` (cùng semantic transaction; conformance chạy cả
-trên file store, kèm kiểm mở lại) + ghi xuống đĩa trước khi thay đổi được nhìn thấy. Đăng ký: `AddFileDocumentStore(services,
-configuration, environment)`; arch test: ngoài `GameServer.Platform.Testing` chỉ host và test được phụ thuộc.
+`FileDocumentStore` (`GameServer.Platform.LocalStore` từ slice 021; trước đó `GameServer.Platform.Testing`) = `InMemoryDocumentStore`
+(cùng semantic transaction; conformance chạy cả trên file store, kèm kiểm mở lại) + ghi xuống đĩa trước khi thay đổi được nhìn thấy.
+Đăng ký: `AddFileDocumentStore(services, configuration, environment)`; arch test: ngoài `GameServer.Platform.LocalStore` chỉ host và
+test được phụ thuộc; `GameServer.Platform.LocalStore` chỉ phụ thuộc `GameServer.Platform`; host không tham chiếu
+`GameServer.Platform.Testing` (`LocalStoreArchitectureTests`).
 
 | Mục | Giá trị |
 | --- | --- |

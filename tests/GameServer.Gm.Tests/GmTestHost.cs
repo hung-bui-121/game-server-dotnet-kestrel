@@ -18,7 +18,7 @@ public static class GmTestHost
     /// <summary>Staff seeded by <see cref="StartAsync"/>: id → (roles, extra permissions, scope override, disabled).</summary>
     public static Task<TestHost> StartAsync(
         Action<Dictionary<string, string?>>? settings = null,
-        GameServer.Platform.Testing.InMemoryDocumentStore? store = null,
+        GameServer.Platform.LocalStore.InMemoryDocumentStore? store = null,
         GameServer.Platform.Testing.FakeClock? clock = null,
         Action<Microsoft.Extensions.DependencyInjection.IServiceCollection>? services = null,
         Action<GameServer.Platform.Web.Hosting.GameServerBuilder>? extra = null) =>

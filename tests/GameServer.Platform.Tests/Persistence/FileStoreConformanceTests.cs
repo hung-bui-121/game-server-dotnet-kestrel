@@ -1,3 +1,4 @@
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Testing;
 using Shouldly;

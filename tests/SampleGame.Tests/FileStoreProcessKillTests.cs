@@ -7,7 +7,7 @@ using GameServer.Aggregates;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Economy.Protocol.V1;
 using GameServer.Platform.Commands;
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Web.Auth;
 using GameServer.Tests.Shared;
 using Microsoft.Extensions.Logging.Abstractions;

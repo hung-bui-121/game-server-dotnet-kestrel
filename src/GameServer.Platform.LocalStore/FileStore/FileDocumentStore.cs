@@ -4,7 +4,7 @@ using GameServer.Time;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// Development-only document store backed by a folder of JSON files, one per document (research R6). It is an

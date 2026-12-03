@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using GameServer.Platform;
 using GameServer.Platform.Analytics;
 using GameServer.Platform.Couchbase;
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using Shouldly;
 
 namespace SampleGame.Tests;

@@ -13,6 +13,7 @@ using GameServer.Platform.Analytics;
 using GameServer.Platform.Commands;
 using GameServer.Platform.Diagnostics;
 using GameServer.Platform.Jobs;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Privacy;
 using GameServer.Platform.Registry;

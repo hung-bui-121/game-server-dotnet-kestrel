@@ -151,7 +151,7 @@ public sealed class ConsoleSinkTests
         (await observed.Host.Client().GetAsync("/api/v1/nope")).StatusCode.ShouldBe(System.Net.HttpStatusCode.NotFound);
 
         // The kit's capturing provider sits in builder.Logging: Serilog (writeToProviders: false) never forwards to it.
-        observed.Host.LogEntries.ShouldNotContain(e => e.Category != typeof(GameServer.Platform.Testing.FileDocumentStore).FullName);
+        observed.Host.LogEntries.ShouldNotContain(e => e.Category != typeof(GameServer.Platform.LocalStore.FileDocumentStore).FullName);
     }
 
     private static void ConsoleOn(Dictionary<string, string?> settings) => settings["Observability:Logging:Console:Enabled"] = "true";

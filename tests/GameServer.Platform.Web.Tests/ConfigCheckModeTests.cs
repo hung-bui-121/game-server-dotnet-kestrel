@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Web.Hosting;
 using GameServer.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;

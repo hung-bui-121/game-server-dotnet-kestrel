@@ -1,6 +1,7 @@
 using System.Net;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Gm;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Testing;
 using GameServer.Platform.Web.Security;
 using GameServer.Tests.Shared;

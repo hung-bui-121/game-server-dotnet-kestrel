@@ -6,10 +6,10 @@ using GameServer.Modules.Iap;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Commands;
 using GameServer.Platform.Couchbase;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Observability;
 using GameServer.Platform.Observability.Analytics;
 using GameServer.Platform.Persistence;
-using GameServer.Platform.Testing;
 using GameServer.Platform.Web.Hosting;
 using GameServer.TestKit;
 using NetArchTest.Rules;
@@ -31,7 +31,8 @@ public sealed class ArchitectureTests
     private static readonly Assembly Platform = typeof(CommandRunner).Assembly;
     private static readonly Assembly PlatformWeb = typeof(GameServerBuilder).Assembly;
     private static readonly Assembly PlatformCouchbase = typeof(CouchbaseDocumentStore).Assembly;
-    private static readonly Assembly PlatformTesting = typeof(InMemoryDocumentStore).Assembly;
+    private static readonly Assembly PlatformLocalStore = typeof(InMemoryDocumentStore).Assembly;
+    private static readonly Assembly PlatformTesting = typeof(GameServer.Platform.Testing.FakeClock).Assembly;
     private static readonly Assembly PlatformObservability = typeof(ObservabilityModule).Assembly;
     private static readonly Assembly IdentityBusiness = typeof(ProfileState).Assembly;
     private static readonly Assembly IdentityAdapters = typeof(IdentityModule).Assembly;
@@ -53,7 +54,7 @@ public sealed class ArchitectureTests
         [IdentityBusiness, IdentityAdapters, CounterBusiness, CounterAdapters, EconomyBusiness, EconomyAdapters, IapBusiness, IapAdapters, GameBusiness, GameAdapters, GmBusiness, GmAdapters];
 
     private static readonly Assembly[] AllFrameworkAndModules =
-        [Core, Platform, PlatformWeb, PlatformCouchbase, PlatformTesting, PlatformObservability, TestKit, .. ModuleAssemblies];
+        [Core, Platform, PlatformWeb, PlatformCouchbase, PlatformLocalStore, PlatformTesting, PlatformObservability, TestKit, .. ModuleAssemblies];
 
     private static void ShouldPass(ConditionList rule, string because)
     {
@@ -144,7 +145,7 @@ public sealed class ArchitectureTests
     [Fact]
     public void Only_platform_writes_through_transactions()
     {
-        foreach (var assembly in AllFrameworkAndModules.Where(a => a != Platform && a != PlatformCouchbase && a != PlatformTesting))
+        foreach (var assembly in AllFrameworkAndModules.Where(a => a != Platform && a != PlatformCouchbase && a != PlatformLocalStore))
         {
             // Slice 013 T032: the kit's detached stub is the transaction behind the runner's own context in handler tests (no store).
             var types = assembly == TestKit
@@ -194,12 +195,13 @@ public sealed class ArchitectureTests
     }
 
     [Fact]
-    public void Only_the_testing_assembly_knows_the_file_store()
+    public void Only_the_local_store_assembly_knows_the_file_store()
     {
-        // The development-only file store (slice 011) is chosen by hosts; framework and module code never depends on it.
-        Types.InAssembly(PlatformTesting).That().HaveDependencyOn(typeof(FileDocumentStore).FullName!).GetTypes()
+        // The development-only file store (slice 011) is chosen by hosts; framework and module code never depends on it. Slice 021
+        // (FG-005): it lives in GameServer.Platform.LocalStore; GameServer.Platform.Testing (test doubles) does not know it either.
+        Types.InAssembly(PlatformLocalStore).That().HaveDependencyOn(typeof(FileDocumentStore).FullName!).GetTypes()
             .ShouldContain(typeof(FileStoreServiceCollectionExtensions), "rule must see a real dependency");
-        foreach (var assembly in AllFrameworkAndModules.Where(a => a != PlatformTesting))
+        foreach (var assembly in AllFrameworkAndModules.Where(a => a != PlatformLocalStore))
         {
             // Slice 013 T032: the kit's TestHost builds the file store a test asks for (TestStoreKind.File) through kit-internal
             // TestStores code; its public surface never exposes it (FR-014).

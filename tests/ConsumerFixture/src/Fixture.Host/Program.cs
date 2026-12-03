@@ -4,9 +4,9 @@ using GameServer.Modules.Gm;
 using GameServer.Modules.Identity;
 using GameServer.Platform;
 using GameServer.Platform.Couchbase;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Observability;
 using GameServer.Platform.Observability.Analytics;
-using GameServer.Platform.Testing;
 using GameServer.Platform.Web.Hosting;
 using GameServer.Platform.Web.Requests;
 

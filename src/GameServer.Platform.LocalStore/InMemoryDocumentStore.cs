@@ -8,7 +8,7 @@ using GameServer.Platform.Commands;
 using GameServer.Platform.Persistence;
 using GameServer.Time;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// In-process transactional store with optimistic concurrency (research R15). Reproduces the semantics the

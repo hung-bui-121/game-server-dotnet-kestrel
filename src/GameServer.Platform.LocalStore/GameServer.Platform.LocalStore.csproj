@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Development stores (slice 021, FG-005): the InMemory and File document stores and their DI registration, for hosts of the
+    local and dev flavors and for tests. Refused outside Development/Test at startup (IDevelopmentOnlyStore, FR-007). A production
+    host references this assembly, never GameServer.Platform.Testing (test doubles only).
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\GameServer.Platform\GameServer.Platform.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="GameServer.Platform.Tests" />
+  </ItemGroup>
+</Project>

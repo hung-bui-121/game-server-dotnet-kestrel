@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using GameServer.Modules.Gm;
 using GameServer.Modules.Identity;
 using GameServer.Modules.Identity.Protocol.V1;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Testing;
 using GameServer.Platform.Web.Middleware;
 using GameServer.Tests.Shared;

@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- Test doubles only (FakeClock, InMemoryAnalyticsSink); the development stores live in GameServer.Platform.LocalStore (slice 021). -->
   <ItemGroup>
     <ProjectReference Include="..\GameServer.Platform\GameServer.Platform.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <InternalsVisibleTo Include="GameServer.Platform.Tests" />
+    <ProjectReference Include="..\GameServer.Platform.LocalStore\GameServer.Platform.LocalStore.csproj" />
   </ItemGroup>
 </Project>

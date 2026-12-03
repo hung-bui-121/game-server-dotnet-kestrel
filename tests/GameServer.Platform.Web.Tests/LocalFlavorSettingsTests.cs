@@ -1,7 +1,7 @@
 using System.Reflection;
 using GameServer.Platform.Analytics;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Observability;
-using GameServer.Platform.Testing;
 using Shouldly;
 
 namespace GameServer.Platform.Web.Tests;

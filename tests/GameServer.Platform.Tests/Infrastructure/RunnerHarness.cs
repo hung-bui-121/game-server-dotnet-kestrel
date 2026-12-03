@@ -7,6 +7,7 @@ using GameServer.Platform.Aggregates;
 using GameServer.Platform.Commands;
 using GameServer.Platform.Config;
 using GameServer.Platform.Diagnostics;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Outbox;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Registry;

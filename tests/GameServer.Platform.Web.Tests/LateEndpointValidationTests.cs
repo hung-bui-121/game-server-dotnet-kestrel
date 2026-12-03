@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using GameServer.Actors;
-using GameServer.Platform.Testing;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Web.Catalog;
 using GameServer.Platform.Web.Commands;
 using GameServer.Platform.Web.Hosting;

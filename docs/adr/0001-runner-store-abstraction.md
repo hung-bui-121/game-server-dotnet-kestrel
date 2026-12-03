@@ -16,7 +16,8 @@ instance, replay window) nằm trong runner. Máy phát triển hiện không c�
   `ITransactionalDocumentStore` / `ITransactionContext` (get bundle, insert, replace, chạy transaction; lỗi chuẩn
   hoá: ambiguous, expired, failed, document exists, stale read).
 - `GameServer.Platform.Couchbase` là nơi **duy nhất** gọi Couchbase SDK và implement store bằng distributed
-  transactions. `GameServer.Platform.Testing` implement cùng contract in-memory với tiêm lỗi.
+  transactions. `GameServer.Platform.Testing` implement cùng contract in-memory với tiêm lỗi (slice 021: store in-memory và file
+  chuyển sang `GameServer.Platform.LocalStore`).
 - Một bộ store conformance test chạy trên cả hai implementation.
 - Arch test: chỉ Platform/Platform.Couchbase/Platform.Testing được phụ thuộc `ITransactionContext`; module không
   phụ thuộc store; chỉ Platform.Couchbase phụ thuộc SDK.

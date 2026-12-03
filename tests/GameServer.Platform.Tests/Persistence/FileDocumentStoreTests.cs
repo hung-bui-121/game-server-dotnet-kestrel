@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json.Nodes;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Registry;
 using GameServer.Platform.Testing;

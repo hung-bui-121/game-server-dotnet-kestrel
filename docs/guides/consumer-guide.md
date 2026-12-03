@@ -145,7 +145,7 @@ The host (from `tests/ConsumerFixture/src/Fixture.Host/Fixture.Host.csproj`); `<
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Web/GameServer.Platform.Web.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Testing/GameServer.Platform.Testing.csproj" />
+    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.LocalStore/GameServer.Platform.LocalStore.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Couchbase/GameServer.Platform.Couchbase.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Observability/GameServer.Platform.Observability.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Modules.Identity.Adapters/GameServer.Modules.Identity.Adapters.csproj" />
@@ -172,9 +172,9 @@ using Fixture.Host;
 using GameServer.Modules.Identity;
 using GameServer.Platform;
 using GameServer.Platform.Couchbase;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Observability;
 using GameServer.Platform.Observability.Analytics;
-using GameServer.Platform.Testing;
 using GameServer.Platform.Web.Hosting;
 using GameServer.Platform.Web.Requests;
 

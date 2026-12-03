@@ -3,8 +3,8 @@ using GameServer.Errors;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Commands;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
-using GameServer.Platform.Testing;
 using GameServer.Platform.Tests.Infrastructure;
 using Shouldly;
 

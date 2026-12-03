@@ -1,6 +1,6 @@
 using GameServer.Platform.Registry;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>Startup check of the file store settings (data-model §5): folder set, Windows path budget (R7).</summary>
 internal sealed class FileStoreCheck(FileStoreSettings settings, ModuleRegistry registry, string? configurationError) : IStartupCheck

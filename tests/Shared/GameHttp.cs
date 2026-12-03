@@ -89,7 +89,7 @@ public static class GameHttp
 
     public static Task<TestHost> StartGameAsync(
         Action<Dictionary<string, string?>>? settings = null,
-        GameServer.Platform.Testing.InMemoryDocumentStore? store = null,
+        GameServer.Platform.LocalStore.InMemoryDocumentStore? store = null,
         GameServer.Platform.Testing.FakeClock? clock = null,
         Action<GameServerBuilder>? extra = null) =>
         SampleTestHost.StartAsync(

@@ -7,6 +7,7 @@ using GameServer.Modules.Identity;
 using GameServer.Modules.Identity.Protocol.V1;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Jobs;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Privacy;
 using GameServer.Platform.Registry;
 using GameServer.Platform.Testing;

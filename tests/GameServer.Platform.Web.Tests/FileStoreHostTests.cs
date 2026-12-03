@@ -4,6 +4,7 @@ using GameServer.Aggregates;
 using GameServer.Modules.Identity;
 using GameServer.Modules.Identity.Protocol.V1;
 using GameServer.Platform.Jobs;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Testing;
 using GameServer.Tests.Shared;

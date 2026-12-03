@@ -4,7 +4,7 @@ using GameServer.Platform.Persistence;
 using GameServer.Time;
 using Microsoft.Extensions.Logging;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>
 /// Startup side of the file store (research R8, R9): crash recovery (temporary files, journal replay), then a parallel load of

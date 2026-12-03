@@ -9,6 +9,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="Shouldly" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <ProjectReference Include="..\..\src\GameServer.Platform.LocalStore\GameServer.Platform.LocalStore.csproj" />
     <ProjectReference Include="..\..\src\GameServer.Platform.Testing\GameServer.Platform.Testing.csproj" />
     <ProjectReference Include="..\..\src\GameServer.Modules.Identity\GameServer.Modules.Identity.csproj" />
     <ProjectReference Include="..\..\modules\Sample.Counter\Sample.Counter\Sample.Counter.csproj" />

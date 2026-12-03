@@ -2,9 +2,9 @@ using System.Text.Json.Nodes;
 using GameServer.Modules;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Aggregates;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Privacy;
-using GameServer.Platform.Testing;
 using GameServer.Platform.Tests.Infrastructure;
 using Shouldly;
 

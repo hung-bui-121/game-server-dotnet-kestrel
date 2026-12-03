@@ -3,6 +3,7 @@ using GameServer.Modules.Identity;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Caching;
 using GameServer.Platform.Limits;
+using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Testing;
 using GameServer.Platform.Tests.Infrastructure;

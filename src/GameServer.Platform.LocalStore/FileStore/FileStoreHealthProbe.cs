@@ -1,6 +1,6 @@
 using GameServer.Platform.Persistence;
 
-namespace GameServer.Platform.Testing;
+namespace GameServer.Platform.LocalStore;
 
 /// <summary>Readiness of the file store (R8): unhealthy once faulted, otherwise the default store probe.</summary>
 internal sealed class FileStoreHealthProbe(FileDocumentStore fileStore) : IStoreHealthProbe

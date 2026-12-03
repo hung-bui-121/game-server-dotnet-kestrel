@@ -275,7 +275,7 @@ public sealed class AccountDeletionTests : IAsyncLifetime
         var localId = IdentityHttp.NewLocalId();
         var secret = IdentityHttp.NewSecret();
         _a.Store.Faults.OnlyWhenWritingCollection = IdentityAggregates.ProfileDescriptor.Collection;
-        _a.Store.Faults.Enqueue(GameServer.Platform.Testing.StoreFault.FailBeforeCommit);
+        _a.Store.Faults.Enqueue(GameServer.Platform.LocalStore.StoreFault.FailBeforeCommit);
         var failed = await _a.Client().PostLoginAsync(localId, secret);
         _a.Store.Faults.OnlyWhenWritingCollection = null;
         failed.IsSuccessStatusCode.ShouldBeFalse();
