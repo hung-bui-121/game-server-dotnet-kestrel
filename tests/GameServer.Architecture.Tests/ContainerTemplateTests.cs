@@ -72,7 +72,7 @@ public sealed class ContainerTemplateTests : IDisposable
         commands.ShouldContain(l => l.Contains("$TEST_FILTER", StringComparison.Ordinal), "the test stage leaves out tests that need .git");
         commands.ShouldContain("FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime", "Ubuntu with tzdata, not -alpine or -noble-chiseled");
         commands.Count(l => l.StartsWith("ARG HOST_ASSEMBLY=", StringComparison.Ordinal)).ShouldBe(2, "an ARG is per stage: build and runtime");
-        commands.ShouldContain("USER app");
+        commands.ShouldContain("USER $APP_UID", "a numeric user, so runAsNonRoot can check it (review m7)");
         commands.ShouldContain("EXPOSE 8080");
         commands.ShouldContain(l => l.StartsWith("ENTRYPOINT", StringComparison.Ordinal) && l.Contains("exec dotnet", StringComparison.Ordinal),
             "dotnet must be PID 1 to receive SIGTERM");

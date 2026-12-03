@@ -16,13 +16,16 @@ namespace GameServer.Hosting;
 /// Dev modules (where the Dev profile is allowed), <c>Build</c>, the <see cref="ConfigureApp"/> and <see cref="MapEndpoints"/> hooks,
 /// then <see cref="GameServerRunExtensions.RunGameServerAsync"/>. A <see cref="GameServerStartupException"/> before the run prints
 /// the startup report on stderr and returns exit code 1; the run returns the codes of <see cref="HostExitCodes"/>.
+/// Every hook runs in every mode and can receive the <see cref="HostMode"/> (review m5): the check-config and export modes promise
+/// no store, secret or port, so a hook resolves or calls a store-backed service only when the mode is
+/// <see cref="HostMode.Serve"/> or <see cref="HostMode.Provision"/>.
 /// </summary>
 public sealed class GameServerHost
 {
     private readonly string[] _args;
-    private readonly List<Action<GameServerBuilder>> _modules = [];
-    private readonly List<Action<WebApplication>> _appHooks = [];
-    private readonly List<Action<IEndpointRouteBuilder>> _endpointHooks = [];
+    private readonly List<Action<GameServerBuilder, HostMode>> _modules = [];
+    private readonly List<Action<WebApplication, HostMode>> _appHooks = [];
+    private readonly List<Action<IEndpointRouteBuilder, HostMode>> _endpointHooks = [];
     private bool _developmentTools;
     private Action<GameServerBuilder>? _devModules;
 
@@ -40,6 +43,14 @@ public sealed class GameServerHost
     /// called in order, after the store and before the Dev modules.
     /// </summary>
     public GameServerHost AddModules(Action<GameServerBuilder> modules)
+    {
+        ArgumentNullException.ThrowIfNull(modules);
+        return AddModules((gameServer, _) => modules(gameServer));
+    }
+
+    /// <summary><see cref="AddModules(Action{GameServerBuilder})"/> for a step that depends on the host mode (for example a secret
+    /// source that only serving needs).</summary>
+    public GameServerHost AddModules(Action<GameServerBuilder, HostMode> modules)
     {
         ArgumentNullException.ThrowIfNull(modules);
         _modules.Add(modules);
@@ -65,6 +76,13 @@ public sealed class GameServerHost
     public GameServerHost ConfigureApp(Action<WebApplication> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
+        return ConfigureApp((app, _) => configure(app));
+    }
+
+    /// <summary><see cref="ConfigureApp(Action{WebApplication})"/> with the host mode: touch the store only in Serve/Provision.</summary>
+    public GameServerHost ConfigureApp(Action<WebApplication, HostMode> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
         _appHooks.Add(configure);
         return this;
     }
@@ -74,6 +92,13 @@ public sealed class GameServerHost
     /// <see cref="GameServerBuilder.DeclareRoutes"/> in <see cref="AddModules"/> and mapped with <c>MapDeclared</c> (FG-026).
     /// </summary>
     public GameServerHost MapEndpoints(Action<IEndpointRouteBuilder> map)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+        return MapEndpoints((routes, _) => map(routes));
+    }
+
+    /// <summary><see cref="MapEndpoints(Action{IEndpointRouteBuilder})"/> with the host mode.</summary>
+    public GameServerHost MapEndpoints(Action<IEndpointRouteBuilder, HostMode> map)
     {
         ArgumentNullException.ThrowIfNull(map);
         _endpointHooks.Add(map);
@@ -118,7 +143,7 @@ public sealed class GameServerHost
 
         foreach (var modules in _modules)
         {
-            modules(gameServer);
+            modules(gameServer, commandLine.Mode);
         }
 
         if (_developmentTools)
@@ -129,12 +154,12 @@ public sealed class GameServerHost
         var app = builder.Build();
         foreach (var hook in _appHooks)
         {
-            hook(app);
+            hook(app, commandLine.Mode);
         }
 
         foreach (var map in _endpointHooks)
         {
-            map(app);
+            map(app, commandLine.Mode);
         }
 
         return app;

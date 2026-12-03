@@ -5,6 +5,16 @@
 > Docker trên `samples/SampleHost`: `dotnet publish -c Release`, rồi `--check-config` cho `Dev`, `Beta`, `Uat`, `Live` (exit 0, không
 > ghi file nào vào thư mục publish); đã kiểm switch lọc test `--filter-not-trait Category=RequiresGit` được chấp nhận. Game đầu
 > tiên build bằng Docker ghi kết quả `docker build` / `docker run` (và cỡ image) vào trang này.
+>
+> **Chưa kiểm được khi không có Docker** (mỗi mục [VERIFY] cho tới khi một game ghi kết quả ở đây):
+>
+> | Mục | Rủi ro | Cách khác khi không đạt |
+> | --- | --- | --- |
+> | `docker build` / `docker run` của template | lệnh `RUN` hoặc đường dẫn sai trong Linux | sửa theo log build đầu tiên |
+> | Tag `mcr.microsoft.com/dotnet/sdk:10.0.403` có trên MCR | `FROM` không tìm thấy image | `docker manifest inspect mcr.microsoft.com/dotnet/sdk:10.0.403` trước; zh-pvp thấy tag này ngày 2026-11-05 |
+> | `RUN --mount=type=cache` cần **BuildKit** (Docker ≥ 23 mặc định, hoặc `DOCKER_BUILDKIT=1`, `docker buildx`) | Kaniko và builder cũ (một số cấu hình Auto DevOps) báo lỗi cú pháp `--mount` | bỏ `--mount=type=cache,…` ở hai lệnh `RUN` (restore NuGet mỗi lần build, chậm hơn nhưng đúng) và bỏ dòng `# syntax=` |
+> | `dotnet test --solution … --filter-not-trait Category=RequiresGit` trong container | switch đi qua mọi project test (Microsoft.Testing.Platform) | đã kiểm trên một project ngoài Docker; nếu không qua: `--filter-not-method <tên test>` như zh-pvp |
+> | `ASPNETCORE_HTTP_PORTS=8080` có sẵn trong `aspnet:10.0` | container nghe cổng khác | đặt `ENV ASPNETCORE_HTTP_PORTS=8080` trong stage `runtime` |
 
 Trang này dành cho repo **game** (host dùng framework qua submodule `framework/`) và DevOps của game. Chi tiết từng setting:
 `docs/html/03-deploy.html` (flavor, secret, Couchbase, probe, shutdown) và `docs/guides/environments-and-local-run.md` (§6.1
@@ -46,7 +56,7 @@ context là thư mục chứa nó. Vì vậy template tên `host.Dockerfile`.
 | `build` | `mcr.microsoft.com/dotnet/sdk:${SDK_VERSION}`; `COPY . .`; `dotnet build $SOLUTION -c Release` (0 warning: `TreatWarningsAsErrors` qua `framework/build/GameServer.Consumer.props`) rồi `dotnet test --solution $SOLUTION -c Release --no-build $TEST_FILTER` | **Không có `.git`** trong context (`.dockerignore`): test hỏi git (tag submodule framework, file được track) không chạy được. Đánh dấu chúng `[Trait("Category", "RequiresGit")]` hoặc cho chúng skip khi không có `.git`; kiểm tag là việc của bước checkout trong pipeline. Test fail = không có image |
 | publish | `dotnet publish $HOST_PROJECT -c Release -o /app` | **Không `--no-build`**: project framework không nằm trong solution game, nên build của solution dịch chúng ở cấu hình mặc định Debug, và publish `--no-build` sau đó lỗi `MSB3030` (đo 2026-11-05 ở zh-pvp). Publish của project tự build bản Release |
 | check-config | `cd /app` rồi `dotnet $HOST_ASSEMBLY.dll --check-config` cho từng flavor của `CHECK_FLAVORS` | Content root = thư mục hiện tại, nên phải `cd /app`. Log / analytics trỏ ra `/tmp/check-config` rồi xoá, để không trạng thái nào của bước kiểm vào image (đo trên SampleHost: bước kiểm không ghi file nào) |
-| `runtime` | `mcr.microsoft.com/dotnet/aspnet:10.0` (Ubuntu 24.04, có `tzdata`); `WORKDIR /app`; `COPY --from=build /app .`; `USER app` | **User `app` = UID/GID 1654** (`APP_UID` của image .NET): volume mount vào `/var/lib/gameserver` phải ghi được bởi 1654. **Cổng 8080**: `ASPNETCORE_HTTP_PORTS=8080` có sẵn trong image ([VERIFY] — chưa chạy container; zh-pvp đã kiểm bản publish với biến này nghe `http://[::]:8080`). `-alpine` / `-noble-chiseled`: không có dữ liệu múi giờ → exit 1 khi analytics bật ngoài Development/Test; `-noble-chiseled-extra` có nhưng không có shell cho `ENTRYPOINT` của template (đổi thành `["dotnet", "<Host>.dll"]`) |
+| `runtime` | `mcr.microsoft.com/dotnet/aspnet:10.0` (Ubuntu 24.04, có `tzdata`); `WORKDIR /app`; `COPY --from=build /app .`; `USER $APP_UID` | **User `app` = UID/GID 1654** (`APP_UID` của image .NET; `USER` dùng số để Kubernetes `runAsNonRoot` kiểm được, review m7): volume mount vào `/var/lib/gameserver` phải ghi được bởi 1654. **Cổng 8080**: `ASPNETCORE_HTTP_PORTS=8080` có sẵn trong image ([VERIFY] — chưa chạy container; zh-pvp đã kiểm bản publish với biến này nghe `http://[::]:8080`). `-alpine` / `-noble-chiseled`: không có dữ liệu múi giờ → exit 1 khi analytics bật ngoài Development/Test; `-noble-chiseled-extra` có nhưng không có shell cho `ENTRYPOINT` của template (đổi thành `["dotnet", "<Host>.dll"]`) |
 
 Thêm:
 
@@ -58,8 +68,11 @@ Thêm:
   Loại `framework/samples/` (dự án Unity, `Library/` có thể nhiều GB) và `framework/gm-console/` (`node_modules`).
 - Không có secret, certificate, flavor hay công tắc dev trong image: mọi thứ đặt lúc chạy (mục 4).
 - Dòng log khởi động không có commit (không `.git` lúc build): đối chiếu bản đang chạy bằng tag image / nhãn `revision`.
-- Image có `appsettings.Local.json` nếu project host không loại nó khỏi publish; flavor `Local` chỉ dành cho máy dev (game có thể
-  đặt `CopyToPublishDirectory="Never"` cho file đó).
+- `COPY --from=build /app .` chép **mọi** file publish. Loại flavor của máy dev trong project host (bước bắt buộc của template):
+  `<Content Update="appsettings.Local.json" CopyToPublishDirectory="Never" />` — khi đó `ASPNETCORE_ENVIRONMENT=Local` không khởi
+  động được trong image. Mọi file flavor còn lại (kể cả `appsettings.Dev.json`) nằm trong image và **không được chứa secret thật**:
+  mật khẩu staff seed GM của Dev, connection string, khoá… đặt bằng biến môi trường từ secret store lúc chạy (file chỉ giữ giá trị
+  giả hoặc trống).
 
 ## 3. Bước `--check-config` (FG-037)
 

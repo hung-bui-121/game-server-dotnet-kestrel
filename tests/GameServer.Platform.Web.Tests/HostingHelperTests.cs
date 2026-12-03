@@ -120,6 +120,26 @@ public sealed class HostingHelperTests
         order.ShouldBe(["modules", "dev modules", "app", "endpoints"]);
     }
 
+    /// <summary>Review m5: every hook can read the host mode, so a hook touches the store only when serving or provisioning.</summary>
+    [Fact]
+    public async Task The_hooks_receive_the_host_mode()
+    {
+        var modes = new List<(string Hook, HostMode Mode)>();
+
+        var code = await GameServerHost.Create(CheckConfigArgs())
+            .AddModules((gameServer, mode) =>
+            {
+                modes.Add(("modules", mode));
+                gameServer.AddModule<IdentityModule>();
+            })
+            .ConfigureApp((_, mode) => modes.Add(("app", mode)))
+            .MapEndpoints((_, mode) => modes.Add(("endpoints", mode)))
+            .RunAsync(new StringWriter());
+
+        code.ShouldBe(HostExitCodes.Ok);
+        modes.ShouldBe([("modules", HostMode.CheckConfig), ("app", HostMode.CheckConfig), ("endpoints", HostMode.CheckConfig)]);
+    }
+
     [Theory]
     [InlineData("--provision=yes", "[provision] '--provision=…' is not the provisioning switch.")]
     [InlineData("/check-config", "[check-config] '/check-config' is not the config check switch.")]

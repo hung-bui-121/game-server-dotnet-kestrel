@@ -113,6 +113,45 @@ public sealed partial class ReceiptParityTests
     }
 
     /// <summary>
+    /// Slice 021 review m2: a Dev command's receipt carries the runner's <c>dev_command</c> outbox entry; the double adds the same
+    /// entry, so it measures the stored size, and a limit one byte below it is reported (the entry is about 200 bytes).
+    /// </summary>
+    [Fact]
+    public async Task A_dev_command_receipt_measures_the_same_in_the_host_and_the_double_with_its_dev_command_entry()
+    {
+        await using var host = await SampleTestHost.StartAsync(
+            modules: b => b.AddModule<IdentityModule>().AddModule<EconomyModule>().AddModule<CheatModule>(),
+            settings: NoInlineRelay);
+        var request = new CheatGrantCommand("gold", 5);
+        var actor = new ActorContext("p-dev", ActorType.Player, "p-dev", "test", "test", new HashSet<string>(), "corr-dev");
+        var execution = await host.Services.GetRequiredService<ICommandRunner>().ExecuteAsync(
+            new CommandInvocation(CheatGrantHandler.Operation, actor, RequestId, new string('a', 64), request, _ => [1]), // SHA-256 hex length, as the HTTP path
+            CancellationToken.None);
+        var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
+        var json = host.Store.Peek(key).ShouldNotBeNull();
+        json["outbox"]!.AsArray().ShouldContain(e => e!["payload"]!["event"]!.GetValue<string>() == "dev_command");
+        var stored = ReceiptDocument.SizeOf(json);
+        var receipt = ReceiptDocument.FromJson(key, json);
+
+        async Task<IReadOnlyList<string>> CheckAsync(int receiptMaxBytes)
+        {
+            var context = CommandContextDouble.Create(CheatGrantHandler.Operation, new IdentityModule(), new EconomyModule(), new CheatModule());
+            Configure(context, host, receipt, ActorType.Player);
+            context.WithCommandSettings(new CommandSettings { ReceiptMaxBytes = receiptMaxBytes, ResultCompactMaxBytes = 16 * 1024 });
+            var registration = host.Services.GetRequiredService<ModuleRegistry>().GetCommand(CheatGrantHandler.Operation);
+            var handler = ActivatorUtilities.CreateInstance(host.Services, registration.HandlerType);
+            var outcome = await registration.InvokeAsync(handler, request, context);
+            var lines = context.CheckCommit(outcome, _ => [1]);
+            context.CheckCommit(outcome, _ => [1]).ShouldBe(lines, "a second check adds no second dev_command entry");
+            return lines;
+        }
+
+        MeasuredBytes(await CheckAsync(1)).ShouldBe(stored);
+        (await CheckAsync(stored)).ShouldBeEmpty();
+        MeasuredBytes(await CheckAsync(stored - 1)).ShouldBe(stored);
+    }
+
+    /// <summary>
     /// The double changes by exactly the length difference of a configured value (here a longer config version; characters the JSON
     /// writer escapes, such as "+", count as their escaped length on both sides).
     /// </summary>

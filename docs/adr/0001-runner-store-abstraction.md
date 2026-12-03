@@ -19,7 +19,7 @@ instance, replay window) nằm trong runner. Máy phát triển hiện không c�
   transactions. `GameServer.Platform.Testing` implement cùng contract in-memory với tiêm lỗi (slice 021: store in-memory và file
   chuyển sang `GameServer.Platform.LocalStore`).
 - Một bộ store conformance test chạy trên cả hai implementation.
-- Arch test: chỉ Platform/Platform.Couchbase/Platform.Testing được phụ thuộc `ITransactionContext`; module không
+- Arch test: chỉ Platform/Platform.Couchbase/Platform.LocalStore (trước slice 021: Platform.Testing) được phụ thuộc `ITransactionContext`; module không
   phụ thuộc store; chỉ Platform.Couchbase phụ thuộc SDK.
 
 ## Hệ quả

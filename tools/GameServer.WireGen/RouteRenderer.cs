@@ -82,7 +82,7 @@ internal static class RouteRenderer
         summary.Append("profile ").Append(route.Profile);
         if (route.Profile == "Dev")
         {
-            summary.Append(" (Development/Test servers only)");
+            summary.Append(" (Development/Test, and Staging with GameServer:Staging:AllowCheatModule)");
         }
 
         summary.Append(route.Owner switch

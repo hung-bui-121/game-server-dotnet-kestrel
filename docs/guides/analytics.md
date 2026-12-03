@@ -34,7 +34,7 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 
 | Field | Kiểu | Ý nghĩa |
 | --- | --- | --- |
-| `event` | string | `payment`, `ledger` hoặc `login` |
+| `event` | string | `payment`, `ledger`, `login` hoặc `dev_command` |
 | `schemaVersion` | int | `1` |
 | `eventId` | string | 32 ký tự hex; **giống nhau ở mọi bản sao của cùng một payment**; khác nhau ở mỗi login/resume |
 | `gameId` | string | game của deployment |
@@ -45,8 +45,8 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 | `timeZone` | string | múi giờ IANA của deployment, ví dụ `Asia/Ho_Chi_Minh`, `Asia/Taipei`, `Europe/London` (`UTC` chỉ ở dev/test) |
 | `utcOffset` | string | offset **tại thời điểm đó** (`+07:00`; `Europe/London` là `+00:00` mùa đông, `+01:00` mùa hè) |
 
-`{time}` là `chargeTime` với payment, `changeTime` với ledger và `activeTime` với login. `receiptId` (receipt của server) có ở
-payment và ledger.
+`{time}` là `chargeTime` với payment, `changeTime` với ledger, `activeTime` với login và `commandTime` với dev_command. `receiptId` (receipt của server) có ở
+payment, ledger và dev_command.
 
 ### Ngữ nghĩa thời gian
 

@@ -465,7 +465,8 @@ dotnet SampleHost.dll --check-config /mnt/config-candidate  # thư mục config 
 - Không làm: mở store (không cần `Couchbase:*`), kiểm nguồn secret, kiểm options của module (SSO GM, pepper, IAP, master key),
   chạy `IStartupCheck` (có thể cần store hoặc secret — kiểm nội dung config bằng luật khai báo), map endpoint, start hosted service,
   mở cổng. Đo trên máy dev: < 2 s cho cả process của SampleHost.
-- Đường dẫn: tham số ngay sau switch (không bắt đầu bằng `-`) thay `GameServer:ConfigPath`. `--check-config=<x>`, `-check-config`,
+- Đường dẫn: tham số ngay sau switch (không bắt đầu bằng `-` và không chứa `=`) thay `GameServer:ConfigPath`; dạng `key=value`
+  (ví dụ `--check-config GameServer:EnvironmentId=beta`) vẫn là cấu hình, không phải đường dẫn. `--check-config=<x>`, `-check-config`,
   `/check-config`, hai lần, hoặc ghép với `--provision` / `--export-wire-contract` → exit 1 một dòng.
 
 Code 1 in ra stderr `Game server startup validation failed:` rồi mỗi lỗi một dòng ` - <lỗi>`, ví dụ thiếu flavor:

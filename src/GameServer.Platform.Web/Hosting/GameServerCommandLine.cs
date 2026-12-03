@@ -70,7 +70,8 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
     /// <c>/provision</c>, <c>--export-wire-contract=…</c>, <c>-export-wire-contract</c>, <c>/export-wire-contract</c>): the host
     /// would otherwise serve traffic when the caller asked for another mode. Also refused: the export switch without a path
     /// (none, or the next argument starts with <c>-</c>), given twice, or combined with <c>--provision</c>. The check-config switch
-    /// takes the next argument as its config root when one follows that does not start with <c>-</c>; it is refused when misspelled,
+    /// takes the next argument as its config root when one follows that neither starts with <c>-</c> nor contains <c>=</c> (a
+    /// <c>key=value</c> stays configuration); it is refused when misspelled,
     /// given twice or combined with another mode switch (slice 021 FR-013).
     /// </summary>
     public static GameServerCommandLine Parse(string[] args)
@@ -106,7 +107,8 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
             else if (IsSwitch(arg, CheckConfigSwitch))
             {
                 checkSwitches++;
-                if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                // A following key=value (the command-line configuration form without dashes) is configuration, not the path (review m4).
+                if (i + 1 < args.Length && !args[i + 1].StartsWith('-') && !args[i + 1].Contains('=', StringComparison.Ordinal))
                 {
                     checkPath = args[++i];
                 }

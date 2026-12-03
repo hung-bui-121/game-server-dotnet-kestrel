@@ -52,6 +52,17 @@ public sealed class ConfigCheckModeTests
         parsed.HostArgs.ShouldBe(["--environment", "Beta"]);
     }
 
+    /// <summary>Review m4: <c>key=value</c> after the switch is the command-line configuration form, not the config root.</summary>
+    [Fact]
+    public void A_key_value_argument_after_the_switch_is_configuration_not_a_path()
+    {
+        var parsed = GameServerCommandLine.Parse(["--check-config", "GameServer:EnvironmentId=beta"]);
+
+        parsed.Mode.ShouldBe(HostMode.CheckConfig);
+        parsed.CheckConfigPath.ShouldBeNull();
+        parsed.HostArgs.ShouldBe(["GameServer:EnvironmentId=beta"]);
+    }
+
     [Fact]
     public void Other_modes_have_no_check_config_path()
     {

@@ -223,13 +223,19 @@ and returns 1): `GameServerCommandLine.Parse(args)`, `WebApplication.CreateBuild
 `AddDevelopmentTools(dev => dev.AddModule<CheatModule>())` (only where `AllowsDevProfile`), `Build()`, the `ConfigureApp` hooks
 (middleware outside the framework pipeline), the `MapEndpoints` hooks (host routes declared in `AddModules` with
 `DeclareRoutes`), then `RunGameServerAsync(mode)` (exit codes 0/1/2). The SampleHost with six modules and the cheat module
-is 23 lines (`samples/SampleHost/Program.cs`).
+is 23 lines (`samples/SampleHost/Program.cs`). Every callback also has an overload that receives the `HostMode`
+(`AddModules((gameServer, mode) => …)`, `ConfigureApp((app, mode) => …)`, `MapEndpoints((routes, mode) => …)`): the hooks run in
+every mode, and `--check-config` / `--export-wire-contract` promise no store, secret or port, so a hook resolves or calls a
+store-backed service only when the mode is `HostMode.Serve` or `HostMode.Provision`.
 
 ### 4.2 Explicit composition
 
 The helpers are optional. A host that needs another order or another step (a secret provider added to `builder.Configuration`
-before `AddGameServer`, no file analytics) composes with the same building blocks, `AddGameServerStore()` and
-`AddDevelopmentTools(devModules)` included:
+before `AddGameServer`, no file analytics, a step that needs the mode) composes with the same building blocks, in the order of
+`GameServerHost`: `AddGameServerStore()`, then `AddTestAuthenticationWhereAllowed()` (Development/Test only; leave it out when the
+game has its own, narrower rule), the modules, then `AddDevModulesWhereAllowed(devModules)` (only where `AllowsDevProfile`). The two
+halves are `AddDevelopmentTools(devModules)` split around the modules; use them instead of a hand-written
+`if (gameServer.Options.AllowsDevProfile)`:
 
 ```csharp
 HostMode mode;
@@ -243,8 +249,9 @@ try
     gameServer.AddObservability();
     gameServer.AddAnalyticsFiles();
     gameServer.AddGameServerStore();
+    gameServer.AddTestAuthenticationWhereAllowed();                         // Development/Test only
     gameServer.AddModule<IdentityModule>().AddModule<FixtureModule>();
-    gameServer.AddDevelopmentTools(dev => dev.AddModule<CheatModule>()); // test auth: Development/Test; cheats: AllowsDevProfile
+    gameServer.AddDevModulesWhereAllowed(dev => dev.AddModule<CheatModule>()); // only where AllowsDevProfile
     app = builder.Build();
 }
 catch (GameServerStartupException ex)
@@ -259,13 +266,18 @@ return await app.RunGameServerAsync(mode);
 ### 4.3 Rules of every host
 
 - **Dev (cheat) modules only when the Dev profile is allowed.** Register them with `AddDevelopmentTools(dev => …)` (as SampleHost
-  does with `CheatModule`) or inside `if (gameServer.Options.AllowsDevProfile)`. The Dev profile is allowed in Development/Test and, since slice 021 (FG-039), in
+  does with `CheatModule`) or, in an explicit composition, `AddDevModulesWhereAllowed(dev => …)` (section 4.2). The Dev profile is allowed in Development/Test and, since slice 021 (FG-039), in
   Staging when the operator sets `GameServer:Staging:AllowCheatModule` to `true`: then every player bearer of that deployment may
   call Dev commands, one startup warning names the switch and each committed Dev command writes a `dev_command` analytics
   record. The switch in Production is a startup fault. Test authentication stays on `AllowsDevelopmentTools` (Development/Test
   only), as do the GM staff seed, the GM OpenAPI page, the fake IAP verifier, the development pepper and the local stores.
   A Dev endpoint or Dev command anywhere the Dev profile is not allowed fails startup with one report line each; a Dev route
   mapped after `UseGameServer` answers 403 `FORBIDDEN` and the runner refuses Dev commands (FG-010).
+- **Cheats are Dev commands.** Only a command mapped with `MapDevCommand` (it runs through the command runner) writes the
+  `dev_command` audit record; another route marked `AsDevEndpoint()` has no audit, so a cheat that changes player state must be a
+  Dev command. Dev endpoints get the Player envelope in every environment: maintenance and minimum-version gate, Player timeout,
+  command limiter (slice 021 review). With the Staging switch on, analytics must be active (`AddAnalyticsFiles()` and
+  `GameServer:Analytics:Enabled` = `true`), or startup (and `--check-config`) fails with a `[deployment]` line naming the switch.
 - Flavor files: `appsettings.json` (shared: `GameServer:GameId`, `GameServer:ConfigPath`) plus one
   `appsettings.{Flavor}.json` per flavor (`Local`, `Dev`, `Beta`, `Uat`, `Live`) with `GameServer:DeploymentEnvironment`,
   `GameServer:EnvironmentId` and `GameServer:Store`. The fixture's `appsettings.Local.json` uses the file store

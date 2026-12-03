@@ -9,7 +9,7 @@ namespace GameServer.Client
     /// <summary>Player-facing routes of the framework, relative to the SDK base URL (no leading slash).</summary>
     public static class FrameworkRoutes
     {
-        /// <summary><c>POST api/v1/cheat/grant</c>: command <c>cheat.grant</c>, profile Dev (Development/Test servers only), module <c>economy.cheat</c>.</summary>
+        /// <summary><c>POST api/v1/cheat/grant</c>: command <c>cheat.grant</c>, profile Dev (Development/Test, and Staging with GameServer:Staging:AllowCheatModule), module <c>economy.cheat</c>.</summary>
         public const string CheatGrant = "api/v1/cheat/grant";
 
         /// <summary>HTTP method of <see cref="CheatGrant"/>.</summary>

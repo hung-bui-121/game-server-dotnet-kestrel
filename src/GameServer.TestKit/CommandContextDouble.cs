@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using GameServer.Actors;
 using GameServer.Aggregates;
+using GameServer.Analytics;
 using GameServer.Commands;
 using GameServer.Config;
 using GameServer.Errors;
@@ -54,6 +55,7 @@ public sealed partial class CommandContextDouble : ICommandContext
     private Dictionary<string, LoadedAggregate>? _loaded;
     private CommandContext? _inner;
     private InitializerContext? _view;
+    private bool _devAuditAdded;
 
     private CommandContextDouble(ModuleRegistry registry, CommandRegistration registration, Dictionary<string, PlayerAggregateDescriptor> aggregates)
     {
@@ -328,6 +330,16 @@ public sealed partial class CommandContextDouble : ICommandContext
         violations.Add(CommitRules.CheckAudit(Descriptor, Outbox));
         if (resultBytes is not null)
         {
+            // The runner adds the dev_command record of a Dev command after the audit check and before the receipt (slice 021
+            // FR-006, review m2): the same entry here keeps the measured receipt equal to the runner's. Added once per double.
+            if (Descriptor.Profile == SecurityProfile.Dev && !_devAuditAdded)
+            {
+                _devAuditAdded = true;
+                Inner.AddAnalyticsEvent(
+                    DevCommandAnalytics.DevCommand,
+                    DevCommandAnalytics.Fields(Descriptor.Operation, _actor.ActorType, _actor.ActorId, _actor.PlayerId ?? string.Empty));
+            }
+
             var receiptBytes = MeasureReceipt(Descriptor.Operation, BodyHashPlaceholder, outcome.Error ?? CoreErrorCodes.Ok, resultBytes, writes);
             violations.Add(CommitRules.CheckReceiptSize(Descriptor.Operation, receiptBytes, _commands)?.Line);
         }

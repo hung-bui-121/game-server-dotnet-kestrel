@@ -7,7 +7,9 @@
 #
 # Use: copy this file to the GAME repository root as `Dockerfile` and templates/container/dockerignore as `.dockerignore`;
 # set the ARG defaults below (solution, host project, host assembly, flavors). The build context is the whole game repository
-# (its solution, its tests for the test stage, the framework submodule). Build from the game root, submodule at its tag:
+# (its solution, its tests for the test stage, the framework submodule). Keep the developer flavor out of the image in the host
+# project: <Content Update="appsettings.Local.json" CopyToPublishDirectory="Never" />; every flavor file that is published
+# (Dev included) ships in the image and must hold no real secret. Build from the game root, submodule at its tag:
 #
 #   git submodule update --init
 #   git -C framework describe --tags --exact-match          # the pinned tag: the image cannot check it (no .git, below)
@@ -83,7 +85,8 @@ COPY --from=build /app .
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 
-USER app
+# Numeric user (APP_UID = 1654 in the .NET images), so Kubernetes runAsNonRoot can verify it is not root.
+USER $APP_UID
 # ASPNETCORE_HTTP_PORTS=8080 comes from the base image ([VERIFY] in the guide).
 EXPOSE 8080
 # exec: dotnet is PID 1 and receives SIGTERM (graceful shutdown). Arguments after the image name reach the host, so the same

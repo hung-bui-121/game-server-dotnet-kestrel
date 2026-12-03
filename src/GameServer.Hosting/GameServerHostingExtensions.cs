@@ -50,9 +50,13 @@ public static class GameServerHostingExtensions
         return gameServer.AddDevModulesWhereAllowed(devModules);
     }
 
-    /// <summary>The first half of <see cref="AddDevelopmentTools"/>: test authentication, Development/Test only (SEC-16).</summary>
-    internal static GameServerBuilder AddTestAuthenticationWhereAllowed(this GameServerBuilder gameServer)
+    /// <summary>
+    /// The first half of <see cref="AddDevelopmentTools"/>: test authentication, Development/Test only (SEC-16). Public for explicit
+    /// compositions that register the modules in between (as <see cref="GameServerHost"/>: test authentication before the modules).
+    /// </summary>
+    public static GameServerBuilder AddTestAuthenticationWhereAllowed(this GameServerBuilder gameServer)
     {
+        ArgumentNullException.ThrowIfNull(gameServer);
         if (gameServer.Options.AllowsDevelopmentTools)
         {
             gameServer.UseTestAuthentication();
@@ -61,9 +65,14 @@ public static class GameServerHostingExtensions
         return gameServer;
     }
 
-    /// <summary>The second half of <see cref="AddDevelopmentTools"/>: Dev-profile modules where the Dev profile is allowed.</summary>
-    internal static GameServerBuilder AddDevModulesWhereAllowed(this GameServerBuilder gameServer, Action<GameServerBuilder>? devModules)
+    /// <summary>
+    /// The second half of <see cref="AddDevelopmentTools"/>: <paramref name="devModules"/> (cheat modules) only where
+    /// <see cref="GameServerOptions.AllowsDevProfile"/>. Public so a host with its own test-authentication rule (or none) still uses
+    /// the framework's fail-closed Dev-profile gate instead of a hand-written condition (review m6).
+    /// </summary>
+    public static GameServerBuilder AddDevModulesWhereAllowed(this GameServerBuilder gameServer, Action<GameServerBuilder>? devModules)
     {
+        ArgumentNullException.ThrowIfNull(gameServer);
         if (devModules is not null && gameServer.Options.AllowsDevProfile)
         {
             devModules(gameServer);
