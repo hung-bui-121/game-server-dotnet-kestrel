@@ -2,7 +2,7 @@
 
 Module framework `identity` (slice 002; version 0.10.0 sau slice 010; slice 012: event analytics `login`). Nguồn: IDN-01..12, BAN-01, SEC-02, SEC-13, PRIV-01.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` (chưa phát hành).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint` (chưa phát hành).
 
 ## Aggregate
 
@@ -23,8 +23,14 @@ Tên collection `identities` công bố ở `IdentityCollections.Identities` (mo
 | Collection | Key | Nội dung | Expiry |
 | --- | --- | --- | --- |
 | `identities` | `guest:{localId}` | `{playerId, linkedAtUtc, providerAttributes.secretHash}` (ghi KV) | không |
-| `identities` | `{provider}:{subject}` (`pgs:{playerId}`, `gamecenter:{teamPlayerId}`, adapter của game) | login lần đầu: `{mappingKey, playerId, linkedAtUtc, attributes}`; link: claim marker `{claimKey, receiptId, playerId, createdAtUtc, attributes}` — đều có `playerId` + `attributes`; **chỉ ghi trong transaction** (`ClaimStore` / claim của command) | không |
-| `sessions` | hex SHA-256(token) | `{playerId, epoch, createdAtUtc, lastTouchAtUtc}` | `min(lastTouch + 30 d, created + 90 d)` |
+| `identities` | `{provider}:{subject}` (`pgs:{playerId}`, `gamecenter:{teamPlayerId}`, adapter của game) | login lần đầu: `{playerId, linkedAtUtc, attributes}`; link: claim marker `{receiptId, playerId, attributes?}` — đều có `playerId`; **chỉ ghi trong transaction** (`ClaimStore` / claim của command) | không |
+| `sessions` | player id (slice 019) | `{playerId, tokenHash, epoch, createdAtUtc, lastTouchAtUtc}` — một document mỗi player | `min(lastTouch + 30 d, created + 90 d)` |
+
+Slice 019 (FR-023): mapping và claim marker không còn ghi bản sao của key (`mappingKey`, `claimKey`), `gameId`,
+`environmentId`, cũng không ghi giờ của claim marker (`createdAtUtc`); document `v0.7.0` còn các field đó vẫn đọc như cũ (không
+reader nào dùng chúng). Field giữ lại và người đọc: `playerId` (login, creation anchor, GM `by-mapping`, purge Remove/Anonymize
+và index `_player_ref`), `providerAttributes.secretHash` (guest login), `receiptId` (nối marker với record analytics/audit của
+command), `linkedAtUtc` (giờ liên kết duy nhất còn lưu của mapping tạo ngoài command), `attributes` (dữ liệu provider).
 
 `sessionEpoch` tăng bằng `IPlayerAggregateWriter` (transaction, không receipt).
 
@@ -33,7 +39,7 @@ Tên collection `identities` công bố ở `IdentityCollections.Identities` (mo
 | Route | Profile | Ghi chú |
 | --- | --- | --- |
 | `POST /api/v1/identity/login/guest` | Public (allowlist qua declaration Public trong catalog, slice 014), Protobuf, gated | `GuestLoginRequest{local_id, secret}` → `LoginResponse` |
-| `POST /api/v1/identity/logout` | Player | xoá session hiện tại |
+| `POST /api/v1/identity/logout` | Player | xoá session của player **chỉ khi** nó còn giữ token này (CAS, slice 019); token đã bị thay không xoá gì |
 | `POST /api/v1/identity/login/provider` | Public, Protobuf, gated | `ProviderLoginRequest{credential, switch_account}` → `LoginResponse`; gửi kèm `Authorization` của phiên đang có (nếu có) |
 | `POST /api/v1/identity/link` | Player command `identity.link` | `LinkIdentityRequest{credential}` → `LinkIdentityResult{provider, already_linked}` |
 | `POST /api/v1/identity/delete-account` | Player command `identity.request_deletion` (slice 010) | `RequestAccountDeletionRequest{}` → `RequestAccountDeletionResult{requested_at_utc_ms, purge_after_utc_ms}` + update section `profile` |
@@ -73,8 +79,8 @@ của profile thiếu key cho tới lần login provider kế tiếp (login thê
 | Pepper | `Identity:GuestPepper` từ secret provider; thiếu ngoài Development/Test → startup fail |
 | `playerId` | `p_` + 26 ký tự base32 (128-bit ngẫu nhiên) |
 | Token | 256-bit, base64url, chỉ ở `Authorization: Bearer`; không log, không lưu dạng gốc |
-| Session | một session/player (takeover qua epoch); touch lười khi > 24 h |
-| Thứ tự kiểm tra | `ACCOUNT_DELETED` (401, `details.purgeAfter` khi đang chờ/đang purge) → `ACCOUNT_SUSPENDED` (403, `details.until`) → `SESSION_REPLACED` (401) → `UNAUTHENTICATED` (401) |
+| Session | một document session/player (key = player id, slice 019); login sau ghi đè; takeover qua epoch; touch lười khi > 24 h (CAS) |
+| Thứ tự kiểm tra | token sai định dạng/không có session/hết hạn → `UNAUTHENTICATED` (401); document của player giữ token khác → `SESSION_REPLACED` (401, slice 019: trước kiểm tra ban/xoá); rồi `ACCOUNT_DELETED` (401, `details.purgeAfter` khi đang chờ/đang purge) → `ACCOUNT_SUSPENDED` (403, `details.until`) → epoch cũ hơn profile → `SESSION_REPLACED` (401) |
 | Login provider (slice 010, đổi thứ tự) | kiểm tra tài khoản của player **được map** (`ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED`) chạy **trước** kiểm tra `SWITCH_ACCOUNT` (trước đây `SWITCH_ACCOUNT` được trả trước) |
 | Ban theo nhóm | `scope` chứa nhóm command (phần trước dấu chấm của operation) → command nhóm đó bị `ACCOUNT_SUSPENDED`; session giữ nguyên; retry của command đã commit vẫn replay |
 | Recovery bằng `localId` | không có (IDN-12) |
@@ -123,7 +129,7 @@ Permission: `player.ban`. `Identity:CacheSeconds` 0–60 (PERF-08).
 | Sau yêu cầu | mọi token → 401 `ACCOUNT_DELETED` `{purgeAfter}` (`yyyy-MM-ddTHH:mm:ssZ`); login guest và provider → 401 `ACCOUNT_DELETED` (không session, không player mới, mapping không đổi); link identity của player này từ tài khoản khác → 409 `IDENTITY_CONFLICT` (giữ nguyên) |
 | Huỷ (`identity.cancel_deletion`) | GM, `player.ban`, Touches `profile`; chỉ khi `deleted != null` (nếu không 409 `DELETION_NOT_PENDING`), `now < purgeAfter` và purge chưa bắt đầu (nếu không 409 `DELETION_GRACE_OVER`). Xoá `deleted`, epoch giữ nguyên (token cũ vẫn bị thu hồi), audit `player.ban` / `identity.cancel_deletion` before = `DeletionInfo`, after = null. Yêu cầu lại sau khi huỷ → grace mới |
 | Đua huỷ ↔ bắt đầu purge | cả hai ghi `pa_profile`: đúng một transaction commit (kiểm trên Couchbase thật, cả hai thứ tự) |
-| Purge (job `identity.account-purge`, mặc định 600 s) | job lấy tối đa `MaxPlayersPerRun`: record đến hạn tiếp tục/thử lại trước, rồi profile có `purgeAfter <= now` chưa bắt đầu; quyết định bắt đầu (`AccountPurgeStart.Decide`): đặt `purgeStartedAtUtc = now` cùng transaction insert purge record. Xoá: mọi `pa_*` khác, rồi `sessions`, `identities` (Remove), cuối cùng `pa_profile`; receipts/ledger/audit/claim/projection giữ dưới anonymous id. Chi tiết, cấu hình, metrics: PCR platform mục 16 |
+| Purge (job `identity.account-purge`, mặc định 600 s) | job lấy tối đa `MaxPlayersPerRun`: record đến hạn tiếp tục/thử lại trước, rồi profile có `purgeAfter <= now` chưa bắt đầu; quyết định bắt đầu (`AccountPurgeStart.Decide`): đặt `purgeStartedAtUtc = now` cùng transaction insert purge record. Xoá: mọi `pa_*` khác, rồi `sessions`, `identities` (Remove), cuối cùng `pa_profile`; receipts/audit/claim/projection giữ dưới anonymous id (receipt vẫn hết hạn theo retention, slice 019). Chi tiết, cấu hình, metrics: PCR platform mục 16 |
 | Bất biến "session ⇒ profile tồn tại" (R9, D9) | profile thiếu (đã purge) → bearer 401 `ACCOUNT_DELETED` **không** details khi session còn (hoặc còn cache); khi session đã bị purge xoá → token lạ, `UNAUTHENTICATED` (D2). Purge record không dùng để trả lời token |
 | Login lần đầu (creation anchor) | profile mới chỉ được tạo khi mapping `identities/{mappingKey}` vẫn tồn tại và cùng `playerId`, mapping được ghi lại trong cùng transaction: login đua với purge (đã xoá mapping) → 401 `ACCOUNT_DELETED`, không tạo profile. Chi phí: thêm một ghi KV/transaction ở login **đầu tiên** của player |
 | Sau purge | credential guest/provider cũ tạo **player mới** (mapping đã xoá) |
@@ -217,3 +223,25 @@ Section (mapper typed `AddAggregateWireMapper<ProfileState, Wire.ProfileState>` 
 | `profile` hỏng | login (guest và provider) và mọi request xác thực bearer trả `AGGREGATE_VERSION_AHEAD` (503, `retry_after_ms = 1000`) hoặc `AGGREGATE_UNREADABLE` (500), `details.aggregate = profile`; profile hỏng không bao giờ được cache, document sửa xong phục vụ ngay request sau. Profile chỉ có *mapper* ném thì chỉ bị liệt kê (server vẫn giữ state) |
 | Lỗi store của login (BC-10) | commit mơ hồ → 503 `COMMIT_UNKNOWN_RETRY` (retryable, `retry_after_ms = 1000`); transaction hết hạn hoặc thua 3 vòng race insert → 409 `CONCURRENT_UPDATE` (retryable, `retry_after_ms = 200`); transaction fail → 500 `INTERNAL` (log `Request failed with INTERNAL: Login transaction failed for player {id}.`). Không ghi gì trong mọi trường hợp. SDK không tự retry login sau kết quả không rõ |
 | `LoginResult` (BC-7) | thêm init property `IsNewPlayer`, `Unavailable`; `LoginCompletion.CompleteAsync`, `GuestLoginService.LoginAsync`, `ProviderLoginService.LoginAsync` thêm tham số tuỳ chọn cuối `string? correlationId = null` (request id của request, ghi vào receipt tạo tài khoản) |
+
+## Session: một document mỗi player (slice 019 — FG-053, FR-040..FR-045)
+
+| Mục | Giá trị (semantic) |
+| --- | --- |
+| Token | `{playerId}.{secret}`: player id (`p_` + 26 ký tự Crockford base32) + `.` + 32 byte ngẫu nhiên base64url không padding (43 ký tự) = **72 ký tự** (bearer handler nhận ≤ 128). Không lưu token, chỉ lưu `tokenHash` = hex SHA-256 của cả token |
+| Document | `sessions/{playerId}` = `{playerId, tokenHash, epoch, createdAtUtc, lastTouchAtUtc}`, expiry `min(lastTouch + 30 d, created + 90 d)`. `playerId` giữ lại vì purge tìm session theo field này (kể cả document `sessions/{hash}` cũ của `v0.7.0`); không có `gameId`/`environmentId` |
+| Login | đọc document rồi Insert (chưa có) hoặc Replace CAS; document có `epoch` **cao hơn** epoch của login này (một login sau đã thắng) được giữ, token vừa cấp sinh ra đã bị thay. Đua CAS thử lại tối đa 5 lần, quá thì login lỗi (retry login lại) |
+| Kiểm tra token | tách player id (sai định dạng → `UNAUTHENTICATED`); đọc `sessions/{playerId}`: không có, hoặc hết hạn → `UNAUTHENTICATED`; `tokenHash` khác (so sánh constant-time) → `SESSION_REPLACED` + `session_replaced_total`, **trước** kiểm tra ban/xoá (holder của token cũ không biết chi tiết ban/ngày xoá); khớp → kiểm tra profile như cũ (epoch, ban, xoá) |
+| Touch | lười (> `TouchAfterHours`), Replace CAS trên document đã đọc: session đã bị thay không bao giờ được touch |
+| Logout | Remove CAS (`IKeyValueStore.RemoveAsync(StoredDocument)`) chỉ khi document còn `tokenHash` của token gửi lên; token đã bị thay → không xoá gì |
+| Cache | theo `tokenHash` như trước (`Identity:CacheSeconds`); session bị thay ở instance khác bị từ chối chậm nhất sau thời gian cache (như kiểm tra epoch) |
+| Token `v0.7.0` | không có `.` → `UNAUTHENTICATED`: mọi player login lại **một lần** sau nâng cấp. SDK không đổi: nó giữ token trong bộ nhớ (`InMemorySessionStore`) và trả `UNAUTHENTICATED` cho game như một session hết hạn; game login lại bằng credential đã lưu (game login mỗi lần khởi động như KestrelDemo không bao giờ gửi token cũ). Document `sessions/{hash}` cũ tự hết hạn theo TTL của nó (không job dọn); purge vẫn xoá chúng theo `playerId` |
+| Đo (SC-004) | 5 login của một player = **1** document session (trước: 5), `research.md` R7 |
+
+### Breaking (slice 019 — so với `v0.7.0`)
+
+- Token cũ trả `UNAUTHENTICATED` (một lần login lại). Game nào tự lưu token (vd. trong save local) phải chấp nhận token mới
+  dài 72 ký tự có dấu `.`.
+- `SessionService`: key là player id (`KeyOf(playerId)`), `ValidateAsync` trả `SessionValidation` (Valid/Replaced/Unknown),
+  `RemoveAsync(playerId, tokenHash, …)` trả `bool`. Claim session của bearer giữ `tokenHash` thay vì key document.
+- Store tự viết phải cài `IKeyValueStore.RemoveAsync(StoredDocument existing, …)` (CAS remove, PCR platform mục 25).

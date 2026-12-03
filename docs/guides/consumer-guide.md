@@ -351,7 +351,7 @@ the runner commits:
 | --- | --- | --- |
 | commit code catalogued and HTTP 200 (API-11) | yes | |
 | GM command exactly one audit, others none (SEC-14) | yes | |
-| written aggregate within its `HardBytes` (runner: `AGGREGATE_TOO_LARGE`, nothing commits) | yes | envelope measured with the actor's GameId/EnvironmentId (`test`/`test` by default); other ids change the size by their length |
+| written aggregate within its `HardBytes` (runner: `AGGREGATE_TOO_LARGE`, nothing commits) | yes | the runner's envelope `{schemaVersion, rev, updatedAtUtc, state}` (slice 019: no game, environment, player or aggregate id, so the measure does not depend on them) in the aggregate's state format |
 | result within `ResultCompactMaxBytes` (CMD-03, runner: `COMMAND_OUTPUT_TOO_LARGE`, part `result`, nothing commits) | only `CheckCommit(outcome, encodeResult)` | pass the endpoint's encoding, e.g. `r => ToWire((MyResult)r).ToByteArray()`; limits = framework defaults or `WithCommandSettings(...)` |
 | receipt within `ReceiptMaxBytes` (CMD-03, runner: `COMMAND_OUTPUT_TOO_LARGE`, part `receipt`, nothing commits) | only `CheckCommit(outcome, encodeResult)` (0.7.0, FG-016) | measured with the runner's own receipt builder from the configured actor, request id, receipt id, config, `At`, seeded revisions (`Seed(id, state, rev)`), claims and outbox; the request body hash is a 64-character placeholder (same length as the runner's); section 13.4 |
 | Touches/Reads, state type, claim limits | while the handler runs | the shared context throws, before any commit check |
@@ -1001,6 +1001,13 @@ client.Sections.SectionChanged += id =>
    needs `Gm:Console:BaseUrl` of the same origin (startup fails with one line); a host with neither needs nothing; **BC-8**
    `gm.ui` (`/gm/v1/ui`) is mapped only with development tools: remove it from route lists your tests pin for Staging and
    Production flavors (it answers 404 there).
+   Storage footprint (slice 019, release note `specs/019-storage-footprint/release-notes-draft.md`): every player logs in once
+   more (session token format, 13.1); a host with economy outside Development/Test needs active analytics (the ledger is the
+   analytics event `ledger`, no `ledger` collection or GM ledger route any more); receipts expire after
+   `GameServer:Commands:ReceiptRetentionHours`; tests that pin receipt or aggregate byte counts, or read `gameId`/`createdAtUtc`
+   from stored documents, change (13.4); a custom `IKeyValueStore` implements `RemoveAsync(StoredDocument)`; game audit trails
+   kept as projections move to `ctx.AddAnalyticsEvent`; an aggregate may opt in to `StateFormat.Compact` after
+   `StorageConformance.Check<TState>()` passes (PCR platform §25).
 8. Build Debug and Release (0 warnings) and run the full game test suite; run the host once with `run-local`.
 9. Remove the workarounds the release notes list as removable (code, `FRAMEWORK-GAP` markers, friction-log entries).
 10. Commit the gitlink, the copied files, the regenerated client files, the GM document, the docs and the removed workarounds
@@ -1456,6 +1463,15 @@ The guest credential is made once on the device and kept there (secure storage i
   the server stores only its HMAC, so a lost secret is a lost guest account. The same pair logs into the same player on every
   later start; a known `localId` with another secret is refused. Anything outside these rules is `BAD_REQUEST`.
 
+**Session tokens (slice 019, FG-053).** A player has one session document; each login replaces it. The token is
+`{playerId}.{secret}` (72 characters: the 28-character player id, a `.`, 43 base64url characters) and the server stores only its
+SHA-256. A replaced token answers `SESSION_REPLACED`, a token in the `v0.7.0` format (no `.`) `UNAUTHENTICATED`: after the
+upgrade every player logs in once more. The SDK is unchanged: it keeps the token in memory (`InMemorySessionStore`) and hands
+`UNAUTHENTICATED` to the game like an expired session, which the game answers by logging in with its stored credential (a
+game that logs in at every start, like KestrelDemo, never sends an old token). A game that stores the token itself (in a save,
+a cookie, a test fixture) must accept the new length and the `.`, must not parse it, and must not keep tokens of earlier
+logins (they are refused). Logout removes the session only while it still holds the token sent.
+
 A section the server cannot read is left out and listed (section 13.3). Login store failures answer typed codes instead of
 500 (016/BC-10): an ambiguous commit `COMMIT_UNKNOWN_RETRY` (503, retryable), an expired transaction or three lost insert races
 `CONCURRENT_UPDATE` (409, retryable). The SDK never retries a login after an unknown outcome; the game shows a retry.
@@ -1511,8 +1527,9 @@ Rules (checked at startup; one report line per fault, 016/BC-9):
   name: two initializers that use the same purpose get different values, and every attempt of one login gets the same ones.
 - **Order**: module registration order, then list order, over one shared context.
 - **Receipt**: when an initializer changed an aggregate, reserved a claim or added an outbox entry, the creation writes one
-  receipt `identity.create_account` (actor type `system`, actor id = the player); its outbox (ledger entries of grants) is
-  relayed like a command's. Without effects, only the profile is written.
+  receipt `identity.create_account` (actor type `system`, actor id = the player); its outbox (the `ledger` analytics events of
+  grants, slice 019) is relayed like a command's, and the receipt expires like any other. Without effects, only the profile is
+  written.
 - **Failure**: a returned code, a throw or a broken rule (aggregate size, an audit entry, receipt size) fails the creation:
   nothing is written, the login answers 500 `INTERNAL`, one Error line in category `GameServer.Accounts`
   (`Account creation of player {id} failed: … Nothing was created; the next login retries.`, never an exception message; the
@@ -1553,20 +1570,22 @@ public async Task A_new_account_starts_with_the_welcome_note_and_the_creation_wo
 }
 ```
 
-An initializer that grants writes the ledger entry to `context.Outbox`; its `Payload` is the stored JSON (camelCase), so
-assert it as `context.Outbox.ShouldHaveSingleItem().Payload!["sourceType"]!.GetValue<string>()`. To check the creation
+An initializer that grants writes the `ledger` analytics event to `context.Outbox` (kind `analytics`, slice 019); its `Payload`
+is the stored JSON (camelCase) `{event, schemaVersion, timeField, fields}`, so assert it as
+`context.Outbox.ShouldHaveSingleItem().Payload!["fields"]!["sourceType"]!.GetValue<string>()`. To check the creation
 receipt against a smaller `ReceiptMaxBytes`, pass `WithCommandSettings(new CommandSettings { ReceiptMaxBytes = …,
 ResultCompactMaxBytes = … })` (`CommandSettings` is in `GameServer.Platform`). Over the limit, the line is the account
 writer's, which the writer also logs inside its `Account creation of player … failed:` line; an aggregate over its
 `HardBytes` gives the second line:
 
 ```text
-Command 'identity.create_account (initializer {name})' receipt would be {bytes} bytes; ReceiptMaxBytes is {limit}: the account writer refuses the creation and the login answers INTERNAL. Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes.
+Command 'identity.create_account (initializer {name})' receipt would be {bytes} bytes; ReceiptMaxBytes is {limit}: the account writer refuses the creation and the login answers INTERNAL. Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes.
 Command 'identity.create_account (initializer {name})' would store aggregate '{aggregateId}' as {bytes} bytes; its HardBytes is {hardBytes}: the account writer refuses the creation and the login answers INTERNAL. Fix: keep the state smaller or split it into another aggregate.
 ```
 
-Nothing is created and the next login retries. A creation that seeds three aggregates with one grant measures about 1.1 KB
-(zh-pvp-server: 1073 B), well under the default 4096.
+Nothing is created and the next login retries. A creation that seeds three aggregates with one grant measured about 1.1 KB
+on `v0.7.0` (zh-pvp-server: 1073 B), well under the default 4096; slice 019 receipts are smaller (no duplicate ids, a smaller
+ledger entry) — re-measure with `CheckAccountCreation()`.
 
 Every new player of a host with an initializer that has effects gets one creation receipt; a test that counts a new
 player's receipts or asserts `rev = 0` on a seeded section changes (016/BC-6).
@@ -1601,20 +1620,29 @@ One broken aggregate no longer takes down the snapshot or the login (FG-029). Tw
 
 ### 13.4 Command limits
 
-The five `GameServer:Commands:*` settings are validated at startup, one line per value out of range (016/BC-2):
-`GameServer:Commands:ReplayWindowHours` 1..168 (default 24), `GameServer:Commands:PerPlayerQueueLimit` 0..16 (2),
-`GameServer:Commands:ReceiptMaxBytes` 1112..65536 (4096), `GameServer:Commands:ResultCompactMaxBytes` 64..16384 (512),
-`GameServer:Commands:MaxAggregatesPerGame` 1..16 (16), plus the cross rule `4·⌈ResultCompactMaxBytes/3⌉ + 1024 ≤
-ReceiptMaxBytes` (the largest result must fit its own receipt). The lower bound 1112 is that rule for the smallest result:
-`4·⌈64/3⌉ + 1024`. PCR platform §22 has every limit with its cost.
+The six `GameServer:Commands:*` settings are validated at startup, one line per value out of range (016/BC-2):
+`GameServer:Commands:ReplayWindowHours` 1..168 (default 24), `GameServer:Commands:ReceiptRetentionHours` ≥ `ReplayWindowHours`
+(default `ReplayWindowHours + 1`, slice 019), `GameServer:Commands:PerPlayerQueueLimit` 0..16 (2),
+`GameServer:Commands:ReceiptMaxBytes` 1110..65536 (4096), `GameServer:Commands:ResultCompactMaxBytes` 64..16384 (512),
+`GameServer:Commands:MaxAggregatesPerGame` 1..16 (16), plus the cross rule `⌈4·ResultCompactMaxBytes/3⌉ + 1024 ≤
+ReceiptMaxBytes` (the largest result must fit its own receipt). The lower bound 1110 is that rule for the smallest result:
+`⌈4·64/3⌉ + 1024` (1112 before slice 019). PCR platform §22 has every limit with its cost.
+
+**Receipt size fix (slice 019, FG-040).** The result is stored as unpadded base64url, which JSON never escapes, so its stored
+length is exactly `⌈4R/3⌉` and the startup rule now holds at run time. Before, the standard base64 of a result could contain
+`+`, which the JSON writer escaped to six bytes (`\u002B`): a result within `ResultCompactMaxBytes` could still
+overflow `ReceiptMaxBytes` and answer `COMMAND_OUTPUT_TOO_LARGE`. Old receipts (standard base64) still replay. The limit
+applies at commit only: once the relay delivered the outbox, the receipt drops it and expires after
+`ReceiptRetentionHours` (PCR platform §25).
 
 Which to raise: `ReceiptMaxBytes` when a command adds many outbox entries; `ResultCompactMaxBytes` when a result is large
-(prefer returning less: the result is stored base64 in the receipt and replayed byte-identical). An entry's size depends on
-its payload: the grant ledger entry of the economy module is about 278 bytes in the receipt (at 4096 about 11 of them fit, at
-16384 about 55); measure your own command's entries with `CheckCommit(outcome, encodeResult)` below instead of assuming that
-number. Cost: every receipt is stored for the replay
-window (`ReplayWindowHours`) and read on every replay, so a larger limit means larger receipt documents and more bytes per
-replay; the maximum (65536) keeps a receipt within the 64 KiB document budget.
+(prefer returning less: the result is stored base64url in the receipt and replayed byte-identical). An entry's size depends on
+its payload: on `v0.7.0` the grant ledger entry of the economy module was about 278 bytes in the receipt (at 4096 about 11 of
+them fit, at 16384 about 55); the slice 019 `ledger` analytics event is smaller (no player or actor copy, no null fields).
+Measure your own command's entries with `CheckCommit(outcome, encodeResult)` below instead of assuming a number. Cost: every
+receipt is stored until `ReceiptRetentionHours` after its commit (with its outbox only until the relay delivered it) and read
+on every replay, so a larger limit means larger receipt documents at commit and more bytes per replay; the maximum (65536)
+keeps a receipt within the 64 KiB document budget.
 
 Going over a limit is the business rejection `COMMAND_OUTPUT_TOO_LARGE` (23, HTTP 200, not retryable, 016/BC-1) with details
 `part` (`result` or `receipt`), `bytes` and `limit`; exactly at the limit commits. Nothing commits and no receipt is written,
@@ -1650,7 +1678,7 @@ GameServer.Platform;`). Keep the value in one shared constant of the game's test
 cannot drift apart:
 
 ```text
-Command 'fixture.save' receipt would be {bytes} bytes; ReceiptMaxBytes is {limit}: the runner rejects the command with COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes.
+Command 'fixture.save' receipt would be {bytes} bytes; ReceiptMaxBytes is {limit}: the runner rejects the command with COMMAND_OUTPUT_TOO_LARGE (part receipt) and nothing commits. Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes.
 ```
 
 The host and the kit measure the **same** bytes only when the double gets the host's inputs: actor (ids, game, environment,

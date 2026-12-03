@@ -8,8 +8,8 @@ React `@gameserver/gm-shell` + app mặc định trong `gm-console/` (host tĩnh
 phần backend cho nó (cookie `__Host-`, CORS, SSO quay về console). Trang tĩnh `/gm/v1/ui` chỉ còn ở Development/Test (công cụ
 dev, sẽ bỏ sau); ở môi trường khác GM UI là console.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `018-gm-console-hosting-shell` (chưa phát
-hành).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract`, `018-gm-console-hosting-shell` và
+`019-storage-footprint` (chưa phát hành).
 
 ## Permission catalog (semantic — SEC-07)
 
@@ -19,7 +19,7 @@ catalog → startup fail (SEC-08).
 | Permission | Module sở hữu | Dùng cho |
 | --- | --- | --- |
 | `gm.access` | gm | `/gm/v1/me`, logout, catalog GM `/gm/v1/console/openapi.json` (slice 017) |
-| `player.read` | gm, economy (tên dùng chung; catalog là hợp của các module) | lookup, search, receipts, audit, ledger |
+| `player.read` | gm, economy (tên dùng chung; catalog là hợp của các module) | lookup, search, receipts, audit |
 | `player.read.pii` | gm | hiện `identities` (mapping key) trong lookup |
 | `ops.read` | gm | `GET /gm/v1/health` (chi tiết health, slice 005), `GET /gm/v1/ops/gate`, `GET /gm/v1/ops/version` (slice 013) |
 | `staff.read` | gm | xem danh sách/chi tiết/audit staff |
@@ -55,7 +55,9 @@ purge ghi đè player id bằng anonymous id (PCR platform mục 16). Index `rec
 từ slice 010 do **platform** tạo (module gm không còn khai).
 
 Module cũng khai index
-`pa_profile(state.displayName, playerId, META().id)`, `gm_staff(type, staffId, META().id)` và
+`ix_profile_display_name_key` = `pa_profile(state.displayName, META().id)` (slice 019: envelope không còn `playerId`; index
+`ix_profile_display_name` của `v0.7.0` không còn dùng, provisioning không xoá — người vận hành có thể `DROP INDEX`),
+`gm_staff(type, staffId, META().id)` và
 `gm_audit(targetStaffId, committedAtUtc DESC, META().id DESC)` cho list/search. `gm_audit` chỉ được ghi bởi projection
 (`IKeyValueStore` từ chối collection này).
 
@@ -131,11 +133,10 @@ Module cũng khai index
 | `GET /gm/v1/ui` | Public (chỉ Development/Test — slice 018) | trang HTML tĩnh same-origin, CSP chặt (`frame-ancestors 'none'`, `connect-src 'self'`); công cụ dev, sẽ bỏ sau; môi trường khác → 404 (GM UI là console) |
 | `GET /gm/v1/players/{playerId}` | `player.read` | `{playerId, aggregates[], deletion}`: mọi aggregate (kể cả hidden): `{id, exists, clientVisible, rev, schemaVersion, storedSchemaVersion, sizeBytes, updatedAtUtc, state}`; `deletion` (slice 010, null khi không có yêu cầu xoá) = `{state: pending\|purging\|purged, requestedAtUtc, purgeAfterUtc, purgeStartedAtUtc, purgedAtUtc}`. Player đã purge → **200** `aggregates: []`, `deletion.state = purged`, không dữ liệu cá nhân, không bao giờ trả anonymous id (D7). Không aggregate **và** không purge record → 404 |
 | `GET /gm/v1/players/by-mapping/{mappingKey}` | `player.read` | `identities/{mappingKey}` → như trên; không có → 404 |
-| `GET /gm/v1/players/search?displayName=&pageSize=&cursor=` | `player.read` | khớp chính xác `displayName`, sắp theo `playerId` |
-| `GET /gm/v1/players/{playerId}/receipts?pageSize=&cursor=` | `player.read` | tóm tắt receipt, mới nhất trước |
+| `GET /gm/v1/players/search?displayName=&pageSize=&cursor=` | `player.read` | khớp chính xác `displayName`, sắp theo key (= player id) |
+| `GET /gm/v1/players/{playerId}/receipts?pageSize=&cursor=` | `player.read` | tóm tắt receipt, mới nhất trước; chỉ receipt trong `ReceiptRetentionHours` gần nhất (slice 019) |
 | `GET /gm/v1/players/{playerId}/audit?pageSize=&cursor=` | `player.read` | document `gm_audit`, mới nhất trước |
-| `GET /gm/v1/receipts/{receiptId}` | `player.read` | receipt đầy đủ; không có → 404 |
-| `GET /gm/v1/players/{playerId}/ledger?pageSize=&cursor=` | `player.read` | (module economy) document `ledger`, mới nhất trước |
+| `GET /gm/v1/receipts/{receiptId}` | `player.read` | receipt như lưu kèm `receiptId`; không có hoặc đã hết hạn → 404 |
 | `GET /gm/v1/staff?pageSize=&cursor=` | `staff.read` | `{items[StaffView], nextCursor}` theo `staffId` |
 | `GET /gm/v1/staff/{staffId}` | `staff.read` | `StaffView` |
 | `GET /gm/v1/staff/{staffId}/audit?pageSize=&cursor=` | `staff.read` | audit `gm_staff_audit`, mới nhất trước |
@@ -159,7 +160,7 @@ Module cũng khai index
 | `POST /gm/v1/players/{playerId}/resources/adjust` | `resource.adjust` | (module economy) xem PCR economy |
 | `POST /gm/v1/players/{playerId}/progression` | `progression.edit` | (module sample.game) xem PCR sample-game |
 
-PII: `identities` trong state của `profile` bị bỏ khỏi lookup nếu thiếu `player.read.pii` (GM-02). Receipt/ledger/audit
+PII: `identities` trong state của `profile` bị bỏ khỏi lookup nếu thiếu `player.read.pii` (GM-02). Receipt/audit
 không chứa secret (hash secret guest nằm ở `identities.providerAttributes`, không bao giờ trả ra).
 
 ## Phân trang (semantic — GM-06, ACC-24)
@@ -191,8 +192,9 @@ giả mạo audit từ command player).
 `{entryId, kind, gameId, environmentId, receiptId, playerId, actorId, operation, committedAtUtc,
 payload{actorId, permission, action, targetPlayerId, reason, before, after, correlationId}}`
 
-7 trường bắt buộc: actor (`actorId`), permission/action, target (`targetPlayerId`), reason, before/after **hoặc** `receiptId`
-(resource adjust tham chiếu receipt — delta nằm ở ledger của receipt đó; progression ghi before/after), thời gian UTC
+7 trường bắt buộc: actor (`actorId`), permission/action, target (`targetPlayerId`), reason, before/after (slice 019: các
+command GM của framework đều ghi before/after — `economy.adjust` ghi `{resource, balance}` trước và sau, vì receipt hết hạn và ledger là analytics;
+`receiptId` chỉ còn là tham chiếu), thời gian UTC
 (`committedAtUtc`), correlation (`correlationId`). Relay inline; lỗi relay → sweeper giao lại (at-least-once, insert-if-absent).
 
 ## SSO và quản lý staff (semantic — SEC-03, SEC-10, SEC-15)
@@ -357,7 +359,7 @@ Bảng kind/target/confirm của operation framework: `contracts/gm-document.md`
 `gm.staff_disable`, `gm.staff_enable`, `gm.staff_revoke_sessions`, `gm.ops_gate_maintenance`, `gm.ops_gate_min_client_version`,
 `gm.ops_rotate_keys`. List phân trang: `gm.player_search` (`GmPlayerSearchItem`, thêm `displayName` 1..64),
 `gm.player_receipts` (`GmReceiptSummary`), `gm.staff_list` (`StaffView`) có item typed; `gm.player_audit`, `gm.staff_audit`,
-`economy.ledger` item tự do (`JsonObject`: document lưu trữ trả nguyên, D10).
+item tự do (`JsonObject`: document lưu trữ trả nguyên, D10). (`economy.ledger` bị bỏ ở slice 019.)
 
 **Schema của request body** (body của endpoint `/gm/**` có `Accepts<T>`; response schema giữ như generator):
 
@@ -478,3 +480,14 @@ chạy với server mới: menu dựng từ catalog lúc chạy; trang compile t
 console cảnh báo khi `major.minor` framework khác và chỉ chặn khi khác game hoặc môi trường.
 
 Phía console (workspace `gm-console/`, header static host, codegen, kiểm bundle, e2e): PCR platform mục 24.
+
+## Lưu trữ (slice 019 — FG-050, FG-051, FG-052)
+
+| Thay đổi | GM thấy gì |
+| --- | --- |
+| Route `economy.ledger` (`GET /gm/v1/players/{playerId}/ledger`) bị bỏ cùng collection `ledger` | tab Ledger của console bị bỏ; lịch sử số dư nằm trong analytics `ledger` (data team) |
+| Receipt hết hạn sau `GameServer:Commands:ReceiptRetentionHours` (mặc định 25 h) | `gm.player_receipts` / `gm.receipt` chỉ phủ khoảng đó (mô tả route trong GM OpenAPI); receipt cũ hơn → không có trong list, `gm.receipt` 404 |
+| Receipt dạng mới (không outbox sau relay, không `gameId`/`environmentId`/`committedAt`) | `gm.receipt` trả JSON như lưu kèm `receiptId`; tóm tắt list đọc được cả hai dạng |
+| Audit `economy.adjust` có before/after `{resource, balance}` | trang audit hiển thị thay đổi mà không cần receipt |
+| Tìm theo display name dùng index `ix_profile_display_name_key` | `--provision` tạo index mới; index `ix_profile_display_name` của `v0.7.0` để lại, có thể drop |
+| Envelope aggregate gọn (`{schemaVersion, rev, updatedAtUtc, state}`) | lookup đọc `updatedAtUtc` như trước; `sizeBytes` nhỏ hơn |

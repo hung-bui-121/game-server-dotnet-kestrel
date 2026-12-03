@@ -11,7 +11,7 @@ P0 được làm theo Spec Kit, chia 6 slice (`specs/`). Đã xong:
 - **001 platform-core** — host + module registry + startup validation, Player API Protobuf / GM API JSON, command
   runner một transaction với receipt/replay, outbox + sweeper, store Couchbase và in-memory, module mẫu `Sample.Counter`.
 - **002 identity-session** — guest login, session một thiết bị (takeover), kiểm ban/xoá tài khoản.
-- **003 sample-game** — Economy (wallet/inventory/ledger), IAP (verifier Apple/Google + fake), GetConfig, game mẫu
+- **003 sample-game** — Economy (wallet/inventory/ledger; ledger là event analytics `ledger` từ slice 019), IAP (verifier Apple/Google + fake), GetConfig, game mẫu
   (battle start/end, shop).
 - **004 gm** — module GM: staff/grant/role template, cookie session, permission + scope game/env mỗi request,
   tra cứu player (PII theo permission), list phân trang keyset, điều chỉnh resource và progression có audit, trang GM tĩnh.
@@ -114,7 +114,7 @@ dotnet test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Re
 | `src/GameServer.Platform.Observability` | Serilog file log, OpenTelemetry, health checks (`AddObservability()`) |
 | `src/GameServer.Platform.Testing` | store in-memory + tiêm lỗi, `FakeClock`, file store của flavor local |
 | `src/GameServer.Modules.Identity*` | aggregate bắt buộc `profile`, guest login, session |
-| `src/GameServer.Modules.Economy*`, `src/GameServer.Modules.Iap*` | wallet/inventory/ledger; mua IAP |
+| `src/GameServer.Modules.Economy*`, `src/GameServer.Modules.Iap*` | wallet/inventory, ledger (event analytics `ledger`, slice 019); mua IAP |
 | `src/GameServer.Modules.Gm*` | GM API: staff, cookie session, lookup, audit, CORS cho console, trang `/gm/v1/ui` (chỉ Development/Test) |
 | `gm-console` | GM console web (npm workspace, React + TypeScript + Vite + Mantine): shell `@gameserver/gm-shell`, app mặc định, `deploy/` (header host tĩnh), smoke e2e |
 | `samples/SampleGame`, `samples/SampleHost` | game mẫu và host chạy thử |

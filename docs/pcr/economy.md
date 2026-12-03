@@ -2,7 +2,7 @@
 
 Module framework `economy` (slice 003, version 0.2.0 từ slice 004). Nguồn: ECO-01..08, OPS-09, GM-03.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` (chưa phát hành).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint` (chưa phát hành).
 
 ## Aggregate
 
@@ -11,7 +11,8 @@ Module framework `economy` (slice 003, version 0.2.0 từ slice 004). Nguồn: E
 | `wallet` | `pa_wallet` | 1 | có | `balances: resource → int64` (`WalletState`) |
 | `inventory` | `pa_inventory` | 1 | có | `items: itemId → int64` (`InventoryState`), chỉ stackable ở P0 |
 
-Số dư 0 không được lưu (key bị xoá).
+Số dư 0 không được lưu (key bị xoá). Cả hai aggregate lưu state dạng compact (`StateFormat.Compact`, slice 019 — PCR platform
+mục 25): `StorageConformance.Check` của kit qua cho `WalletState` và `InventoryState`.
 
 ## Resource Catalog (`resources.json`, game sở hữu dữ liệu)
 
@@ -36,11 +37,15 @@ maximum is 250"); không phụ thuộc collection (đo trên hai collection, uid
 key trước đây chạy được trên Couchbase giữ nguyên dạng. Store in-memory và file nhận key dài bất kỳ (file store tự băm tên file
 dài, MAX_PATH Windows) nên trước bản sửa một reference dài chỉ lỗi `INTERNAL` trên Couchbase (người chơi đã trả tiền); dữ liệu
 local cũ (file store) có claim dạng `extref::` dài sẽ không chặn lần cấp lại của cùng reference — chỉ ảnh hưởng dữ liệu dev.
-`sourceType` là hằng số ngắn của code (ví dụ `iap_google`). Ledger giữ `externalReference` nguyên văn (field, không phải key).
+`sourceType` là hằng số ngắn của code (ví dụ `iap_google`). Record ledger giữ `externalReference` của nguồn (field, không phải
+key); IAP ghi ở đó **transaction id** của record `payment`, không phải token của store (slice 019, dưới).
+
+Claim marker `extref_claims/{key}` = `{receiptId, playerId}` (slice 019 FR-023; marker `v0.7.0` còn `claimKey`, `gameId`,
+`environmentId`, `createdAtUtc` vẫn chặn cấp lại như cũ).
 
 Mọi thay đổi chạy trong transaction của command gọi (command phải khai `wallet`/`inventory` trong Touches); mỗi delta
-sinh outbox `ledger` → projection `ledger::{entryId}` trong collection `ledger`
-`{playerId, actorId, sourceType, resource, delta, balanceAfter, externalReference, orderId}` + `receiptId`, `committedAtUtc`.
+sinh **một event analytics `ledger`** trong outbox của receipt (slice 019, mục "Ledger là analytics" bên dưới). Không còn
+document ledger trong database.
 
 ## Error codes (11000–11099)
 
@@ -55,18 +60,18 @@ sinh outbox `ledger` → projection `ledger::{entryId}` trong collection `ledger
 ## GM (slice 004 — GM-03, SEC-14)
 
 Permission `resource.adjust` và `player.read` (cả hai khai trong catalog của module này; `player.read` dùng chung tên với
-module gm nên Economy chạy được khi không đăng ký module gm). Index `ledger(playerId, committedAtUtc DESC, META().id DESC)`.
+module gm nên Economy chạy được khi không đăng ký module gm).
 
 | Route | Permission | Command |
 | --- | --- | --- |
 | `POST /gm/v1/players/{playerId}/resources/adjust` `{resource, delta, reason}` | `resource.adjust` | `economy.adjust` |
-| `GET /gm/v1/players/{playerId}/ledger?pageSize=&cursor=` | `player.read` | — (list `ledger`, mới nhất trước) |
 | `GET /gm/v1/economy/resources` | `gm.access` | — (slice 017: option list của resource catalog) |
 
 `economy.adjust`: profile `Gm`, Touches `wallet`, `inventory`. `delta > 0` → Grant, `delta < 0` → Debit, `delta = 0` →
-`INVALID_QUANTITY`; ledger `sourceType = gm_adjust`, `actorId` = staff; audit `{permission: resource.adjust, action:
-economy.adjust, reason}` tham chiếu `receiptId` (không chép delta). Result `{balanceBefore, balanceAfter}`. Quy tắc
-chung của command GM (reason, `X-Request-Id`, replay) ở PCR gm.
+`INVALID_QUANTITY`; record ledger `sourceType = gm_adjust`, `actorId` = staff; audit `{permission: resource.adjust, action:
+economy.adjust, reason}` với `before = {resource, balance}`, `after = {resource, balance}` (slice 019 FR-013: audit tự đứng được,
+vì receipt hết hạn và ledger nằm ngoài database). Result `{balanceBefore, balanceAfter}`. Quy tắc chung của command GM (reason,
+`X-Request-Id`, replay) ở PCR gm.
 
 ## Cheat (module `economy.cheat`, chỉ Development/Test)
 
@@ -74,11 +79,10 @@ chung của command GM (reason, `X-Request-Id`, replay) ở PCR gm.
 
 ## Xoá tài khoản (slice 010 — PRIV-01, FR-019)
 
-Deletion treatment: `ledger` = `Anonymize` (index `ix_ledger_player` phục vụ truy vấn của purge, sort theo player — PCR platform
-mục 16), `extref_claims` = `Anonymize` (index `ix_extref_claims_player_ref` do platform tạo). Purge ghi đè mọi giá trị bằng player
-id (`playerId`, `actorId` khi là player…) bằng anonymous id; số bản ghi, `delta`, `balanceAfter`, `externalReference`, `orderId`,
-`receiptId`, thời gian giữ nguyên — tổng theo resource không đổi (SC-003). Ledger không bao giờ bị xoá (ngoại lệ ghi đè CMD-08,
-PCR platform mục 16). `economy.adjust` trên player đang chờ xoá/đang purge → 404 (`IGmTargetValidator`).
+Deletion treatment: `extref_claims` = `Anonymize` (index `ix_extref_claims_player_ref` do platform tạo): purge ghi đè `playerId`
+bằng anonymous id, marker vẫn chặn cấp lại. Từ slice 019 purge không còn bước `ledger` (collection không còn); record analytics
+`ledger` nằm ngoài purge — người vận hành xử lý yêu cầu xoá với file analytics theo `docs/guides/analytics.md` mục 8.
+`economy.adjust` trên player đang chờ xoá/đang purge → 404 (`IGmTargetValidator`).
 
 ## Kiểm `resources.json` khi khởi động (slice 015 — FG-018, ECO-07)
 
@@ -115,9 +119,7 @@ lỏng các row hợp lệ cho luật của module khác (IAP, sample game). Đ�
   (`resources.json`), sắp theo id, `value` = id, `label` = `displayName`. Command vẫn kiểm id với catalog
   (`UNKNOWN_ITEM`).
 - `economy.adjust` có `WithGmConfirm(GmConfirm.Typed)` (Q7) → `x-gm-confirm: typed`.
-- `economy.ledger` có `ProducesGmPage<JsonObject>()`: `x-gm-paged`, `pageSize`/`cursor` trong document, item tự do (document
-  `ledger` lưu trữ trả nguyên, D10).
-- Ba route GM có `summary`.
+- Route GM có `summary`. (`economy.ledger` bị bỏ ở slice 019 cùng collection.)
 
 ## Route catalog và section (slice 014 — FG-026, FG-027, FG-028)
 
@@ -132,7 +134,6 @@ tắc đặt tên và điều kiện hosting: PCR platform mục 20. `cheat.gran
 | --- | --- | --- | --- | --- | --- | --- |
 | `cheat.grant` | POST | `/api/v1/cheat/grant` | Dev | `cheat.grant` | — | — |
 | `economy.adjust` | POST | `/gm/v1/players/{playerId}/resources/adjust` | Gm | `economy.adjust` | `resource.adjust` | — |
-| `economy.ledger` | GET | `/gm/v1/players/{playerId}/ledger` | Gm | — | `player.read` | — |
 | `economy.resource_options` | GET | `/gm/v1/economy/resources` | Gm | — | `gm.access` | — |
 
 Section (mapper typed `AddAggregateWireMapper<WalletState, Wire.WalletState>` và `<InventoryState, Wire.InventoryState>`
@@ -150,8 +151,30 @@ trong `EconomyModule.cs`, không member hidden; Unity `FrameworkSections.Wallet`
 ## Grant từ account initializer (slice 016 — FG-015)
 
 `EconomyOperations.Grant`/`Debit` dùng được trong `IAccountInitializer` như trong command (initializer phải khai `wallet`/
-`inventory` trong `Touches`). Ledger entry đi theo receipt tạo tài khoản `identity.create_account` và được relay như outbox
-của command: `operation = identity.create_account`, `receiptId` = id receipt tạo tài khoản, `actorId` = id của player (actor
-`system` với `ActorId` = player id, nên row ledger và payload `actorId` đều là player), `sourceType` do initializer đặt (sample và
-game đầu tiên: `account_init`). Grant vượt `maxQuantity` hoặc id lạ làm hỏng việc tạo tài khoản (không tạo gì, login
-`INTERNAL`). Mỗi entry khoảng 278 byte trong receipt: ở `ReceiptMaxBytes` mặc định 4096 vừa khoảng 11 entry (PCR platform §22).
+`inventory` trong `Touches`). Record ledger đi theo receipt tạo tài khoản `identity.create_account` và được relay như outbox
+của command: `receiptId` = id receipt tạo tài khoản, `userID` = player, không có `actorId` (actor `system` với `ActorId` = player
+id, trùng player), `sourceType` do initializer đặt (sample và game đầu tiên: `account_init`). Grant vượt `maxQuantity` hoặc id lạ
+làm hỏng việc tạo tài khoản (không tạo gì, login `INTERNAL`). Kích thước entry trong receipt: PCR platform §22 (số đo slice 016
+là của entry `ledger` cũ; entry analytics nhỏ hơn và receipt mất outbox sau relay).
+
+## Ledger là analytics (slice 019 — FG-052, FR-010..FR-016)
+
+| Mục | Giá trị (semantic) |
+| --- | --- |
+| Event | `ledger`, schema version 1, time field `changeTime` (`EconomyAnalytics.Ledger`); một record mỗi delta, ghi bằng `ctx.AddAnalyticsEvent` trong cùng transaction với thay đổi (at least once, cùng pipeline và file như `payment`) |
+| Field (theo thứ tự) | `sourceType`, `resource`, `delta`, `balanceAfter`, `externalReference?`, `orderId?`, `actorId?` — field rỗng không ghi; `actorId` chỉ khi actor khác player (GM `gm_adjust`, system khác player) |
+| Envelope (platform) | `userID` = player của receipt, `changeTime`/`changeTimeUtc` = `committedAtUtc` của receipt, `eventId`, `receiptId`, `gameId`, `environmentId`, `timeZone`, `utcOffset` (PCR platform mục 18) |
+| IAP | `externalReference` = transaction id của record `payment` (`{store}:{orderId}` hoặc digest), **không** bao giờ là token của store (LOG-05); claim `extref_claims` vẫn dùng reference của store |
+| Receipt `v0.7.0` còn chờ | entry outbox kind `ledger` (payload `LedgerEntry`) được consumer tương thích `LegacyLedgerOutboxConsumer` giao thành event `ledger` (cùng entry id → cùng event id), reference cũ ghi dạng digest `h:{32 hex}`; payload hỏng → retry rồi dead-letter. Bỏ ở một round sau |
+| Startup (FR-012) | economy đăng ký, deployment ngoài Development/Test, analytics không active → một lỗi trong startup report: `[economy] the ledger is written to analytics, which is not active in '{deployment}' (deployment {environmentId}): every resource change would commit without a ledger record. Fix: call AddAnalyticsFiles() on the game server builder (or register an IAnalyticsSink) and keep GameServer:Analytics:Enabled=true.` (validator của `AnalyticsOptions`, chỉ chế độ serve; `--provision` không kiểm) |
+| Đã bỏ | outbox kind `ledger` (ghi mới), `OutboxProjection` của economy, collection `ledger`, index `ix_ledger_player`, bước anonymize của purge, route GM `economy.ledger` (`GET /gm/v1/players/{playerId}/ledger`) và tab Ledger của GM console |
+| Database cũ | `--provision` không tạo `ledger`; collection `ledger` có sẵn được báo `unused` (dòng log `… is no longer used (…); it is left in place.`), không bị xoá — document cũ để người vận hành xử lý |
+| Đối soát | tổng `delta` theo player/resource trong file analytics = số dư (helper test `LedgerSum` của SampleGame); load test ACC-06 đối soát receipt với revision của aggregate (`docs/guides/local-real-env-testing.md`) |
+
+### Breaking (slice 019 — so với `v0.7.0`)
+
+- Không còn collection `ledger` và route GM `economy.ledger`: mọi thứ đọc ledger phải đọc stream analytics `ledger`.
+- Host có economy chạy ngoài Development/Test phải bật analytics (`AddAnalyticsFiles()` hoặc sink riêng + `Enabled = true`).
+- `EconomyOperations.LedgerKind`/`LedgerCollection` bị bỏ; `LedgerEntry` chỉ còn cho consumer tương thích.
+- Audit `economy.adjust` có `before`/`after` = `{resource, balance}` (GM UI hiển thị thêm).
+- Record ledger IAP: `externalReference` là transaction id, không phải token.

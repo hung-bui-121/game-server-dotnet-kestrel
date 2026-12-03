@@ -2,7 +2,7 @@
 
 Module framework `iap` (slice 003, version 0.1.0; slice 012: event analytics `payment`). Nguồn: IAP-01, IAP-02, ECO-08, SMP-04, ANA-01.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `019-storage-footprint` (chưa phát hành; ledger IAP, mục kích thước receipt).
 
 ## Luồng
 
@@ -79,12 +79,14 @@ category và giờ store — test). Mỗi entry ledger lặp lại purchase toke
 vốn đã gần giới hạn trước slice này: 3 grant + token 300 ký tự + product id 128 ký tự vẫn < 4 KiB (test, in-memory và
 Couchbase). **Ngân sách 4 KiB tăng tuyến tính theo số grant × độ dài token**: mỗi grant thêm một entry ledger mang bản sao
 purchase token (`externalReference`), nên product nhiều grant với token rất dài có thể vượt 4 KiB — giữ số grant mỗi product
-nhỏ. Claim key không còn giới hạn độ dài token: token dài hơn 226 byte dùng claim băm `extrefh::` (review T066; trước đó
+nhỏ. Slice 019: entry ledger là event analytics `ledger` với `externalReference` = `transactionID` của record `payment`
+(`apple:{id}`, `google:{orderId}` hoặc `google:h:{32 hex}`, độ dài cố định nhỏ), không còn bản sao token: chi phí mỗi grant
+không phụ thuộc độ dài token nữa; token chỉ còn ở claim `extref_claims` (key). Claim key không còn giới hạn độ dài token: token dài hơn 226 byte dùng claim băm `extrefh::` (review T066; trước đó
 token > 226 byte làm purchase lỗi `INTERNAL` trên Couchbase sau khi người chơi đã trả tiền).
 
 **Cho slice iap-notifications (refund/void):** purchase Google không có `orderId` được ghi `transactionID = google:h:{hash}`;
 record refund/void sau này mang `orderId` sẽ **không khớp** `transactionID` đó. Slice đó phải ghép theo hash của purchase
-token (hoặc theo `receiptId`/ledger), không theo `orderId`.
+token (hoặc theo `receiptId`, hay `externalReference` của record analytics `ledger` — cùng `transactionID`), không theo `orderId`.
 
 ## Kiểm `iap.json` khi khởi động (slice 015 — FG-018, IAP-01)
 

@@ -71,14 +71,14 @@ của server. `GameServer.LoadTest.dll` nằm ở `tools/GameServer.LoadTest/bin
 
 | Kịch bản | Lệnh | Kiểm |
 | --- | --- | --- |
-| ACC-06 tranh chấp | `dotnet GameServer.LoadTest.dll contention --urls http://localhost:5080/,http://localhost:5081/ --rounds 20` | Hai `Buy` cùng lúc cho một player trên hai instance, gold đủ một lần: đúng một `OK` + một `INSUFFICIENT_FUNDS`; gold 0, potion +1; tổng ledger (đọc qua GM API) = wallet/inventory |
+| ACC-06 tranh chấp | `dotnet GameServer.LoadTest.dll contention --urls http://localhost:5080/,http://localhost:5081/ --rounds 20` | Hai `Buy` cùng lúc cho một player trên hai instance, gold đủ một lần (gold khởi đầu dưới giá được nạp lên đúng giá 60; khởi đầu ≥ 2 × giá → vòng dừng ở setup): đúng một `OK` + một `INSUFFICIENT_FUNDS`; gold = khởi đầu − 60 (0 sau khi nạp; SampleHost: 100 → 40), potion +1; receipt của player (đọc qua GM API) có đúng các revision 1..rev của `wallet`/`inventory` |
 | ACC-16 burst | `dotnet GameServer.LoadTest.dll burst --urls …` | Mặc định 50 command/s + 20 login/s, burst ×3 trong 60 s (TBD-06); in timeline mỗi 5 s và bảng p50/p95/p99 theo phase; exit 1 nếu p95 command trong burst > 300 ms hoặc client bị bão hoà (arrival bị bỏ vì mọi player ảo đều bận, `--max-dropped`) |
-| Sau mọi lần chạy | (tự động, `--verify-players 20`) | Ledger = wallet/inventory cho N player — phát hiện grant mất/trùng, receipt không có state |
+| Sau mọi lần chạy | (tự động, `--verify-players 20`) | Với N player: revision `wallet`/`inventory` trong receipt đúng bằng 1..rev đang lưu (mỗi lần ghi một receipt) — phát hiện commit mất/trùng, receipt không có state. Slice 019 thay phép so ledger (collection và route GM ledger đã bỏ); receipt hết hạn sau `ReceiptRetentionHours` (25 h) nên verify chạy ngay sau lần tải |
 
 Độ trễ tính từ **thời điểm arrival được lên lịch** (gồm cả thời gian chờ phía client — không bị coordinated omission).
 Percentile tính mọi câu trả lời của server (kể cả 429/503) và timeout phía client (`CLIENT_TIMEOUT`, server treo);
 chỉ loại `NETWORK_ERROR` (không kết nối được — instance đã dừng, local không có load balancer), được đếm riêng. Timeline
-mỗi cửa sổ được in trễ một cửa sổ để các lời gọi bắt đầu trong đó kịp xong. GM dev seed (`admin`) dùng để đọc ledger;
+mỗi cửa sổ được in trễ một cửa sổ để các lời gọi bắt đầu trong đó kịp xong. GM dev seed (`admin`) dùng để đọc receipt và aggregate;
 mật khẩu lấy từ biến môi trường `GM_DEV_PASSWORD` (mặc định: seed Development), không nhận qua tham số dòng lệnh.
 Tham số sai hoặc thiếu giá trị → báo lỗi, exit 2.
 
@@ -86,9 +86,9 @@ Tham số sai hoặc thiếu giá trị → báo lỗi, exit 2.
 
 | Drill | Cách làm | Đạt khi |
 | --- | --- | --- |
-| ACC-28 dừng êm khi đang commit | Chạy `burst`, giữa chừng `./tools/local/send-ctrl-c.ps1 -ProcessId <pid host a>` (PID trong `%TEMP%\gameserver-local\hosts.json`) | `/health/ready` → 503 ngay; host vẫn phục vụ trong `DrainDelaySeconds` rồi thoát (≤ 30 s); log flush; verify ledger = wallet |
-| Crash giữa commit | Như trên nhưng `Stop-Process -Id <pid> -Force` | Verify ledger = wallet (chờ tới 150 s cho cleanup/sweeper); không còn receipt `outboxPending = true` |
-| ACC-16 mất DB rồi phục hồi | `./tools/local/couchbase-outage.ps1 -StopAfterSeconds 40 -DownSeconds 30` (một hộp thoại UAC: dừng service cần quyền admin) | Trong lúc mất: command trả nhanh `ErrorEnvelope` (503/504), `/health/ready` not-ready, không treo quá request timeout; sau khi Couchbase lên: tự phục hồi, verify ledger = wallet |
+| ACC-28 dừng êm khi đang commit | Chạy `burst`, giữa chừng `./tools/local/send-ctrl-c.ps1 -ProcessId <pid host a>` (PID trong `%TEMP%\gameserver-local\hosts.json`) | `/health/ready` → 503 ngay; host vẫn phục vụ trong `DrainDelaySeconds` rồi thoát (≤ 30 s); log flush; verify receipt = revision |
+| Crash giữa commit | Như trên nhưng `Stop-Process -Id <pid> -Force` | Verify receipt = revision (chờ tới 150 s cho cleanup/sweeper); không còn receipt `outboxPending = true` (trừ dead letter) |
+| ACC-16 mất DB rồi phục hồi | `./tools/local/couchbase-outage.ps1 -StopAfterSeconds 40 -DownSeconds 30` (một hộp thoại UAC: dừng service cần quyền admin) | Trong lúc mất: command trả nhanh `ErrorEnvelope` (503/504), `/health/ready` not-ready, không treo quá request timeout; sau khi Couchbase lên: tự phục hồi, verify receipt = revision |
 
 `send-ctrl-c.ps1` gửi **Ctrl+Break** (.NET coi là SIGQUIT, dừng host như SIGTERM trong container): process khởi động từ
 automation kế thừa cờ "bỏ qua Ctrl+C" nên Ctrl+C không tới được.
@@ -99,7 +99,12 @@ Kiểm outbox còn treo (N1QL, Query Workbench hoặc REST cổng 8093):
 SELECT COUNT(*) AS pending FROM `gameserver-dev`.g_sample.receipts WHERE outboxPending = true
 ```
 
+Từ slice 019 mọi receipt commit với `outboxPending = true` (kể cả không có entry) cho tới khi relay hoàn tất nó và đặt expiry,
+nên con số này chỉ có ý nghĩa sau khi tải dừng (relay inline xong trong vài ms; sweeper nhặt phần còn lại sau 10 s).
+
 ## 6. Kết quả lần chạy đầu (2026-10-27, Windows, Couchbase EE 7.6.12 một node, 2 instance SampleHost)
+
+Lần chạy này trước slice 019: ledger còn là collection, "ledger khớp" ở dưới là phép kiểm cũ (nay: receipt = revision, mục 4).
 
 | Mục | Kết quả |
 | --- | --- |

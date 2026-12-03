@@ -1,6 +1,6 @@
-# Analytics: login và payment (data team, game team)
+# Analytics: login, payment và ledger (data team, game team)
 
-Hướng dẫn đọc và dùng file analytics do server ghi (slice 012). Hợp đồng chính thức: PCR platform mục 18 (thay đổi là
+Hướng dẫn đọc và dùng file analytics do server ghi (slice 012; event `ledger` từ slice 019). Hợp đồng chính thức: PCR platform mục 18 (thay đổi là
 breaking change). Vận hành (volume, shipper, tzdata, rollback, re-drive): `docs/guides/environments-and-local-run.md` mục 7.
 
 ## 1. Server ghi gì
@@ -8,6 +8,7 @@ breaking change). Vận hành (volume, shipper, tzdata, rollback, re-drive): `do
 | `event` | Ý nghĩa | Độ tin cậy | Khoá dedupe |
 | --- | --- | --- | --- |
 | `payment` | một purchase được store xác minh **và** server đã cấp quà | **ít nhất một lần**: không bao giờ mất, có thể có bản sao | `transactionID` |
+| `ledger` | một thay đổi số dư resource (grant hoặc debit) đã commit: mua bằng tiền ảo, phần thưởng, IAP, quà khởi đầu, GM chỉnh, cheat ở dev. Thay collection `ledger` của database trước slice 019 | **ít nhất một lần**, như payment | `eventId` |
 | `login` | `source = login`: login cấp session mới (guest, Google Play Games, Game Center, switch đã xác nhận). `source = resume`: player quay lại bằng session đã lưu, request đầu tiên của ngày local trên một server instance | **best effort**: hiếm khi mất (quá tải, lỗi đĩa, crash) — server đếm số bị mất | `eventId` (hiếm khi cần) |
 
 Không bao giờ có record cho: login bị từ chối hoặc thất bại, liên kết tài khoản, request mua gửi lại (cùng request id),
@@ -32,7 +33,7 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 
 | Field | Kiểu | Ý nghĩa |
 | --- | --- | --- |
-| `event` | string | `payment` hoặc `login` |
+| `event` | string | `payment`, `ledger` hoặc `login` |
 | `schemaVersion` | int | `1` |
 | `eventId` | string | 32 ký tự hex; **giống nhau ở mọi bản sao của cùng một payment**; khác nhau ở mỗi login/resume |
 | `gameId` | string | game của deployment |
@@ -43,7 +44,8 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 | `timeZone` | string | múi giờ IANA của deployment, ví dụ `Asia/Ho_Chi_Minh`, `Asia/Taipei`, `Europe/London` (`UTC` chỉ ở dev/test) |
 | `utcOffset` | string | offset **tại thời điểm đó** (`+07:00`; `Europe/London` là `+00:00` mùa đông, `+01:00` mùa hè) |
 
-`{time}` là `chargeTime` với payment và `activeTime` với login.
+`{time}` là `chargeTime` với payment, `changeTime` với ledger và `activeTime` với login. `receiptId` (receipt của server) có ở
+payment và ledger.
 
 ### Ngữ nghĩa thời gian
 
@@ -86,7 +88,28 @@ GROUP BY substr(chargeTime, 1, 7)
 
 Bỏ điều kiện `purchaseCategory <> 'promo'` nếu muốn đếm cả người nhận quà từ mã khuyến mãi.
 
-## 5. `login` v1
+## 5. `ledger` v1 (slice 019)
+
+Một record cho mỗi thay đổi số dư của một resource; một lệnh có thể sinh nhiều record (vd. mua: trừ gold, cộng potion), cùng
+`receiptId`.
+
+| Field | Kiểu | Ý nghĩa |
+| --- | --- | --- |
+| `changeTime`, `changeTimeUtc` | string | giờ server commit thay đổi (giờ của lệnh, như `chargeTime`) |
+| `receiptId` | string | receipt của lệnh (nối các record của cùng một lệnh; receipt trong database hết hạn sau ~1 ngày) |
+| `sourceType` | string | nguồn: `shop`, `battle`, `iap`, `account_init` (quà khởi đầu), `gm_adjust`, `cheat`, hoặc nguồn riêng của game |
+| `resource` | string | id resource (`gold`, `gem`, `potion`, …) |
+| `delta` | int64 | thay đổi có dấu (dương = cấp, âm = trừ) |
+| `balanceAfter` | int64 | số dư sau thay đổi |
+| `externalReference` | string, tuỳ chọn | tham chiếu của nguồn: id vật phẩm shop, id trận, với `iap` là `transactionID` của record `payment` (không bao giờ là purchase token) |
+| `orderId` | string, tuỳ chọn | order id của store (IAP) |
+| `actorId` | string, tuỳ chọn | chỉ khi người làm thay đổi không phải player: staff id với `gm_adjust` |
+
+Dedupe theo `eventId` (bản sao của một record giống nhau ở mọi field, trừ có thể `userID` sau purge, như payment). Tổng `delta`
+theo `userID` + `resource` (sau dedupe) = số dư hiện tại của player, trừ thay đổi từ trước slice 019 (nằm ở collection `ledger`
+cũ của database, nếu deployment đã chạy bản cũ).
+
+## 6. `login` v1
 
 | Field | Kiểu | Ý nghĩa |
 | --- | --- | --- |
@@ -108,22 +131,30 @@ HAVING COUNT(DISTINCT substr(activeTime, 1, 10)) > 3
 Nhiều record `login`/`resume` cho một player trong một ngày local là bình thường (nhiều instance, restart, login lại): **đếm
 ngày phân biệt, không đếm record**. "Ngày" của `resume` là ngày local của deployment (`timeZone`).
 
-## 6. Phiên bản schema
+## 7. Phiên bản schema
 
 - `schemaVersion` theo từng event. Thêm field tuỳ chọn: giữ version — reader **phải bỏ qua field lạ**.
 - Bỏ, đổi tên, đổi kiểu, định dạng hoặc ý nghĩa một field: version mới, báo trước ở PCR; trong giai đoạn chuyển tiếp cả hai
   version có thể nằm chung file (lọc theo `schemaVersion`).
 
-## 7. Lưu giữ và quyền riêng tư (đầu vào cho privacy policy)
+## 8. Lưu giữ và quyền riêng tư (đầu vào cho privacy policy)
 
 - `userID` là id player nội bộ, không băm. Không trực tiếp định danh người, nhưng là dữ liệu cá nhân theo privacy policy của
   game — policy phải nói tới file analytics.
 - Dữ liệu đã ship giữ **25 tháng** (chính sách của kho dữ liệu; server không cưỡng chế). Xoá tài khoản **không** ghi lại file đã
   ghi hay đã ship.
+- **File analytics nằm ngoài purge** (slice 019 FR-015): purge xoá/ẩn danh dữ liệu trong database (`pa_*`, session, mapping,
+  receipt, claim, audit), không đụng file `payment`/`ledger`/`login` trên volume của server hay trong kho dữ liệu. Từ slice 019
+  ledger chỉ còn ở đây, nên một yêu cầu xoá dữ liệu được xử lý như sau: (1) server purge database như cũ sau grace period;
+  (2) file trên volume của server chỉ giữ tới khi shipper đẩy đi (đặt retention của volume ngắn, vd. vài ngày — vận hành:
+  `docs/guides/environments-and-local-run.md` mục 7); (3) kho dữ liệu xoá hoặc ẩn danh các record có `userID` = player id
+  trong yêu cầu (job của data team theo id do vận hành chuyển; record giao muộn sau purge đã mang `anon_…`), hoặc privacy policy
+  nêu rõ thời hạn giữ 25 tháng làm ngoại lệ của yêu cầu xoá. Chọn cách nào là quyết định của game/pháp chế, server không cưỡng
+  chế.
 - Record không bao giờ chứa: session token, mật khẩu, guest secret, token/auth code của provider, subject id của provider,
   purchase token Google, payload/JWS receipt, IP client, body request.
 
-## 8. Game team
+## 9. Game team
 
 ### Ghép host
 
@@ -135,7 +166,9 @@ gameServer.AddAnalyticsFiles();     // file JSONL + readiness check "analytics" 
 `AddAnalyticsFiles()` idempotent (gọi hai lần = một lần). Không gọi nó (và không đăng ký sink nào khác) với
 `GameServer:Analytics:Enabled=true` (mặc định): ở Staging/Production host **không khởi động** (exit 1, thông báo nêu cách sửa:
 gọi `AddAnalyticsFiles()` hoặc đặt `GameServer:Analytics:Enabled=false`), vì các payment sẽ được ack mà không bao giờ có record;
-ở Development/Test analytics inactive: một warning lúc khởi động, không ghi gì, entry payment vẫn được ack.
+ở Development/Test analytics inactive: một warning lúc khởi động, không ghi gì, entry payment vẫn được ack. Host có module
+economy (slice 019) không được tắt analytics ngoài Development/Test: ledger chỉ được ghi ở đây, nên `Enabled=false` cũng làm
+startup fail với dòng `[economy] the ledger is written to analytics, which is not active …`.
 
 Cấu hình: section `GameServer:Analytics` (bảng đầy đủ ở PCR platform mục 18). Ở Staging/Production phải đặt
 `GameServer:Analytics:TimeZone` (tên IANA); `GameServer:Analytics:Enabled` phải giống nhau trên mọi instance.
