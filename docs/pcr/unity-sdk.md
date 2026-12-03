@@ -4,7 +4,7 @@ Gói UPM `com.gameserver.client` (slice 006, version 0.7.0 — lockstep với co
 `GameServerFrameworkVersion`, slice 013; `VersionTests` kiểm hai giá trị bằng nhau). Nguồn: SDK-01..04,
 API-09/10, IDN-10, GATE-02, TIME-01, CFG-03; slice 014 (FG-021, FG-026, FG-028): code sinh từ catalog của server, typed
 accessor của section; slice 015 (FG-019, FG-024): version config client, cache config bền, nén `GetConfig`; slice 016 (FG-013, FG-022, FG-029): cờ người
-chơi mới, request id của caller, pending store, section không đọc được. Đúng với framework v0.7.0 (phát hành / released 2026-11-04).
+chơi mới, request id của caller, pending store, section không đọc được; slice 020 (FG-047c, chưa phát hành): `SendQueryAsync`. Đúng với framework v0.7.0 (phát hành / released 2026-11-04).
 
 ## Gói (semantic với client)
 
@@ -287,6 +287,24 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
   từ chối HTTP 200.
 - Tương thích: SDK trước 016 với server này bỏ qua field mới (section hỏng chỉ đơn giản vắng mặt); SDK này với server trước 016:
   `IsNewPlayer = false`, danh sách unavailable và `details` rỗng.
+
+## Query chỉ đọc (semantic với client — slice 020, FG-047c, FR-040, FR-041)
+
+- `GameServerClient.SendQueryAsync<TResult>(string route, IMessage request, MessageParser<TResult> resultParser, CancellationToken ct = default)`
+  (`Runtime/Core/GameServerClient.Queries.cs`, C# 9, không UnityEngine) gửi tới route query (hằng số sinh có summary
+  `query <op>`, mục "Code sinh"). Cần phiên (`RequireToken`, như command).
+- Retry như một lần đọc (`RetryMode.Idempotent`): lỗi transport và mã retryable, cùng bytes và cùng request id trong một lời gọi;
+  mỗi lời gọi một request id mới (`NewRequestId()`, chỉ để tương quan — server không replay query). **Không** ghi vào pending
+  store, **không** cập nhật section nào (`QueryResponse` không có section).
+- `QueryResult<TResult>`: `Response` (`QueryResponse`), `Code`, `IsOk`, `Value` (null khi bị từ chối), `Details`. Mã nghiệp vụ
+  (HTTP 200) là kết quả, không ném; mã HTTP khác, lỗi transport hết retry → `GameServerException` như `SendCommandAsync`;
+  response thiếu `code` hay `result` không parse được → `GameServerException` `INVALID_RESPONSE`.
+- Server không bao giờ trả `ACCOUNT_DELETED`/`ACCOUNT_SUSPENDED`/`SESSION_REPLACED` về người chơi được hỏi (PCR platform mục 26),
+  nên query về người khác không làm SDK xoá phiên của caller; các mã này chỉ đến khi chính phiên của caller hết hiệu lực.
+- `QueryResponse` (`core.proto`, additive): `code` 1, `result` 2, `server_time_utc_ms` 3 (SDK cập nhật đồng hồ server như
+  command), `details` 4. Version gói không đổi (lockstep, bump lúc phát hành vòng).
+- Ví dụ: `tests/ConsumerFixture/client/Assets/FixtureClientUsage.cs` (`CardTitleAsync`), test
+  `tests/GameServer.Client.Tests/QueryClientTests.cs`.
 
 ## Nghiệm thu
 

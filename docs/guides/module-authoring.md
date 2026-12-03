@@ -65,6 +65,35 @@ Result (đã encode) lớn hơn `GameServer:Commands:ResultCompactMaxBytes` ho�
 không commit gì (slice 016, FG-016; giới hạn và chi phí: PCR platform §22). Kiểm trong unit test bằng
 `CheckCommit(outcome, encodeResult)` (mục 8).
 
+### 3.1 Query chỉ đọc (slice 020 — FG-048)
+
+Thao tác chỉ xem (hồ sơ người chơi khác, bảng thông tin) là **query**, không phải command: không transaction, không receipt,
+không outbox, không ghi.
+
+```csharp
+public static QueryDescriptor Descriptor { get; } =
+    new("mything.card", reads: ["profile", "mything"], target: QueryTarget.AnyPlayer);
+
+public sealed class CardHandler : IQueryHandler<CardQuery, CardResult>
+{
+    public async ValueTask<QueryOutcome<CardResult>> HandleAsync(IQueryContext ctx, CardQuery request, CancellationToken ct)
+    {
+        var profile = await ctx.ReadAsync<ProfileState>(request.PlayerId, "profile", ct);
+        var state = await ctx.ReadAsync<MyState>(request.PlayerId, "mything", ct);
+        if (!profile.IsAvailable || !state.IsAvailable) return QueryOutcome<CardResult>.Reject(MyErrors.PlayerUnavailable);
+        return QueryOutcome<CardResult>.Ok(new CardResult(profile.State.DisplayName, state.State.Points));
+    }
+}
+```
+
+Luật: tên query chung không gian tên với command (`mything.card` không được trùng command nào); `Reads` 1..8 aggregate đã
+đăng ký; `QueryTarget.Self` (mặc định) chỉ đọc caller (kể cả aggregate server-only), `AnyPlayer` đọc người khác nhưng mọi
+aggregate trong `Reads` phải client-visible (sai → startup fail). Đọc ngoài `Reads` hay đọc người khác với `Self` → `INTERNAL`.
+Người chơi không tồn tại, id sai dạng, đang chờ xoá hay đã purge đều là `Unavailable` (một giá trị, không lộ có tồn tại hay
+không): trả mã của game. **Không bao giờ** trả `ACCOUNT_DELETED`/`ACCOUNT_SUSPENDED`/`SESSION_REPLACED` (SDK xoá phiên của
+caller): framework đổi thành `INTERNAL`. Đăng ký `Queries = [Query.Define<CardQuery, CardResult>(CardHandler.Descriptor).HandledBy<CardHandler>()]`
+trong descriptor (mục 4). Chi tiết: consumer guide §16, PCR platform §26.
+
 ## 4. Descriptor và đăng ký
 
 ```csharp
@@ -271,6 +300,8 @@ public static class MyRoutes
   (`mything.earn`), profile và permission lấy từ `CommandDescriptor`. Route không phải command:
   `RouteDeclaration.Get/Post/Put/Delete(name, template, profile, surface = PlayerApi, permission, condition)`; probe nhận
   mọi method: `AnyMethod`.
+- `RouteDeclaration.Query(descriptor, template, name?, condition?)` (slice 020): `POST` chạy query, profile Player, tên =
+  operation; `Kind = RouteKind.Query`. Unity thấy summary `query <op>` (mục 9).
 - Luật đặt tên: `<area>.<route>` chữ thường, `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, tối đa 64 ký tự, duy nhất trong host.
   Tên quyết định tên member sinh cho Unity (tách theo `.` và `_`, viết hoa chữ đầu mỗi phần: `mything.earn` →
   `GameRoutes.MythingEarn`, lớp theo `routesClass` của `wiregen.json`, mục 9) và có trong request log (`RouteName`); đổi tên
@@ -297,6 +328,9 @@ services.AddAggregateWireMapper<MyState, Wire.MyState>("mything", ToWire, o => o
 - `MapPlayerCommand`/`MapDevCommand`/`MapGmCommand(declaration, …)` lấy method, template, operation, permission từ khai
   báo. `MapDeclared(declaration, handler)` map method + template; vẫn gọi helper `As*Endpoint()` đúng profile đã khai.
   Endpoint do thư viện map (`MapHealthChecks`) gắn khai báo bằng `.WithDeclaration(route)`.
+- `MapPlayerQuery<TWire, TRequest, TResult>(declaration, toDomain, toWire)` (slice 020, `GameServer.Platform.Web.Queries`):
+  map route query, trả `QueryResponse`. Map route query bằng `MapPlayerCommand` (hay ngược lại) ném `ArgumentException`;
+  route khai mà chưa map hoặc map lệch loại → startup fail (mục 5.3).
 - `o.Hidden("Member", "Nested.Member")`: member của state không bao giờ gửi cho client (tên member C# nối bằng `.`, phần tử
   collection/value của dictionary trong suốt). `o.MayStayDefault("field")`: field proto mà giá trị có nghĩa có thể là
   default (enum 0), tên field proto nối bằng `.`. Đường dẫn không tồn tại → startup fail nêu aggregate và path.
@@ -496,8 +530,8 @@ transaction).
 ## 8. Test
 
 Test kit của framework là project `src/GameServer.TestKit` (namespace `GameServer.TestKit`): `TestHost`,
-`LocalFlavorFactory<TEntryPoint>`, `CommandContextDouble`, `TestGameConfig`, `ProtobufHttp`, `IdentityHttp`,
-`TestStores`, `GmBrowser`. Store và clock giả nằm trong `GameServer.Platform.Testing` (`InMemoryDocumentStore`,
+`LocalFlavorFactory<TEntryPoint>`, `CommandContextDouble`, `QueryContextDouble` + `QueryCheck` (slice 020), `TestGameConfig`,
+`ProtobufHttp`, `IdentityHttp`, `TestStores`, `GmBrowser`. Store và clock giả nằm trong `GameServer.Platform.Testing` (`InMemoryDocumentStore`,
 `FakeClock`, `StoreFaultInjector`). `GAMESERVER_TEST_STORE=File` chạy cùng test trên file store (slice 011).
 
 **Trong repo framework** (module ở `modules/` hoặc `samples/`, test trong `GameServer.slnx`): test project dưới `tests/`
@@ -595,6 +629,24 @@ mapper, hoặc khai `o.Hidden(...)`/`o.MayStayDefault(...)` ở chỗ đăng ký
 (`object`, interface) → `MemberNotFillable`: cấp giá trị bằng `new WireConformanceOptions().WithMemberValue(id, path,
 value)` (hoặc cả state mẫu bằng `WithSampleState(id, state)`). Bảng giá trị mẫu và cách đổi: consumer guide §5.5. Trong
 repo framework, module của framework/sample/template được kiểm trong `tests/GameServer.Platform.Web.Tests/WireConformanceTests.cs`.
+
+**Test handler query** (slice 020) với `QueryContextDouble` + `QueryCheck` (không host, store, DI; bọc chính context của
+runner nên luật `Reads`, target, id sai dạng và thông điệp giống runner; ví dụ copy từ
+`tests/ConsumerFixture/tests/Fixture.Tests/CardTitleHandlerTests.cs`):
+
+```csharp
+var context = QueryContextDouble.Create(CardTitleHandler.Operation, new IdentityModule(), new FixtureModule())
+    .AsPlayer("p_1")
+    .Seed("p_2", FixtureModuleDefinition.CardAggregate, new CardState { Title = "Knight" });
+
+var report = await QueryCheck.RunAsync(new CardTitleHandler(), context, new CardTitleQuery("p_2"));
+
+report.IsOk.ShouldBeTrue();
+```
+
+Người chơi khác `Active` khi có seed (hoặc aggregate bị `Break`), `Unavailable` khi không, trừ khi `WithStatus(playerId, status)`
+nói khác. `report.Code` là mã client nhận (`INTERNAL` cho vi phạm luật, exception khác hay mã tài khoản), `report.Violations`
+là thông điệp của runner, `report.Reads` các aggregate đã đọc theo thứ tự.
 
 ## 9. Sinh code Unity
 

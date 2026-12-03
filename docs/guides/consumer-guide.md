@@ -718,8 +718,10 @@ public static class FixtureRoutes
 
     public static RouteDeclaration Save { get; } = RouteDeclaration.Command(SaveNoteHandler.Descriptor, SaveTemplate);
 
-    /// <summary>The player's card (a query: no command, returns the <c>card</c> section).</summary>
+    /// <summary>The player's card (a plain read route: no command, returns the <c>card</c> section).</summary>
     public static RouteDeclaration Card { get; } = RouteDeclaration.Post("fixture.card", CardTemplate, SecurityProfile.Player);
+
+    // A query route (section 16): RouteDeclaration.Query(CardTitleHandler.Descriptor, CardTitleTemplate).
 }
 
 // In Describe():
@@ -2038,3 +2040,128 @@ without frontend code. Points seen while preparing GM-4 (slice 018 T064): the ga
 a game theme ships its CSS variables as static CSS (the CSP keeps `style-src 'self'`), and the game root needs its own
 `.npmrc` with `@gameserver:registry=https://registry.invalid/` (npm reads the `.npmrc` of the workspace root it runs in; without
 it a missing workspace link could resolve `@gameserver/gm-shell` from the public registry).
+
+## 16. Add a query (slice 020, unreleased)
+
+A **query** is a read-only module operation: it reads aggregates by key and answers, with no transaction, no receipt, no
+outbox, no claim and no write (FG-048). Use it for anything that only looks, e.g. another player's profile card; use a command
+for anything that changes state. Commands and queries share one operation namespace (`<module>.<name>`), so a name is either a
+command or a query, never both.
+
+### 16.1 Declare, register, route, map
+
+From `tests/ConsumerFixture/src/Fixture.Game/FixtureModuleDefinition.cs` (business project, no ASP.NET):
+
+```csharp
+public sealed record CardTitleQuery(string PlayerId);
+
+public sealed record CardTitleResult(string Title);
+
+public sealed class CardTitleHandler : IQueryHandler<CardTitleQuery, CardTitleResult>
+{
+    public const string Operation = "fixture.card_title";
+
+    public static QueryDescriptor Descriptor { get; } = new(Operation, reads: [FixtureModuleDefinition.CardAggregate], target: QueryTarget.AnyPlayer);
+
+    public async ValueTask<QueryOutcome<CardTitleResult>> HandleAsync(IQueryContext context, CardTitleQuery request, CancellationToken cancellationToken)
+    {
+        var card = await context.ReadAsync<CardState>(request.PlayerId, FixtureModuleDefinition.CardAggregate, cancellationToken);
+        return card.IsAvailable
+            ? QueryOutcome<CardTitleResult>.Ok(new CardTitleResult(card.State.Title))
+            : QueryOutcome<CardTitleResult>.Reject(FixtureErrors.PlayerUnavailable);
+    }
+}
+
+// FixtureRoutes
+public static RouteDeclaration CardTitle { get; } = RouteDeclaration.Query(CardTitleHandler.Descriptor, CardTitleTemplate);
+
+// FixtureModuleDefinition.Describe()
+Queries = [Query.Define<CardTitleQuery, CardTitleResult>(CardTitleHandler.Descriptor).HandledBy<CardTitleHandler>()],
+Routes = [/* … */ FixtureRoutes.CardTitle, /* … */],
+```
+
+And the adapter (`FixtureModule.MapPlayerApi`, `using GameServer.Platform.Web.Queries;`):
+
+```csharp
+routes.MapPlayerQuery<StringValue, CardTitleQuery, CardTitleResult>(
+    FixtureRoutes.CardTitle,
+    request => string.IsNullOrEmpty(request.Value)
+        ? throw new GameServerException(CoreErrorCodes.BadRequest, "player id is required.")
+        : new CardTitleQuery(request.Value),
+    result => new StringValue { Value = result.Title });
+```
+
+`MapPlayerQuery` applies the player endpoint (profile, gate, timeout, body limit), parses the body, runs the query and writes a
+`QueryResponse { code, result, server_time_utc_ms, details }`. `X-Request-Id` is optional (correlation only: there is no replay).
+
+### 16.2 The descriptor rules (startup)
+
+| Rule | Startup line when broken |
+| --- | --- |
+| name `<module>.<name>` in lowercase, unique across commands and queries | `[module X] query 'op' has an invalid name …` / `… has the name of a command of module 'Y' …` / `… is already registered …` |
+| `Reads`: 1..8 distinct registered aggregate ids | `… reads {n} aggregates …` / `… reads unknown aggregate 'id' …` |
+| profile Player only (GM reads use the GM API) | `… uses profile {P} …` |
+| `QueryTarget.AnyPlayer`: every aggregate in `Reads` is client-visible | `… may read any player but declares server-only aggregate 'id' …` |
+| a query route maps a registered query with the same operation, a command route a command | `[endpoint …] runs command 'x' but route … declares query 'x' …` and the reverse |
+
+`QueryTarget.Self` (the default) reads the caller only, server-only aggregates included. `AnyPlayer` reads anyone, client-visible
+aggregates only.
+
+### 16.3 What the handler sees (run time)
+
+- `ReadAsync<TState>(playerId, aggregateId)` returns a `QueryRead<TState>`: `IsAvailable` + `State` (the default state when the
+  player never wrote that aggregate), or `Unavailable`. **Unavailable** is one value for an unknown player, a malformed id, an
+  account with a pending deletion and a purged account (no existence leak). Map it to a code of your game (the sample uses
+  `PLAYER_UNAVAILABLE`, the fixture `FIXTURE_PLAYER_UNAVAILABLE`). A banned player is still shown.
+- `GetPlayerStatusAsync(playerId)` gives the same status without reading an aggregate. The caller is always `Active`.
+- Reading an aggregate not in `Reads`, or another player from a `Self` query, is a module bug: the client gets `INTERNAL`.
+- A broken stored aggregate throws the typed read failure (`AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD`, `details.aggregate`);
+  catch `GameServerException` with that code to answer your own code, or let it through.
+- **Never answer `ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED` or `SESSION_REPLACED`.** The SDK ends the caller's own session on those
+  codes; the framework turns them into `INTERNAL` with one Error log line.
+- A rejection with an HTTP 200 code is `QueryResponse.code` (+ `details`); any other code is the error envelope, as for commands.
+- Queries have their own per-player limiter (`GameServer:Queries:PerPlayerConcurrency`, default 2, allowed 1..8;
+  `GameServer:Queries:PerPlayerQueueLimit`, default 4, allowed 0..16; beyond: `RATE_LIMITED`, retry after 500 ms), separate from
+  the command queue: a player's queued commands do not block its queries. A caller banned from commands may still query.
+
+### 16.4 Unit test — `QueryContextDouble` and `QueryCheck`
+
+From `tests/ConsumerFixture/tests/Fixture.Tests/CardTitleHandlerTests.cs`:
+
+```csharp
+private static QueryContextDouble Context() =>
+    QueryContextDouble.Create(CardTitleHandler.Operation, new IdentityModule(), new FixtureModule()).AsPlayer("p_1");
+
+[Fact]
+public async Task Another_players_card_title_is_answered()
+{
+    var context = Context().Seed("p_2", FixtureModuleDefinition.CardAggregate, new CardState { Title = "Knight" });
+
+    var report = await QueryCheck.RunAsync(new CardTitleHandler(), context, new CardTitleQuery("p_2"));
+
+    report.IsOk.ShouldBeTrue();
+    report.Outcome!.Value.Result.ShouldBe(new CardTitleResult("Knight"));
+    report.Reads.ShouldBe([new RecordedRead("p_2", FixtureModuleDefinition.CardAggregate)]);
+}
+```
+
+The double wraps the runner's own context, so the declared-reads, target and malformed-id rules throw the runner's messages
+(collected in `Violations`). Configure (`AsPlayer`, `WithActor`, `At`, `WithConfig`, `Seed(playerId, aggregateId, state)`,
+`Break(playerId, aggregateId, reason)`, `WithStatus(playerId, status)`) before the handler runs. Another player is `Active` when
+it has a seed or a broken aggregate, `Unavailable` otherwise, unless `WithStatus` says so. `QueryCheck.RunAsync` never throws for
+what the handler does: `report.Code` is the code the client would get (`INTERNAL` for a violation, another exception or an
+account code).
+
+### 16.5 Unity
+
+WireGen labels a query route `query <op>` in the generated route constant. Send it with `SendQueryAsync`
+(`tests/ConsumerFixture/client/Assets/FixtureClientUsage.cs`):
+
+```csharp
+public static Task<QueryResult<StringValue>> CardTitleAsync(GameServerClient client, string playerId, CancellationToken cancellationToken = default) =>
+    client.SendQueryAsync(FixtureRoutes.FixtureCardTitle, new StringValue { Value = playerId }, StringValue.Parser, cancellationToken);
+```
+
+The SDK retries a query like a read (transport failures, retryable codes), with a new request id per call; it never records a
+query in the pending-command store and applies no section. `QueryResult<T>` holds `Code`, `IsOk`, `Value` and `Details`; a
+business code is a result, a non-200 code throws `GameServerException`.

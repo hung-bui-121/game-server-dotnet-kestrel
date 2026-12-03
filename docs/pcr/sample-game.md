@@ -2,7 +2,7 @@
 
 Module game mẫu (slice 003). Nguồn: SMP-01..05, 8.4, PLY-04/05, G7.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint` (chưa phát hành).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint`, `020-query-route` (chưa phát hành).
 
 ## Aggregate
 
@@ -26,6 +26,13 @@ Cả hai aggregate giữ `StateFormat.Standard` (slice 019): `ProgressionState` 
 | `battle.end` | `POST /api/v1/battle/end` | `battle`, `progression`, `wallet`, `inventory` | — |
 | `shop.buy` | `POST /api/v1/shop/buy` | `wallet`, `inventory` | — |
 | `progression.set` (GM) | `POST /gm/v1/players/{playerId}/progression` | `progression` | — |
+
+**Query (slice 020):** `sample.player_card` (`POST /api/v1/sample/player-card`, `PlayerCardHandler`) đọc `profile` và
+`progression` của **người chơi bất kỳ** (`QueryTarget.AnyPlayer`; cả hai client-visible), không transaction, không receipt,
+không ghi. Request `PlayerCardRequest { player_id }` (rỗng → 400 `BAD_REQUEST`), result
+`PlayerCardResult { player_id, display_name, level, stage }`: chỉ tên hiển thị rời khỏi profile (ban, xoá, identity ở lại
+server). Người chơi không tồn tại, id sai dạng, đang chờ xoá hay đã purge → `PLAYER_UNAVAILABLE` (HTTP 200 trong
+`QueryResponse`), không bao giờ mã tài khoản; aggregate hỏng không bắt → `AGGREGATE_UNREADABLE` (PCR platform mục 26).
 
 Login (SMP-01) = module identity; IAPurchase (SMP-04) = module iap.
 
@@ -64,7 +71,7 @@ document hiện `minimum`/`maximum` (`xp` max `9223372036854775807`), `required:
 ## Error codes (40000–40099)
 
 `STAGE_LOCKED` 40001, `BATTLE_IN_PROGRESS` 40002, `NO_ACTIVE_BATTLE` 40003, `BATTLE_EXPIRED` 40004 (commit),
-`UNKNOWN_SHOP_ITEM` 40005, `BATTLE_RESULT_REJECTED` 40006.
+`UNKNOWN_SHOP_ITEM` 40005, `BATTLE_RESULT_REJECTED` 40006, `PLAYER_UNAVAILABLE` 40007 (slice 020, query `sample.player_card`).
 
 ## Kiểm `battle.json` và `shop.json` khi khởi động (slice 015 — FG-018, FR-070)
 
@@ -88,13 +95,15 @@ cùng tên nằm ở namespace `SampleGame.Client`), liệt kê ở `SampleGameM
 declaration. Bảng route lấy từ export của SampleHost (`--environment Local --export-wire-contract`, format
 `gameserver.wire-contract/1`). Endpoint check lúc khởi động, quy tắc đặt tên và điều kiện hosting: PCR platform mục 20.
 Hằng số Unity sinh vào KestrelDemo (`samples/SampleGame/wiregen.json` → `Assets/SampleGame/Generated/`):
-`SampleGameRoutes.BattleStart`, `BattleEnd`, `ShopBuy`; route GM không sinh.
+`SampleGameRoutes.BattleStart`, `BattleEnd`, `ShopBuy`, `SamplePlayerCard` (summary `query sample.player_card`, slice 020); route GM
+không sinh.
 
 | Route | Method | Template | Profile | Operation | Permission | Condition |
 | --- | --- | --- | --- | --- | --- | --- |
 | `battle.end` | POST | `/api/v1/battle/end` | Player | `battle.end` | — | — |
 | `battle.start` | POST | `/api/v1/battle/start` | Player | `battle.start` | — | — |
 | `progression.set` | POST | `/gm/v1/players/{playerId}/progression` | Gm | `progression.set` | `progression.edit` | — |
+| `sample.player_card` (query) | POST | `/api/v1/sample/player-card` | Player | `sample.player_card` | — | — |
 | `shop.buy` | POST | `/api/v1/shop/buy` | Player | `shop.buy` | — | — |
 
 Section (mapper typed `AddAggregateWireMapper<ProgressionState, Wire.ProgressionState>` và `<BattleState,

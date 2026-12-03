@@ -10,7 +10,7 @@ namespace SampleGame.Tests;
 
 /// <summary>
 /// Slice 011 SC-008: every configuration key the operator docs name exists. The back-ticked keys of the environments guide,
-/// PCR platform §13, §17, §18, §19, §21 and §22, the analytics guide, the consumer guide and the README that start with <c>GameServer:</c>, <c>Couchbase:</c> or
+/// PCR platform §13, §17, §18, §19, §21, §22 and §26, the analytics guide, the consumer guide and the README that start with <c>GameServer:</c>, <c>Couchbase:</c> or
 /// <c>FileStore:</c> must each resolve, by reflection, to a bound (publicly settable) property of <see cref="GameServerOptions"/>,
 /// <see cref="CouchbaseOptions"/>, <see cref="FileStoreOptions"/> or (slice 012, its own section bound separately)
 /// <see cref="AnalyticsOptions"/>; a key resolves against the <b>longest</b> matching section. A key of a <c>GameServer</c> subsection written without its <c>GameServer:</c> prefix
@@ -26,6 +26,7 @@ public sealed partial class DocumentedConfigurationKeysTests
     private const string ConsumerPcrSection = "## 19.";
     private const string ConfigPcrSection = "## 21.";
     private const string LimitsPcrSection = "## 22.";
+    private const string QueryPcrSection = "## 26.";
     private const string ConsumerGuide = "docs/guides/consumer-guide.md";
     private const string AnalyticsGuide = "docs/guides/analytics.md";
     private const string Readme = "README.md";
@@ -56,7 +57,7 @@ public sealed partial class DocumentedConfigurationKeysTests
     private static readonly string Root = RepositoryRoot();
 
     public static TheoryData<string> Documents() =>
-        new(Guide, Pcr + " " + PcrSection, Pcr + " " + AnalyticsPcrSection, Pcr + " " + ObservabilityPcrSection, Pcr + " " + ConsumerPcrSection, Pcr + " " + ConfigPcrSection, Pcr + " " + LimitsPcrSection, AnalyticsGuide, ConsumerGuide, Readme);
+        new(Guide, Pcr + " " + PcrSection, Pcr + " " + AnalyticsPcrSection, Pcr + " " + ObservabilityPcrSection, Pcr + " " + ConsumerPcrSection, Pcr + " " + ConfigPcrSection, Pcr + " " + LimitsPcrSection, Pcr + " " + QueryPcrSection, AnalyticsGuide, ConsumerGuide, Readme);
 
     [Theory]
     [MemberData(nameof(Documents))]

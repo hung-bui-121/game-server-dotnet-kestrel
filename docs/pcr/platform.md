@@ -12,7 +12,8 @@ readiness, 2026-11-03 — mục 19; slice 014 wire contract, 2026-11-03 — mụ
 mục 8, kit ở mục 19). Đúng với framework v0.7.0 (phát hành / released 2026-11-04) + nhánh `017-gm-api-contract` (chưa phát
 hành): slice 017 hợp đồng GM API — mục 23, OpenAPI GM ở mục 14; + nhánh `018-gm-console-hosting-shell` (chưa phát hành):
 slice 018 GM console (hosting và shell) — mục 24, CORS ở mục 14, `/gm/v1/ui` ở mục 9; + nhánh `019-storage-footprint` (chưa
-phát hành): slice 019 dung lượng lưu trữ — mục 25, receipt ở mục 3, 7, 16, 22.
+phát hành): slice 019 dung lượng lưu trữ — mục 25, receipt ở mục 3, 7, 16, 22; + nhánh `020-query-route` (chưa phát hành): slice 020
+query chỉ đọc — mục 26, limiter ở mục 1.
 
 ## 1. Limits và timeout theo nhóm endpoint (vận hành — API-06, PERF-04)
 
@@ -22,6 +23,7 @@ phát hành): slice 019 dung lượng lưu trữ — mục 25, receipt ở mục
 | Timeout request | 10 s | 30 s | `PlayerTimeoutSeconds` / `GmTimeoutSeconds` → 503 `REQUEST_TIMEOUT` |
 | Concurrency limiter (per instance) | `command` 200 | `gm` 50 | queue = 2× permit, oldest-first → 429 `RATE_LIMITED` + `Retry-After` |
 | Per-player ordering (CMD-06) | concurrency 1, queue 2 | — | `GameServer:Commands:PerPlayerQueueLimit` |
+| Per-player query (slice 020, mục 26) | concurrency 2, queue 4 (limiter riêng, không chờ hàng command) | — | `GameServer:Queries:PerPlayerConcurrency` / `PerPlayerQueueLimit` |
 | Protobuf decode | recursion ≤ 32, size = body | — | — |
 | Kestrel `MaxRequestBodySize` | 1 MiB toàn cục, hạ per-endpoint theo profile | | |
 | Bundle `GetConfig` (slice 015) | 1 MiB **chưa nén** (response lớn nhất có thể) | — | `GameServer:Limits:ConfigBundleBytes`; kiểm khi khởi động (mục 21), 413 khi request vẫn giữ |
@@ -1312,7 +1314,7 @@ service, store, game config, secret, socket. Bị từ chối (exit 1): thiếu 
 | `format` | string | `gameserver.wire-contract/1` |
 | `frameworkVersion` | string | `GameServerVersion.Framework` (`0.7.0`) |
 | `protobufVersion` | string | informational version của `Google.Protobuf` mà host nạp |
-| `routes[]` | object | `name`, `methods[]` (bỏ = mọi method), `template`, `profile`, `surface`, `owner`, `origin` (`framework`/`game`), `operation?`, `permission?`, `condition?`, `serviceOnly?` (chỉ khi true) |
+| `routes[]` | object | `name`, `methods[]` (bỏ = mọi method), `template`, `profile`, `surface`, `owner`, `origin` (`framework`/`game`), `kind?` (`command`/`query`, slice 020, mục 26), `operation?`, `permission?`, `condition?`, `serviceOnly?` (chỉ khi true) |
 | `sections[]` | object | `id`, `owner`, `origin`, `message?`, `hiddenMembers[]?`, `mayStayDefault[]?` |
 
 Tất định: thuộc tính theo thứ tự trên, indent 2 space, null và mảng rỗng bị bỏ, `routes` theo `name`, `sections` theo `id`
@@ -2061,3 +2063,117 @@ ngay sau lệnh → 8 / 1 182 B sau khi receipt hết hạn.
 | 8 | Startup chạy round trip compact cho mọi aggregate compact (review r1 M6) | game có aggregate compact với initializer/default của constructor hoặc member kiểu check không điền được | bỏ default hoặc giữ `StateFormat.Standard` |
 | 9 | `DueQuery` trên state phải dùng format aggregate ghi (review r1 M7) | job truy vấn state aggregate | `DueQuery.StateTimeFormat(descriptor.StateFormat)` |
 | 10 | `ReceiptRetentionHours` phải > `ReplayWindowHours` và ≤ 8760 (review r1 m1) | deployment đặt bằng window | bỏ setting hoặc đặt trong khoảng |
+
+## 26. Query chỉ đọc (slice 020 — FG-048, FG-014, FG-047c; FR-001..FR-052)
+
+Query là operation của module chỉ đọc aggregate theo key rồi trả lời: không transaction, không receipt, không outbox, không claim,
+không ghi (SC-001, test bằng store decorator đếm). Không N1QL, không scan.
+
+### Khai báo (semantic với code module — `GameServer.Queries`, Core)
+
+- `QueryDescriptor(operation, reads, target = QueryTarget.Self, profile = SecurityProfile.Player)`; `Reads` 1..8
+  (`QueryDescriptor.MaxReads`) aggregate id khác nhau. `Query.Define<TReq, TRes>(descriptor).HandledBy<THandler>()` trong
+  `ModuleDescriptor.Queries`.
+- `IQueryHandler<TReq, TRes>.HandleAsync(IQueryContext, TReq, CancellationToken) → ValueTask<QueryOutcome<TRes>>`
+  (`QueryOutcome<T>.Ok(result)` / `Reject(code, details?)`); handler tạo mỗi lần gọi bằng `ActivatorUtilities`, như command.
+- `IQueryContext`: `Actor`, `Now`, `Config`, `ReadAsync<TState>(playerId, aggregateId) → QueryRead<TState>`
+  (`IsAvailable`, `State`, `Status`), `GetPlayerStatusAsync(playerId) → PlayerStatus` (`Active` | `Unavailable`).
+- `RouteDeclaration.Query(descriptor, template)`: POST, Player, `Operation` = tên query, `Kind = RouteKind.Query`
+  (`RouteDeclaration.Kind`: `None` cho route không có operation, `Command`, `Query`).
+
+### Dòng startup (semantic — văn bản dòng)
+
+```
+[module {m}] query '{op}' has an invalid name. Fix: use '<module>.<query>' in lowercase.
+[module {m}] query '{op}' has the name of a command of module '{n}'. Fix: commands and queries share one operation namespace; rename the query (FR-001).
+[module {m}] query '{op}' is already registered by module '{n}'. …
+[module {m}] query '{op}' uses profile {P}. Fix: queries are Player only; GM reads use the GM API (FR-001).
+[module {m}] query '{op}' reads {n} aggregates. Fix: declare 1..8 distinct aggregates in Reads (FR-001).
+[module {m}] query '{op}' reads unknown aggregate '{id}'. Fix: register the aggregate or fix Reads.
+[module {m}] query '{op}' may read any player but declares server-only aggregate '{id}'. Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).
+[deployment] GameServer:Queries:PerPlayerConcurrency is {v}; allowed 1..8 (FR-030).
+[deployment] GameServer:Queries:PerPlayerQueueLimit is {v}; allowed 0..16 (FR-030).
+```
+
+Kiểm tra trước khi phục vụ (mục 20): route khai `Query` phải được map bằng `MapPlayerQuery` tới query đã đăng ký cùng operation,
+route khai `Command` tới command; lệch thì startup fail với dòng `[endpoint …] runs query 'x' but route … declares command 'x'.
+Fix: map a query route with MapPlayerQuery(declaration, …) and a command route with MapPlayerCommand/MapDevCommand/MapGmCommand(declaration, …) (FR-010).`
+(và chiều ngược lại), hoặc dòng của route validator khi operation không phải query/command đã đăng ký. Gọi `MapPlayerQuery` với
+route không phải query, hay `MapPlayerCommand` với route query, ném `ArgumentException` lúc map.
+
+### Pipeline (semantic)
+
+`MapPlayerQuery<TWire, TRequest, TResult>(route, toDomain, toWire)` (`GameServer.Platform.Web.Queries`): `AsPlayerEndpoint`
+(profile Player, gate, timeout 10 s, limiter `command` per instance của mục 1), body ≤ `GameServer:Limits:PlayerBodyBytes`
+(413), parse Protobuf, actor từ claim. `X-Request-Id` không bắt buộc (chỉ để tương quan; không có replay). Rồi `QueryRunner`:
+
+1. Actor phải là player (`FORBIDDEN`), rồi lease của limiter per-player riêng của query (`PerPlayerQueryLimiter`):
+   `PerPlayerConcurrency` chạy cùng lúc + `PerPlayerQueueLimit` chờ mỗi player mỗi instance; vượt → 429 `RATE_LIMITED`,
+   `retryAfterMs` 500. Không dùng chung với hàng command (CMD-06): command đang chờ không chặn query. Người chơi bị cấm command
+   (không cấm login) vẫn query được.
+2. Đọc qua context: chỉ aggregate trong `Reads` (ngoài `Reads` hay sai kiểu state → `INTERNAL`); `Target = Self` chỉ đọc
+   chính caller (đọc người khác → `INTERNAL`); người khác đọc qua `PlayerSnapshotReader.ReadClientVisibleAsync` (ném khi
+   aggregate là server-only, SC-003), caller đọc qua `ReadOneAsync`. Mỗi (player, aggregate) đọc một lần mỗi query.
+3. Trạng thái người chơi khác (`IPlayerStatusSource`, FR-023) được hỏi trước khi đọc: id sai dạng (ngoài 1..64 ký tự
+   `[A-Za-z0-9_-]`) là `Unavailable` không cần tra; `Unavailable` thì `ReadAsync` trả status, không dữ liệu. Caller luôn `Active`.
+4. Đọc hỏng (FG-029): lỗi có kiểu `AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD` với `details.aggregate`, handler bắt được;
+   không bắt thì client nhận mã đó.
+5. Kết quả: OK → `QueryResponse { code = "OK", result, server_time_utc_ms }`; mã HTTP 200 → `QueryResponse { code, details }`;
+   mã khác → error envelope (như command). Handler ném exception khác → `INTERNAL` + một dòng Error
+   `Query {Operation} of actor {ActorId} failed: {ExceptionType}.`
+6. **Mã tài khoản (FR-024):** query không bao giờ trả `ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED`, `SESSION_REPLACED` (SDK xoá phiên
+   của caller khi gặp). Handler trả hay ném một trong ba mã → `INTERNAL` + một dòng Error
+   `Query {Operation} of actor {ActorId} answered {Code}; a query never answers ACCOUNT_DELETED, ACCOUNT_SUSPENDED or SESSION_REPLACED (the client would end its own session), so the answer is INTERNAL. Fix: reject with a code of the game, e.g. a 'player unavailable' code (FR-024).`
+   Lỗi phiên của chính caller (token bị thay, tài khoản caller bị xoá) vẫn do middleware xác thực trả như mọi route.
+
+### Trạng thái người chơi (extension point — `GameServer.Platform.Queries.IPlayerStatusSource`)
+
+| Nguồn | Khi nào | `Unavailable` khi |
+| --- | --- | --- |
+| `ProfileDocumentStatusSource` (mặc định của platform, `TryAdd`) | không có module identity | không có document profile |
+| `ProfilePlayerStatusSource` (module identity thay thế) | có identity | id không đúng dạng player id của identity, không có profile, hoặc `Deleted` (chờ xoá hay đã purge) — qua `ProfileCache` (cũ tối đa `CacheSeconds`) |
+
+Người chơi bị ban vẫn `Active` (query không lộ ban). Một giá trị cho mọi trường hợp: không lộ người chơi có tồn tại hay không.
+
+### Wire (semantic với client — API-03, additive)
+
+`core.proto`: `message QueryResponse { string code = 1; bytes result = 2; int64 server_time_utc_ms = 3; map<string,string> details = 4; }`.
+Không mã lỗi mới. Export wire contract (mục 20) có thêm `"kind": "command" | "query"` mỗi route (không có cho route không có
+operation), viết trước `"operation"`; WireGen đọc export không có `kind` như trước (command) và ghi summary `query <op>`.
+
+### Cấu hình (vận hành)
+
+| Setting | Mặc định | Khoảng | Khi vượt |
+| --- | --- | --- | --- |
+| `GameServer:Queries:PerPlayerConcurrency` | 2 | 1..8 | query thứ 3 chờ trong hàng |
+| `GameServer:Queries:PerPlayerQueueLimit` | 4 | 0..16 | 429 `RATE_LIMITED`, `retryAfterMs` 500 |
+
+### Metric và trace (vận hành — FR-031)
+
+| Metric | Nhãn | Ý nghĩa |
+| --- | --- | --- |
+| `query_results_total` | `operation`, `code` | một lần mỗi query trả lời (client bỏ đi giữa chừng không tính) |
+| `query_duration_seconds` | `operation` | thời gian runner, gồm cả lúc chờ limiter per-player |
+
+Activity `query {operation}` (tag `gs.operation`, `gs.player_id`). Request log (mục 19) có `operation` và mã của query như command.
+
+### Test kit (semantic với test của game)
+
+`QueryContextDouble.Create(operation, modules…)` bọc chính context của runner (luật `Reads`, target, id sai dạng và thông điệp
+của runner); `Seed(playerId, aggregateId, state)`, `Break(playerId, aggregateId, reason)`, `WithStatus(playerId, status)`,
+`AsPlayer`/`WithActor`/`At`/`WithConfig`; `Reads`, `Violations`. `QueryCheck.RunAsync(handler, context, request)` trả
+`QueryCheckReport<T>` (`Outcome`, `Code` mà client sẽ nhận, `Violations`, `Reads`, `Exception`); mã tài khoản là vi phạm và
+`INTERNAL`. Consumer guide §16.4.
+
+### Hiệu năng (SC-002, đo 2026-12-03, in-process, in-memory)
+
+`PlayerCardQueryPerformanceTests` (opt-in `GAMESERVER_PERF=1`, 100 lượt khởi động + 1 000 mẫu): p95 `sample.player_card`
+0.267 ms, p95 snapshot 0.244 ms, chênh 0.023 ms (≤ 1 ms).
+
+### Breaking (slice 020 — so với `v0.7.0` + 017..019)
+
+| # | Thay đổi | Thấy ở đâu | Việc của game |
+| --- | --- | --- | --- |
+| 1 | Export wire contract có `kind` trước `operation` | test ghim JSON export | cập nhật golden |
+| 2 | Tên operation chung cho command và query | module có command và query trùng tên | đổi tên query |
+| 3 | `CommandRouteValidator` nhận thêm tham số tuỳ chọn (tập operation query); `EndpointCatalogValidator` báo route query/command map lệch | code gọi thẳng validator | không cần (tham số tuỳ chọn) |
