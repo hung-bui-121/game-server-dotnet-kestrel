@@ -38,7 +38,9 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   (a resend after the replay window) may keep the old document's expiry through the transactional replace, so the runner clears
   it right after the commit (`IOutboxRelay.KeepPendingAsync`, CAS on the new receipt) and before the inline relay. A crash
   between the commit and that clear leaves the window open: the receipt can expire before its relay (logged as Error when the
-  clear fails; the outbox entries are then lost). Accepted: it needs a resend after the window, a crash in a few milliseconds,
+  clear fails; the outbox entries are then lost). Without a crash the same race shows as a receipt already gone at the clear:
+  logged at Warning (`Receipt {ReceiptId} was gone when the expiry it may have kept … was cleared; it most likely expired before
+  its relay, and its outbox entries were not delivered.`, review r2 m3). Accepted: it needs a resend after the window, a crash in a few milliseconds,
   and an old receipt whose expiry had not passed.
 - **Durability** (review r1 M5): finishing a pending receipt uses `DurabilityLevel.None`: a lost write leaves it pending, the
   sweeper relays it again and consumers dedupe, and the expiry travels in the same mutation, so nothing is lost but a retry.

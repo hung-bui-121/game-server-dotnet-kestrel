@@ -219,11 +219,20 @@ public sealed class OutboxRelay : IOutboxRelay
             return;
         }
 
-        if (outcome == ReceiptMarkOutcome.Conflict)
+        switch (outcome)
         {
-            _logger.LogError(
-                "Receipt {ReceiptId} kept changing while the expiry it may have kept from the receipt it superseded was cleared; it may expire before its relay.",
-                receipt.ReceiptId);
+            case ReceiptMarkOutcome.Conflict:
+                _logger.LogError(
+                    "Receipt {ReceiptId} kept changing while the expiry it may have kept from the receipt it superseded was cleared; it may expire before its relay.",
+                    receipt.ReceiptId);
+                break;
+            case ReceiptMarkOutcome.Missing:
+                // Right after its commit the receipt is gone most likely through the expiry it kept from the receipt it superseded
+                // (the crash-free form of the residual window, review r2 m3): its pending outbox entries went with it.
+                _logger.LogWarning(
+                    "Receipt {ReceiptId} was gone when the expiry it may have kept from the receipt it superseded was cleared; it most likely expired before its relay, and its outbox entries were not delivered.",
+                    receipt.ReceiptId);
+                break;
         }
     }
 

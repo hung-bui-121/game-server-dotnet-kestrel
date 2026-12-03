@@ -2,8 +2,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Errors;
 using GameServer.Platform.Commands;
+using GameServer.Platform.Outbox;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Tests.Infrastructure;
+using Microsoft.Extensions.Logging;
 using Sample.Counter;
 using Shouldly;
 
@@ -230,5 +232,29 @@ public sealed class ReceiptRetentionTests
         old["outboxDeadLetter"] = false;
         old["committedAt"] = ReceiptDocument.FromJson(ReceiptDocument.KeyFor(receiptId), current).CommittedAt.ToString("O");
         return old;
+    }
+
+    /// <summary>
+    /// Review r2 m3: a receipt gone when <c>KeepPendingAsync</c> clears the expiry it may have kept from the receipt it superseded
+    /// expired before its relay (its outbox entries were never delivered): logged at Warning, like a conflict at Error.
+    /// </summary>
+    [Fact]
+    public async Task Keep_pending_on_a_receipt_already_gone_logs_a_warning()
+    {
+        using var h = new RunnerHarness(o => o.Outbox.InlineRelayEnabled = false);
+        var execution = await h.RunAsync(IncrementHandler.Operation, new IncrementCommand(1, "gone"));
+        var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
+        var receipt = ReceiptDocument.FromJson(key, h.Store.Peek(key)!);
+        var logs = new CapturingLoggerFactory();
+        var relay = new OutboxRelay([], h.Registry, h.Store, h.Clock, h.Options, h.Metrics, new Logger<OutboxRelay>(logs));
+        var missing = new DocumentKey(key.Collection, key.Key + "-gone");
+
+        await relay.KeepPendingAsync(missing, receipt, CancellationToken.None);
+        await relay.KeepPendingAsync(key, receipt, CancellationToken.None);
+
+        var line = logs.Lines.ShouldHaveSingleItem();
+        line.Level.ShouldBe(LogLevel.Warning);
+        line.Message.ShouldContain($"Receipt {execution.ReceiptId} was gone");
+        line.Message.ShouldContain("its outbox entries were not delivered");
     }
 }
