@@ -90,8 +90,11 @@ Luật: tên query chung không gian tên với command (`mything.card` không �
 đăng ký; `QueryTarget.Self` (mặc định) chỉ đọc caller (kể cả aggregate server-only), `AnyPlayer` đọc người khác nhưng mọi
 aggregate trong `Reads` phải client-visible (sai → startup fail). Đọc ngoài `Reads` hay đọc người khác với `Self` → `INTERNAL`.
 Người chơi không tồn tại, id sai dạng, đang chờ xoá hay đã purge đều là `Unavailable` (một giá trị, không lộ có tồn tại hay
-không): trả mã của game. **Không bao giờ** trả `ACCOUNT_DELETED`/`ACCOUNT_SUSPENDED`/`SESSION_REPLACED` (SDK xoá phiên của
-caller): framework đổi thành `INTERNAL`. Đăng ký `Queries = [Query.Define<CardQuery, CardResult>(CardHandler.Descriptor).HandledBy<CardHandler>()]`
+không): trả mã của game. **Không bao giờ** trả `SESSION_REPLACED`/`ACCOUNT_DELETED`/`ACCOUNT_SUSPENDED`/`SWITCH_ACCOUNT`
+(SDK xoá phiên hay khoá tài khoản của caller) hay `MAINTENANCE`/`UPDATE_REQUIRED` (sự kiện toàn app), kể cả từ `toDomain`, và không
+reject với `OK`: framework đổi thành `INTERNAL`. State của người chơi khác đến **không có** các member mà wire mapper khai `Hidden`
+(về giá trị mặc định; member hidden `required` hay không có default → startup fail). Constructor của handler không được nhận
+store, `PlayerSnapshotReader`, writer, runner hay `IServiceProvider` (startup fail): đọc qua `IQueryContext`. Đăng ký `Queries = [Query.Define<CardQuery, CardResult>(CardHandler.Descriptor).HandledBy<CardHandler>()]`
 trong descriptor (mục 4). Chi tiết: consumer guide §16, PCR platform §26.
 
 ## 4. Descriptor và đăng ký

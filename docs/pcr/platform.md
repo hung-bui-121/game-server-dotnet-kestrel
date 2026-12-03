@@ -2091,6 +2091,8 @@ không ghi (SC-001, test bằng store decorator đếm). Không N1QL, không sca
 [module {m}] query '{op}' reads {n} aggregates. Fix: declare 1..8 distinct aggregates in Reads (FR-001).
 [module {m}] query '{op}' reads unknown aggregate '{id}'. Fix: register the aggregate or fix Reads.
 [module {m}] query '{op}' may read any player but declares server-only aggregate '{id}'. Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).
+[module {m}] query '{op}' handler {H} takes {Type} '{param}'[, which reaches {Forbidden} through its constructor]: a query reads only through IQueryContext (declared reads, target rule, hidden members, no writes). Fix: read through the context; inject only services that never reach the store (review r1 M2).
+[aggregate {id}] hidden member '{path}' {is required | is a constructor parameter of a non-nullable reference type without a default value}, and query '{op}' reads the aggregate of other players without its hidden members. Fix: give the member a default (an optional property, or a nullable or defaulted constructor parameter), or read the aggregate with QueryTarget.Self (FG-027, review r1 M1).
 [deployment] GameServer:Queries:PerPlayerConcurrency is {v}; allowed 1..8 (FR-030).
 [deployment] GameServer:Queries:PerPlayerQueueLimit is {v}; allowed 0..16 (FR-030).
 ```
@@ -2109,11 +2111,16 @@ route không phải query, hay `MapPlayerCommand` với route query, ném `Argum
 
 1. Actor phải là player (`FORBIDDEN`), rồi lease của limiter per-player riêng của query (`PerPlayerQueryLimiter`):
    `PerPlayerConcurrency` chạy cùng lúc + `PerPlayerQueueLimit` chờ mỗi player mỗi instance; vượt → 429 `RATE_LIMITED`,
-   `retryAfterMs` 500. Không dùng chung với hàng command (CMD-06): command đang chờ không chặn query. Người chơi bị cấm command
+   `retryAfterMs` 500. Không dùng chung với hàng command (CMD-06): command đang chờ không chặn query. Limiter `gs-command` per
+   instance (mục 1) thì dùng chung với command (429 `RATE_LIMITED`, `retryAfterMs` 1000). Người chơi bị cấm command
    (không cấm login) vẫn query được.
 2. Đọc qua context: chỉ aggregate trong `Reads` (ngoài `Reads` hay sai kiểu state → `INTERNAL`); `Target = Self` chỉ đọc
    chính caller (đọc người khác → `INTERNAL`); người khác đọc qua `PlayerSnapshotReader.ReadClientVisibleAsync` (ném khi
    aggregate là server-only, SC-003), caller đọc qua `ReadOneAsync`. Mỗi (player, aggregate) đọc một lần mỗi query.
+   **Member hidden (review r1 M1):** state của người chơi khác bị bỏ các member mà wire mapper của aggregate khai `Hidden` (FG-027,
+   `IHiddenStateMembers`, web host: `WireMapperHiddenMembers`) khỏi JSON trước khi deserialize, nên chúng về giá trị mặc định
+   (`profile`: `Ban`, `Deleted`, `Identities`); state của chính caller giữ nguyên. Startup từ chối member hidden không về được mặc
+   định (`required`, tham số constructor kiểu tham chiếu non-null không có default) trên aggregate mà một query `AnyPlayer` đọc.
 3. Trạng thái người chơi khác (`IPlayerStatusSource`, FR-023) được hỏi trước khi đọc: id sai dạng (ngoài 1..64 ký tự
    `[A-Za-z0-9_-]`) là `Unavailable` không cần tra; `Unavailable` thì `ReadAsync` trả status, không dữ liệu. Caller luôn `Active`.
 4. Đọc hỏng (FG-029): lỗi có kiểu `AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD` với `details.aggregate`, handler bắt được;
@@ -2121,10 +2128,16 @@ route không phải query, hay `MapPlayerCommand` với route query, ném `Argum
 5. Kết quả: OK → `QueryResponse { code = "OK", result, server_time_utc_ms }`; mã HTTP 200 → `QueryResponse { code, details }`;
    mã khác → error envelope (như command). Handler ném exception khác → `INTERNAL` + một dòng Error
    `Query {Operation} of actor {ActorId} failed: {ExceptionType}.`
-6. **Mã tài khoản (FR-024):** query không bao giờ trả `ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED`, `SESSION_REPLACED` (SDK xoá phiên
-   của caller khi gặp). Handler trả hay ném một trong ba mã → `INTERNAL` + một dòng Error
-   `Query {Operation} of actor {ActorId} answered {Code}; a query never answers ACCOUNT_DELETED, ACCOUNT_SUSPENDED or SESSION_REPLACED (the client would end its own session), so the answer is INTERNAL. Fix: reject with a code of the game, e.g. a 'player unavailable' code (FR-024).`
-   Lỗi phiên của chính caller (token bị thay, tài khoản caller bị xoá) vẫn do middleware xác thực trả như mọi route.
+6. **Mã sự kiện client (FR-024, review r1 m1):** query không bao giờ trả `SESSION_REPLACED`, `ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED`,
+   `SWITCH_ACCOUNT` (SDK xoá phiên hay khoá tài khoản của caller), `MAINTENANCE`, `UPDATE_REQUIRED` (sự kiện toàn app). Handler hay
+   `toDomain` trả hay ném một trong các mã đó → `INTERNAL` + một dòng Error
+   `Query {Operation} of actor {ActorId} answered {Code}; a query never answers SESSION_REPLACED, ACCOUNT_DELETED, ACCOUNT_SUSPENDED, SWITCH_ACCOUNT, MAINTENANCE or UPDATE_REQUIRED (the client would end its own session or stop the app), so the answer is INTERNAL. Fix: reject with a code of the game, e.g. a 'player unavailable' code (FR-024).`
+   Reject với `OK` (review r1 m6) → `INTERNAL` + dòng `Query {Operation} of actor {ActorId} rejected with OK; the answer is INTERNAL. …`.
+   Lỗi phiên của chính caller (token bị thay, tài khoản caller bị xoá) và gate (bảo trì, bắt buộc cập nhật) vẫn do middleware trả như
+   mọi route, trước khi query chạy.
+7. **Constructor của handler (review r1 M2):** handler tạo từ root provider; startup từ chối tham số là (hay qua constructor của
+   một class cụ thể dẫn tới) store, `PlayerSnapshotReader`, `IPlayerAggregateWriter`, `IAccountWriter`, `ClaimStore`, `ReceiptReader`,
+   runner, outbox, analytics, `IServiceProvider`/`IServiceScopeFactory`. Interface do game tự cài không lần theo được trước khi có DI.
 
 ### Trạng thái người chơi (extension point — `GameServer.Platform.Queries.IPlayerStatusSource`)
 
@@ -2132,6 +2145,10 @@ route không phải query, hay `MapPlayerCommand` với route query, ném `Argum
 | --- | --- | --- |
 | `ProfileDocumentStatusSource` (mặc định của platform, `TryAdd`) | không có module identity | không có document profile |
 | `ProfilePlayerStatusSource` (module identity thay thế) | có identity | id không đúng dạng player id của identity, không có profile, hoặc `Deleted` (chờ xoá hay đã purge) — qua `ProfileCache` (cũ tối đa `CacheSeconds`) |
+
+Cả hai nguồn trả `Unavailable` khi document profile không đọc được (hỏng, hay `AGGREGATE_VERSION_AHEAD` do instance mới hơn ghi trong
+lúc rolling deploy; lỗi đọc đã được báo một lần ở chỗ đọc): mã lỗi có kiểu sẽ lộ người chơi có tồn tại (review r1 m3). Trong rolling
+deploy, người chơi có profile do instance mới ghi hiện "unavailable" trên instance cũ cho tới khi deploy xong.
 
 Người chơi bị ban vẫn `Active` (query không lộ ban). Một giá trị cho mọi trường hợp: không lộ người chơi có tồn tại hay không.
 

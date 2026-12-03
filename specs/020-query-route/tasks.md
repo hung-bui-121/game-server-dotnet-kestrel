@@ -37,4 +37,50 @@ wire export `kind`; proto `core.proto` `QueryResponse`; WireGen `CatalogSource`/
 ## Phase 5 — Verify
 
 - [x] T040 Build 0 warnings; full suite in-memory + File — 0 warnings; 3233 tests, in-memory 3100 passed / 133 skipped / 0 failed, File 3100 / 133 / 0 (one run each fully green; two timing tests failed once under full-suite load and pass alone and on rerun: `AnalyticsContractTests.The_guides_rules_give_ul_per_local_month_and_active_days_per_player` in-memory, `TelemetryTests.A_command_is_one_trace_from_http_to_the_runner_with_the_request_id` File); Couchbase not run (no cluster)
-- [ ] T041 tech-lead review; fix; re-review — not run in this pass: handed to the pipeline's reviewer
+- [ ] T041 tech-lead review; fix; re-review — r1 CONDITIONAL, all findings fixed (below); re-review pending
+
+## Review r1 (tech-lead, CONDITIONAL) — all findings fixed
+
+- [x] R1-M1 Another player's state carried members hidden even from its owner (`profile` `Ban`, `Deleted`, `Identities`) —
+  `HiddenStateStripper` removes the hidden member paths from the stored JSON before deserializing (nested members, collection
+  and dictionary elements, both state formats), so they come back as defaults; caller's own state untouched. Paths through the
+  new Platform extension point `IHiddenStateMembers.For(aggregateId)` (web host `WireMapperHiddenMembers` from
+  `AggregateWireMapperRegistry`; `TryAdd`; nothing hidden without a mapper). Fail closed: the catalog rule (serve, export,
+  provision) refuses a `required` hidden member or a constructor parameter of a non-nullable reference type without a default on
+  an aggregate an `AnyPlayer` query reads (`WireContractEntry.OtherPlayerQueries`). TestKit double does the same.
+  Tests: `HiddenStateStripperTests` (4), `QueryPipelineTests.Another_players_state_comes_without_its_hidden_members_and_the_callers_own_keeps_them`,
+  `QueryStartupAndLimitTests.A_hidden_member_that_cannot_come_back_as_its_default_fails_startup_when_other_players_read_it`,
+  `QueryContextDoubleTests.Another_players_hidden_members_are_removed_and_the_callers_own_are_kept`; expectations that showed
+  another player's hidden sample card Name now see the default. Docs: consumer guide §16.2/§16.3/§16.4, PCR platform §26,
+  module-authoring §3.1, HTML 02 §4.9
+- [x] R1-M2 Handlers built from root DI could inject store/reader/writer services — `QueryHandlerDependencies` in
+  `ModuleRegistry.QueryFaults`: one startup line per constructor parameter assignable to a store interface, `ClaimStore`,
+  `ReceiptReader`, `PlayerSnapshotReader`, `IPlayerAggregateWriter`, `IAccountWriter`, `IAccountPurgeWriter`, a runner,
+  `IOutboxRelay`, analytics, `IServiceProvider`/`IServiceScopeFactory`, or a concrete class reaching one through its
+  constructors (depth 4). Limit: an interface the game implements cannot be followed before DI (documented). Architecture rule
+  on the purge writer allows this class (type reference only). Test: `A_query_handler_that_takes_a_store_reader_writer_or_the_provider_fails_startup_one_line_per_parameter`
+- [x] R1-m1 Guard covered three codes — `QueryRunner.IsClientEventCode`: `SESSION_REPLACED`, `ACCOUNT_DELETED`,
+  `ACCOUNT_SUSPENDED`, `SWITCH_ACCOUNT`, `MAINTENANCE`, `UPDATE_REQUIRED` (every code `GameServerClient.Notify` acts on; the gate
+  middleware answers MAINTENANCE/UPDATE_REQUIRED before the endpoint, so the gate path is unchanged). `toDomain` now runs inside
+  the guard (`QueryEndpointFactory`). Theory extended (SWITCH_ACCOUNT, MAINTENANCE thrown, UPDATE_REQUIRED, ACCOUNT_DELETED from
+  toDomain); `QueryCheck` uses the same predicate. Docs list the six codes (consumer guide, PCR platform §26, PCR unity-sdk,
+  module-authoring, HTML 02)
+- [x] R1-m2 `QueryContextDouble` was looser than the runner — `LoadAsync` throws the reader's server-only message for another
+  player's server-only aggregate; `Create` runs `ModuleRegistry.QueryFaults` and the hidden-member rule and throws
+  `ArgumentException("Query 'op' would fail host startup: …")`. Test: `Create_refuses_a_query_that_would_fail_host_startup`
+- [x] R1-m3 A broken or version-ahead target profile revealed existence — both status sources catch the typed read failure
+  (`AggregateReadFailure.TryGet`) and answer `Unavailable` (the failure is already reported once at the read). Rolling-deploy
+  case documented (players written by a newer instance show unavailable on old instances until the deploy ends). Test:
+  `A_target_profile_that_cannot_be_read_is_unavailable_like_an_unknown_player(versionAhead: false|true)`
+- [x] R1-m4 Zero-write assertions — `No_failing_query_path_writes_or_opens_a_transaction` (unavailable, broken aggregate,
+  INTERNAL, client-event-code guard), rate-limited test now counts writes/transactions,
+  `A_status_read_after_the_profile_cache_expired_fills_it_with_a_read_and_writes_nothing` (clock +61 s)
+- [x] R1-m5 Unit test — `A_client_visible_read_of_a_server_only_aggregate_throws_before_any_store_read` (message from
+  `PlayerSnapshotReader.ServerOnlyMessage`, 0 store reads)
+- [x] R1-m6 `Reject(CoreErrorCodes.Ok)` answered OK — the runner logs `Query {Operation} of actor {ActorId} rejected with OK; the
+  answer is INTERNAL. Fix: …` and answers `INTERNAL`; `QueryCheck` records it as a violation. Tests:
+  `A_rejection_with_ok_is_answered_internal_with_one_error_line`, `A_rejection_with_ok_is_a_violation_and_answers_internal`
+- [x] R1-m7 Consumer guide §16.3 (and PCR platform §26): queries are separate from the per-player command limiter but share
+  the per-instance `gs-command` limiter (429 `RATE_LIMITED`, `retryAfterMs` 1000)
+- [x] R1-V Build 0 warnings; full suite 3255 tests: in-memory 3122 passed / 133 skipped / 0 failed, File 3122 / 133 / 0 (both
+  runs fully green, no reruns); Couchbase not run (no cluster)

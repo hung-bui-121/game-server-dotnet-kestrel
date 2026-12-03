@@ -2103,6 +2103,8 @@ routes.MapPlayerQuery<StringValue, CardTitleQuery, CardTitleResult>(
 | profile Player only (GM reads use the GM API) | `… uses profile {P} …` |
 | `QueryTarget.AnyPlayer`: every aggregate in `Reads` is client-visible | `… may read any player but declares server-only aggregate 'id' …` |
 | a query route maps a registered query with the same operation, a command route a command | `[endpoint …] runs command 'x' but route … declares query 'x' …` and the reverse |
+| handler constructor reaches no store, reader, writer, runner or `IServiceProvider` (review r1 M2) | `… handler H takes IKeyValueStore 'store': a query reads only through IQueryContext …` |
+| hidden members of an aggregate an `AnyPlayer` query reads can come back as defaults (review r1 M1) | `[aggregate id] hidden member 'X' is required, and query 'op' reads the aggregate of other players …` |
 
 `QueryTarget.Self` (the default) reads the caller only, server-only aggregates included. `AnyPlayer` reads anyone, client-visible
 aggregates only.
@@ -2112,17 +2114,30 @@ aggregates only.
 - `ReadAsync<TState>(playerId, aggregateId)` returns a `QueryRead<TState>`: `IsAvailable` + `State` (the default state when the
   player never wrote that aggregate), or `Unavailable`. **Unavailable** is one value for an unknown player, a malformed id, an
   account with a pending deletion and a purged account (no existence leak). Map it to a code of your game (the sample uses
-  `PLAYER_UNAVAILABLE`, the fixture `FIXTURE_PLAYER_UNAVAILABLE`). A banned player is still shown.
+  `PLAYER_UNAVAILABLE`, the fixture `FIXTURE_PLAYER_UNAVAILABLE`). A banned player is still shown. A target profile that cannot be
+  read (broken, or written by a newer version during a rolling deploy) is `Unavailable` too: its typed failure would reveal the player.
+- **Another player's state comes without its hidden members.** The members the aggregate's wire mapper declares `Hidden` (FG-027,
+  e.g. `profile`'s `Ban`, `Deleted`, `Identities`) are removed before the handler sees another player's state and come back as their
+  defaults: a handler cannot leak what the framework hides even from the owner's own client. The caller's own state (a `Self` query, or
+  an `AnyPlayer` query reading the caller) is whole. Startup refuses a hidden member that cannot come back as its default (a `required`
+  member, or a constructor parameter of a non-nullable reference type without a default value) on an aggregate an `AnyPlayer` query reads.
 - `GetPlayerStatusAsync(playerId)` gives the same status without reading an aggregate. The caller is always `Active`.
 - Reading an aggregate not in `Reads`, or another player from a `Self` query, is a module bug: the client gets `INTERNAL`.
 - A broken stored aggregate throws the typed read failure (`AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD`, `details.aggregate`);
   catch `GameServerException` with that code to answer your own code, or let it through.
-- **Never answer `ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED` or `SESSION_REPLACED`.** The SDK ends the caller's own session on those
-  codes; the framework turns them into `INTERNAL` with one Error log line.
+- **Never answer `SESSION_REPLACED`, `ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED`, `SWITCH_ACCOUNT`, `MAINTENANCE` or `UPDATE_REQUIRED`**,
+  from the handler or from the request mapping (`toDomain`): the SDK acts on them for the whole client (ends the session, blocks the
+  account, raises the maintenance or update event). The framework turns them into `INTERNAL` with one Error log line. A rejection with
+  `OK` is `INTERNAL` too.
 - A rejection with an HTTP 200 code is `QueryResponse.code` (+ `details`); any other code is the error envelope, as for commands.
 - Queries have their own per-player limiter (`GameServer:Queries:PerPlayerConcurrency`, default 2, allowed 1..8;
   `GameServer:Queries:PerPlayerQueueLimit`, default 4, allowed 0..16; beyond: `RATE_LIMITED`, retry after 500 ms), separate from
-  the command queue: a player's queued commands do not block its queries. A caller banned from commands may still query.
+  the command queue: a player's queued commands do not block its queries. They do share the per-instance `gs-command` limiter with
+  commands (`RATE_LIMITED`, retry after 1000 ms). A caller banned from commands may still query.
+- **Handler constructor:** the handler is created from the host's root services, so startup refuses a constructor parameter that is or
+  reaches (through a concrete class's constructor) a store, `PlayerSnapshotReader`, `IPlayerAggregateWriter`, a runner, the outbox,
+  analytics or `IServiceProvider`: everything a query reads goes through `IQueryContext`. An interface the game implements itself
+  cannot be followed before DI exists; keep store access out of it.
 
 ### 16.4 Unit test — `QueryContextDouble` and `QueryCheck`
 
@@ -2146,7 +2161,9 @@ public async Task Another_players_card_title_is_answered()
 ```
 
 The double wraps the runner's own context, so the declared-reads, target and malformed-id rules throw the runner's messages
-(collected in `Violations`). Configure (`AsPlayer`, `WithActor`, `At`, `WithConfig`, `Seed(playerId, aggregateId, state)`,
+(collected in `Violations`), and another player's state comes without the members the modules' wire mappers hide. `Create` runs the
+host's startup rules of the query (client-visible reads, handler constructor, hidden members) and throws `ArgumentException` with
+their lines. Configure (`AsPlayer`, `WithActor`, `At`, `WithConfig`, `Seed(playerId, aggregateId, state)`,
 `Break(playerId, aggregateId, reason)`, `WithStatus(playerId, status)`) before the handler runs. Another player is `Active` when
 it has a seed or a broken aggregate, `Unavailable` otherwise, unless `WithStatus` says so. `QueryCheck.RunAsync` never throws for
 what the handler does: `report.Code` is the code the client would get (`INTERNAL` for a violation, another exception or an

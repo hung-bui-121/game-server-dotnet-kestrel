@@ -299,8 +299,9 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
 - `QueryResult<TResult>`: `Response` (`QueryResponse`), `Code`, `IsOk`, `Value` (null khi bị từ chối), `Details`. Mã nghiệp vụ
   (HTTP 200) là kết quả, không ném; mã HTTP khác, lỗi transport hết retry → `GameServerException` như `SendCommandAsync`;
   response thiếu `code` hay `result` không parse được → `GameServerException` `INVALID_RESPONSE`.
-- Server không bao giờ trả `ACCOUNT_DELETED`/`ACCOUNT_SUSPENDED`/`SESSION_REPLACED` về người chơi được hỏi (PCR platform mục 26),
-  nên query về người khác không làm SDK xoá phiên của caller; các mã này chỉ đến khi chính phiên của caller hết hiệu lực.
+- Handler query không bao giờ trả `SESSION_REPLACED`/`ACCOUNT_DELETED`/`ACCOUNT_SUSPENDED`/`SWITCH_ACCOUNT`/`MAINTENANCE`/
+  `UPDATE_REQUIRED` (server đổi thành `INTERNAL`, PCR platform mục 26), nên query về người khác không làm SDK xoá phiên, khoá tài
+  khoản hay báo bảo trì; các mã này chỉ đến từ middleware khi chính phiên của caller hết hiệu lực hay gate đóng, như mọi route.
 - `QueryResponse` (`core.proto`, additive): `code` 1, `result` 2, `server_time_utc_ms` 3 (SDK cập nhật đồng hồ server như
   command), `details` 4. Version gói không đổi (lockstep, bump lúc phát hành vòng).
 - Ví dụ: `tests/ConsumerFixture/client/Assets/FixtureClientUsage.cs` (`CardTitleAsync`), test
