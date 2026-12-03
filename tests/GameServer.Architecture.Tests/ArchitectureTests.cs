@@ -34,6 +34,7 @@ public sealed class ArchitectureTests
     private static readonly Assembly PlatformLocalStore = typeof(InMemoryDocumentStore).Assembly;
     private static readonly Assembly PlatformTesting = typeof(GameServer.Platform.Testing.FakeClock).Assembly;
     private static readonly Assembly PlatformObservability = typeof(ObservabilityModule).Assembly;
+    private static readonly Assembly Hosting = typeof(GameServer.Hosting.GameServerHost).Assembly;
     private static readonly Assembly IdentityBusiness = typeof(ProfileState).Assembly;
     private static readonly Assembly IdentityAdapters = typeof(IdentityModule).Assembly;
     private static readonly Assembly CounterBusiness = typeof(IncrementHandler).Assembly;
@@ -54,7 +55,7 @@ public sealed class ArchitectureTests
         [IdentityBusiness, IdentityAdapters, CounterBusiness, CounterAdapters, EconomyBusiness, EconomyAdapters, IapBusiness, IapAdapters, GameBusiness, GameAdapters, GmBusiness, GmAdapters];
 
     private static readonly Assembly[] AllFrameworkAndModules =
-        [Core, Platform, PlatformWeb, PlatformCouchbase, PlatformLocalStore, PlatformTesting, PlatformObservability, TestKit, .. ModuleAssemblies];
+        [Core, Platform, PlatformWeb, PlatformCouchbase, PlatformLocalStore, PlatformTesting, PlatformObservability, Hosting, TestKit, .. ModuleAssemblies];
 
     private static void ShouldPass(ConditionList rule, string because)
     {

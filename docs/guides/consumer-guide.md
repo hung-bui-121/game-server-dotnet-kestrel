@@ -144,11 +144,10 @@ The host (from `tests/ConsumerFixture/src/Fixture.Host/Fixture.Host.csproj`); `<
     <Version>1.2.3</Version>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Web/GameServer.Platform.Web.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.LocalStore/GameServer.Platform.LocalStore.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Couchbase/GameServer.Platform.Couchbase.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Observability/GameServer.Platform.Observability.csproj" />
+    <!-- Hosting brings Platform.Web, Platform.Couchbase, Platform.LocalStore and Platform.Observability (slice 021). -->
+    <ProjectReference Include="$(GameServerRoot)src/GameServer.Hosting/GameServer.Hosting.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Modules.Identity.Adapters/GameServer.Modules.Identity.Adapters.csproj" />
+    <ProjectReference Include="$(GameServerRoot)src/GameServer.Modules.Gm.Adapters/GameServer.Modules.Gm.Adapters.csproj" />
     <ProjectReference Include="../Fixture.Game/Fixture.Game.csproj" />
   </ItemGroup>
   <ItemGroup>
@@ -157,27 +156,69 @@ The host (from `tests/ConsumerFixture/src/Fixture.Host/Fixture.Host.csproj`); `<
 </Project>
 ```
 
-Add `GameServer.Modules.Economy.Adapters`, `GameServer.Modules.Iap.Adapters` or `GameServer.Modules.Gm.Adapters` when the
-host registers those modules. Framework projects keep the framework's build settings and version stamp when built
+Add `GameServer.Modules.Economy.Adapters` or `GameServer.Modules.Iap.Adapters` when the host registers those modules. A host
+that composes explicitly (section 4.2) references `GameServer.Platform.Web`, `GameServer.Platform.LocalStore`,
+`GameServer.Platform.Couchbase` and `GameServer.Platform.Observability` instead of `GameServer.Hosting`. A host never references
+`GameServer.Platform.Testing` (test doubles only; the InMemory and File stores are in `GameServer.Platform.LocalStore` since
+slice 021, FG-005). Framework projects keep the framework's build settings and version stamp when built
 as project references from the game.
 
 ## 4. Host composition
 
-The host's `Program.cs` is a copy of the framework's `samples/SampleHost/Program.cs` with the game's modules (a reusable
-composition host is deferred, FG-009). From `tests/ConsumerFixture/src/Fixture.Host/Program.cs`:
+### 4.1 The short form — `GameServerHost` (slice 021, FG-009)
+
+`GameServer.Hosting` composes a host exactly like the framework's `samples/SampleHost/Program.cs`, so a game no longer copies
+it. From `tests/ConsumerFixture/src/Fixture.Host/Program.cs`:
 
 ```csharp
 using Fixture.Game;
 using Fixture.Host;
+using GameServer.Hosting;
+using GameServer.Modules.Gm;
 using GameServer.Modules.Identity;
-using GameServer.Platform;
-using GameServer.Platform.Couchbase;
-using GameServer.Platform.LocalStore;
-using GameServer.Platform.Observability;
-using GameServer.Platform.Observability.Analytics;
-using GameServer.Platform.Web.Hosting;
 using GameServer.Platform.Web.Requests;
 
+// The host as a game writes it with the framework's hosting helpers (slice 021, FG-009): the flavor is the host environment name,
+// appsettings.{Flavor}.json over the shared base; --provision, --export-wire-contract and --check-config are modes of the same binary.
+return await GameServerHost.Create(args)
+    .AddDevelopmentTools()
+    .AddModules(gameServer =>
+    {
+        gameServer.AddModule<IdentityModule>().AddModule<GmModule>().AddModule<FixtureModule>();
+        gameServer.Services.AddSingleton<OutcomeCounts>();
+    })
+    .ConfigureApp(app =>
+    {
+        // As a game would: per-request behaviour on the framework's outcome, outside the framework pipeline (FR-084).
+        var outcomes = app.Services.GetRequiredService<OutcomeCounts>();
+        app.Use(async (HttpContext context, RequestDelegate next) =>
+        {
+            await next(context);
+            outcomes.Add(context.RequestOutcome().ResultCode!);
+        });
+    })
+    .RunAsync();
+
+/// <summary>Entry point type, exposed for WebApplicationFactory.</summary>
+public partial class Program;
+```
+
+`RunAsync()` does, in this order, inside one startup-error boundary (a `GameServerStartupException` prints the report on stderr
+and returns 1): `GameServerCommandLine.Parse(args)`, `WebApplication.CreateBuilder`, `AddGameServer()`, `AddObservability()`,
+`AddAnalyticsFiles()`, `AddGameServerStore()` (`GameServer:Store`: Couchbase / File / InMemory), test authentication (only with
+`AddDevelopmentTools`, only in Development/Test), the `AddModules` callbacks, the Dev modules of
+`AddDevelopmentTools(dev => dev.AddModule<CheatModule>())` (only where `AllowsDevProfile`), `Build()`, the `ConfigureApp` hooks
+(middleware outside the framework pipeline), the `MapEndpoints` hooks (host routes declared in `AddModules` with
+`DeclareRoutes`), then `RunGameServerAsync(mode)` (exit codes 0/1/2). The SampleHost with six modules and the cheat module
+is 23 lines (`samples/SampleHost/Program.cs`).
+
+### 4.2 Explicit composition
+
+The helpers are optional. A host that needs another order or another step (a secret provider added to `builder.Configuration`
+before `AddGameServer`, no file analytics) composes with the same building blocks, `AddGameServerStore()` and
+`AddDevelopmentTools(devModules)` included:
+
+```csharp
 HostMode mode;
 WebApplication app;
 try
@@ -188,39 +229,10 @@ try
     var gameServer = builder.AddGameServer();
     gameServer.AddObservability();
     gameServer.AddAnalyticsFiles();
-    switch (gameServer.Options.Store)
-    {
-        case StoreKind.Couchbase:
-            var couchbase = builder.Configuration.GetSettings<CouchbaseOptions>(CouchbaseOptions.SectionName);
-            builder.Services.AddCouchbaseDocumentStore(couchbase);
-            break;
-        case StoreKind.File:
-            builder.Services.AddFileDocumentStore(builder.Configuration, builder.Environment);
-            break;
-        default:
-            builder.Services.AddInMemoryDocumentStore();
-            break;
-    }
-
-    if (gameServer.Options.AllowsDevelopmentTools)
-    {
-        gameServer.UseTestAuthentication();
-    }
-
-    gameServer
-        .AddModule<IdentityModule>()
-        .AddModule<FixtureModule>();
-    builder.Services.AddSingleton<OutcomeCounts>();
-
+    gameServer.AddGameServerStore();
+    gameServer.AddModule<IdentityModule>().AddModule<FixtureModule>();
+    gameServer.AddDevelopmentTools(dev => dev.AddModule<CheatModule>()); // test auth: Development/Test; cheats: AllowsDevProfile
     app = builder.Build();
-
-    // As a game would: per-request behaviour on the framework's outcome, outside the framework pipeline (FR-084).
-    var outcomes = app.Services.GetRequiredService<OutcomeCounts>();
-    app.Use(async (HttpContext context, RequestDelegate next) =>
-    {
-        await next(context);
-        outcomes.Add(context.RequestOutcome().ResultCode!);
-    });
 }
 catch (GameServerStartupException ex)
 {
@@ -229,13 +241,12 @@ catch (GameServerStartupException ex)
 }
 
 return await app.RunGameServerAsync(mode);
-
-/// <summary>Entry point type, exposed for WebApplicationFactory.</summary>
-public partial class Program;
 ```
 
-- **Dev (cheat) modules only when the Dev profile is allowed.** Register them inside
-  `if (gameServer.Options.AllowsDevProfile)` (as SampleHost does with `CheatModule`). The Dev profile is allowed in Development/Test and, since slice 021 (FG-039), in
+### 4.3 Rules of every host
+
+- **Dev (cheat) modules only when the Dev profile is allowed.** Register them with `AddDevelopmentTools(dev => …)` (as SampleHost
+  does with `CheatModule`) or inside `if (gameServer.Options.AllowsDevProfile)`. The Dev profile is allowed in Development/Test and, since slice 021 (FG-039), in
   Staging when the operator sets `GameServer:Staging:AllowCheatModule` to `true`: then every player bearer of that deployment may
   call Dev commands, one startup warning names the switch and each committed Dev command writes a `dev_command` analytics
   record. The switch in Production is a startup fault. Test authentication stays on `AllowsDevelopmentTools` (Development/Test
@@ -265,20 +276,23 @@ public partial class Program;
   section 3), so `LocalFlavorFactory` and `run-local` find it.
 - `Properties/launchSettings.json` with a `local` profile: `applicationUrl` (first `http://` URL = port) and
   `environmentVariables.ASPNETCORE_ENVIRONMENT` (= flavor). run-local needs both (section 6).
-- A game middleware that needs the request result is registered on `app` before `RunGameServerAsync` (so it wraps the
-  framework pipeline) and reads `HttpContext.RequestOutcome()` after `await next(context)`; never parse response bodies.
-- **Keep `GameServerCommandLine.Parse(args)` and `app.RunGameServerAsync(mode)`** as above. Besides `--provision`, they
-  implement the export mode the Unity code generation runs (`--export-wire-contract <file>`, section 10.3): the host builds
-  its composition, writes the route and section catalog and exits without serving, opening the store, loading game config
-  or reading a secret. A `Program` that calls `app.Run()` itself cannot be used by the generator.
+- A game middleware that needs the request result is registered on `app` before `RunGameServerAsync` (`GameServerHost`:
+  `ConfigureApp`), so it wraps the framework pipeline, and reads `HttpContext.RequestOutcome()` after `await next(context)`;
+  never parse response bodies.
+- **Keep `GameServerCommandLine.Parse(args)` and `app.RunGameServerAsync(mode)`** (`GameServerHost` does both). Besides
+  `--provision`, they implement the export mode the Unity code generation runs (`--export-wire-contract <file>`, section 10.3):
+  the host builds its composition, writes the route and section catalog and exits without serving, opening the store, loading
+  game config or reading a secret; and `--check-config [<path>]` (slice 021, FG-037): the host checks its game config and exits
+  0/1 without a store, secrets, endpoints or ports (`docs/guides/environments-and-local-run.md` §6.1, container step in
+  `docs/guides/container.md`). A `Program` that calls `app.Run()` itself cannot be used by the generator.
 - **Every endpoint is declared** (section 10.1). Module endpoints are declared in `ModuleDescriptor.Routes`. An endpoint the
   host maps itself, outside any module, is declared on the builder before `Build()` and mapped from the declaration:
 
   ```csharp
-  // Before builder.Build():
+  // Before builder.Build() (GameServerHost: inside AddModules):
   gameServer.DeclareRoutes(HostRoutes.Status);
 
-  // After Build(), anywhere before RunGameServerAsync (also after UseGameServer):
+  // After Build(), anywhere before RunGameServerAsync (also after UseGameServer; GameServerHost: inside MapEndpoints):
   app.MapDeclared(HostRoutes.Status, () => Results.Ok()).AsPublicEndpoint(protobuf: false);
 
   public static class HostRoutes
@@ -965,7 +979,9 @@ client.Sections.SectionChanged += id =>
 3. Diff the mirrored build files and copy what changed: `framework/global.json` → `global.json`, `framework/.editorconfig`
    → `.editorconfig` (keep the game-only rules); the framework's `Directory.Build.props`, `BannedSymbols.txt`,
    `Directory.Packages.props` (game props mirror them);
-   `samples/SampleHost/Program.cs` and its flavor files (the host is a copy until FG-009).
+   the flavor files of `samples/SampleHost` (since slice 021 the host composition is `GameServerHost`, section 4.1, so
+   `Program.cs` is no longer copied; a host that composes explicitly, section 4.2, still diffs `samples/SampleHost/Program.cs`
+   of the previous tag against the helpers).
 4. Update every place that names the tag (game props, README, UPM URL `#vX.Y.Z` in the Unity project).
 5. Act on the breaking changes the release notes list. For 0.7.0: declare every route and map it from the declaration
    (an undeclared endpoint fails startup, 014/BC-1) and switch every section mapper to the typed

@@ -33,9 +33,12 @@
 
 ## Phase 4 — Hosting helpers (US3, FG-009)
 
-- [ ] T030 `GameServer.Hosting`: `AddGameServerStore`, `AddDevelopmentTools`, run helper with hooks
-- [ ] T031 Migrate SampleHost and Fixture.Host; their tests unchanged and green; SC-003
-- [ ] T032 Docs: consumer guide §3/§4/§11, README, HTML 01/02 excerpts, template README
+- [x] T030 `GameServer.Hosting`: `AddGameServerStore`, `AddDevelopmentTools`, run helper with hooks
+  — `GameServerHostingExtensions.AddGameServerStore()` / `AddDevelopmentTools(devModules)` on `GameServerBuilder`; run helper `GameServerHost.Create(args).AddDevelopmentTools(...).AddModules(...).ConfigureApp(...).MapEndpoints(...).RunAsync()` (deferred composition, the SampleHost order: store, test auth, modules, Dev modules, build, hooks). Always adds `AddObservability` + `AddAnalyticsFiles` like SampleHost; other needs → explicit composition (guide §4.2). Tests: `HostingHelperTests`.
+- [x] T031 Migrate SampleHost and Fixture.Host; their tests unchanged and green; SC-003
+  — SampleHost `Program.cs` 23 lines; Fixture.Host keeps its outcome middleware via `ConfigureApp`. Both csproj reference `GameServer.Hosting` (transitively LocalStore); `LocalStoreArchitectureTests` now checks the hosts' `deps.json` closure (no Testing, no TestKit).
+- [x] T032 Docs: consumer guide §3/§4/§11, README, HTML 01/02 excerpts, template README
+  — guide §4 split into 4.1 short form / 4.2 explicit composition / 4.3 rules; HTML 02 Dev troubleshooting row uses the new Fix text.
 
 ## Phase 5 — Consumer build settings (US5, FG-008)
 

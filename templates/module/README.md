@@ -39,7 +39,9 @@ luôn khớp API hiện hành.
    Danh sách: `.ProducesGmPage<T>()`, `.WithGmQueryParameter(...)`; thao tác nguy hiểm `.WithGmConfirm(GmConfirm.Typed)`;
    mutation ngoài `MapGmCommand` cần `X-Request-Id` thì `.WithGmRequestId()`. Sinh lại `docs/api/gm-openapi.json` của game
    bằng `GmOpenApiSnapshot` (`docs/guides/module-authoring.md` mục 5.4, consumer guide §14).
-8. Đăng ký ở host: `gameServer.AddModule<YourModule>()`.
+8. Đăng ký ở host: `GameServerHost.Create(args).AddModules(g => g.AddModule<YourModule>())` (slice 021, `GameServer.Hosting`);
+   module Dev (cheat) qua `.AddDevelopmentTools(dev => dev.AddModule<YourCheatModule>())`. Host ghép tường minh:
+   `gameServer.AddModule<YourModule>()` (consumer guide mục 4).
 9. Sinh code Unity cho route, section và `.proto` của module bằng `tools/GameServer.WireGen` (`docs/guides/module-authoring.md`
    mục 9; repo game: `docs/guides/consumer-guide.md` mục 10).
 10. Viết PCR `docs/pcr/<your-module>.md` (aggregate, command → Touches/Reads, error codes, capability thay được, route và

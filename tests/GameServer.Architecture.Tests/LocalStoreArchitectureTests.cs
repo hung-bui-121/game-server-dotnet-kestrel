@@ -1,6 +1,7 @@
 extern alias samplehost;
 
 using System.Reflection;
+using System.Text.Json.Nodes;
 using GameServer.Platform.LocalStore;
 using GameServer.Platform.Testing;
 using Shouldly;
@@ -22,6 +23,10 @@ public sealed class LocalStoreArchitectureTests
         "samples/SampleHost/SampleHost.csproj",
         "tests/ConsumerFixture/src/Fixture.Host/Fixture.Host.csproj",
     ];
+
+    /// <summary><c>Release</c> or <c>Debug</c>: the configuration this test assembly was built with, which also built the hosts.</summary>
+    private static string Configuration =>
+        AppContext.BaseDirectory.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains("Release") ? "Release" : "Debug";
 
     [Fact]
     public void The_local_store_assembly_holds_both_development_stores_and_their_registration()
@@ -52,23 +57,30 @@ public sealed class LocalStoreArchitectureTests
         Testing.GetExportedTypes().Select(t => t.Name).Order(StringComparer.Ordinal).ShouldBe([nameof(FakeClock), nameof(InMemoryAnalyticsSink)]);
     }
 
+    /// <summary>
+    /// SC-004 on the whole dependency closure: the host's <c>deps.json</c> (what a publish ships) lists the local store and never the
+    /// testing assembly or the test kit, whether referenced directly or through <c>GameServer.Hosting</c>.
+    /// </summary>
     [Theory]
     [MemberData(nameof(Hosts))]
-    public void No_host_project_references_the_testing_assembly(string project)
+    public void No_host_ships_the_testing_assembly(string project)
     {
-        var text = File.ReadAllText(Path.Combine(RepositoryTooling.Root, project));
+        File.ReadAllText(Path.Combine(RepositoryTooling.Root, project)).ShouldNotContain("GameServer.Platform.Testing");
+        var folder = Path.GetDirectoryName(Path.Combine(RepositoryTooling.Root, project))!;
+        var deps = Path.Combine(folder, "bin", Configuration, "net10.0", Path.GetFileNameWithoutExtension(project) + ".deps.json");
+        File.Exists(deps).ShouldBeTrue($"{deps} not found: build the solution in {Configuration} first.");
 
-        text.ShouldNotContain("GameServer.Platform.Testing");
-        text.ShouldContain("GameServer.Platform.LocalStore");
+        var libraries = JsonNode.Parse(File.ReadAllText(deps))!["libraries"]!.AsObject().Select(p => p.Key.Split('/')[0]).ToArray();
+
+        libraries.ShouldContain("GameServer.Platform.LocalStore");
+        libraries.ShouldNotContain("GameServer.Platform.Testing");
+        libraries.ShouldNotContain("GameServer.TestKit");
     }
 
     [Fact]
-    public void The_sample_host_binary_loads_the_local_store_and_not_the_testing_assembly()
+    public void The_sample_host_binary_does_not_reference_the_testing_assembly()
     {
-        var references = typeof(samplehost::Program).Assembly.GetReferencedAssemblies().Select(a => a.Name).ToArray();
-
-        references.ShouldContain("GameServer.Platform.LocalStore");
-        references.ShouldNotContain("GameServer.Platform.Testing");
+        typeof(samplehost::Program).Assembly.GetReferencedAssemblies().Select(a => a.Name).ShouldNotContain("GameServer.Platform.Testing");
     }
 
     public static TheoryData<string> Hosts() => [.. HostProjects];

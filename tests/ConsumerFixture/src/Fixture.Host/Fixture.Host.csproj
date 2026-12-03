@@ -3,10 +3,8 @@
     <Version>1.2.3</Version>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Web/GameServer.Platform.Web.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.LocalStore/GameServer.Platform.LocalStore.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Couchbase/GameServer.Platform.Couchbase.csproj" />
-    <ProjectReference Include="$(GameServerRoot)src/GameServer.Platform.Observability/GameServer.Platform.Observability.csproj" />
+    <!-- Hosting brings Platform.Web, Platform.Couchbase, Platform.LocalStore and Platform.Observability (slice 021). -->
+    <ProjectReference Include="$(GameServerRoot)src/GameServer.Hosting/GameServer.Hosting.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Modules.Identity.Adapters/GameServer.Modules.Identity.Adapters.csproj" />
     <ProjectReference Include="$(GameServerRoot)src/GameServer.Modules.Gm.Adapters/GameServer.Modules.Gm.Adapters.csproj" />
     <ProjectReference Include="../Fixture.Game/Fixture.Game.csproj" />

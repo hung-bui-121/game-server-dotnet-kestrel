@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Optional host composition helpers (slice 021, FG-009): the store switch, the development tools and the run helper of a game
+    host. A host may still compose explicitly with the APIs these helpers call (SampleHost style before 0.8.0).
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\GameServer.Platform.Web\GameServer.Platform.Web.csproj" />
+    <ProjectReference Include="..\GameServer.Platform.Couchbase\GameServer.Platform.Couchbase.csproj" />
+    <ProjectReference Include="..\GameServer.Platform.LocalStore\GameServer.Platform.LocalStore.csproj" />
+    <ProjectReference Include="..\GameServer.Platform.Observability\GameServer.Platform.Observability.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="GameServer.Platform.Web.Tests" />
+  </ItemGroup>
+</Project>

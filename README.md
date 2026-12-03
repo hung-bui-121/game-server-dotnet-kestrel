@@ -110,6 +110,7 @@ dotnet test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Re
 | `src/GameServer.Core` | contract: actor, clock, error code, descriptor, command handler |
 | `src/GameServer.Platform` | registry, command runner, receipt, outbox, config, snapshot |
 | `src/GameServer.Platform.Web` | hosting (`AddGameServer`/`UseGameServer`), Protobuf, lỗi, profile, limit |
+| `src/GameServer.Hosting` | (tuỳ chọn, slice 021) `GameServerHost`: `Program.cs` ngắn của host game — store theo `GameServer:Store`, observability, công cụ dev fail-closed, chế độ `--provision`/`--export-wire-contract`/`--check-config`, exit code |
 | `src/GameServer.Platform.Couchbase` | store Couchbase (transactions, GetMulti, provisioning) |
 | `src/GameServer.Platform.Observability` | Serilog file log, OpenTelemetry, health checks (`AddObservability()`) |
 | `src/GameServer.Platform.LocalStore` | store in-memory (+ tiêm lỗi `StoreFaultInjector`) và file store của flavor local/dev (slice 021, FG-005); host tham chiếu project này |
