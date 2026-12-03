@@ -27,6 +27,8 @@ public sealed class PlatformMetrics : IDisposable
     private readonly Counter<long> _deadLetters;
     private readonly Histogram<double> _outboxPendingAge;
     private readonly Counter<long> _commandResults;
+    private readonly Counter<long> _queryResults;
+    private readonly Histogram<double> _queryDuration;
     private readonly Counter<long> _httpErrors;
     private readonly Counter<long> _jobRuns;
     private readonly Histogram<double> _jobRunDuration;
@@ -61,6 +63,8 @@ public sealed class PlatformMetrics : IDisposable
         _deadLetters = _meter.CreateCounter<long>("outbox_dead_letter_total");
         _outboxPendingAge = _meter.CreateHistogram<double>("outbox_pending_age_seconds", "s");
         _commandResults = _meter.CreateCounter<long>("command_results_total", description: "Command outcomes by operation and result code");
+        _queryResults = _meter.CreateCounter<long>("query_results_total", description: "Query outcomes by operation and result code (slice 020)");
+        _queryDuration = _meter.CreateHistogram<double>("query_duration_seconds", "s", "Duration of queries by operation (slice 020)");
         _httpErrors = _meter.CreateCounter<long>("http_errors_total", description: "Error responses by catalog code");
         _jobRuns = _meter.CreateCounter<long>("job_runs_total", description: "Lease job runs by job and result");
         _jobRunDuration = _meter.CreateHistogram<double>("job_run_duration_seconds", "s", "Duration of lease job runs");
@@ -146,6 +150,13 @@ public sealed class PlatformMetrics : IDisposable
             new KeyValuePair<string, object?>("operation", operation),
             new KeyValuePair<string, object?>("code", code),
             new KeyValuePair<string, object?>("replayed", replayed));
+
+    /// <summary>One query outcome and its duration (slice 020, FR-031). Never tagged with player or request ids (OBS-02).</summary>
+    public void QueryCompleted(string operation, string code, TimeSpan duration)
+    {
+        _queryResults.Add(1, new KeyValuePair<string, object?>("operation", operation), new KeyValuePair<string, object?>("code", code));
+        _queryDuration.Record(duration.TotalSeconds, new KeyValuePair<string, object?>("operation", operation));
+    }
 
     /// <summary>A request event failed while being built or written; the response was not affected (FR-085, LOG-06).</summary>
     public void RequestLogFailed() => _requestLogFailures.Add(1);

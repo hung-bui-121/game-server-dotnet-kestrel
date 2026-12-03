@@ -57,6 +57,10 @@ internal sealed class RequestLogMiddleware(RequestDelegate next, GameServerOptio
                 // A command route that failed before the runner (auth, body, header) still names its operation.
                 outcome.Operation = command.Operation;
             }
+            else if (outcome.Operation is null && context.GetEndpoint()?.Metadata.GetMetadata<QueryOperationMetadata>() is { } query)
+            {
+                outcome.Operation = query.Operation;
+            }
 
             outcome.RouteName = RouteNameOf(context);
 

@@ -137,8 +137,10 @@ public sealed partial class ModuleRegistry
         ValidateModules(errors);
         ValidateAggregates(options, errors);
         ValidateCommands(options, errors);
+        ValidateQueries(errors);
         ValidateAccountInitializers(errors);
         errors.AddRange(options.Commands.Validate());
+        errors.AddRange(options.Queries.Validate());
         ValidateErrorCodes(errors);
         ValidateOutbox(errors);
         ValidateDeletion(errors);
@@ -423,6 +425,7 @@ public sealed partial class ModuleRegistry
     {
         _aggregates = null;
         _commands = null;
+        _queries = null;
         _errors = null;
         _deletionPlan = null;
         _provisionedCollections = null;

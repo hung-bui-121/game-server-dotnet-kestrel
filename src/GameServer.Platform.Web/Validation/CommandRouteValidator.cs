@@ -14,7 +14,10 @@ namespace GameServer.Platform.Web.Validation;
 /// </summary>
 public static class CommandRouteValidator
 {
-    public static IReadOnlyList<string> Validate(IEnumerable<Endpoint> endpoints, IReadOnlyDictionary<string, CommandRegistration> commands)
+    public static IReadOnlyList<string> Validate(
+        IEnumerable<Endpoint> endpoints,
+        IReadOnlyDictionary<string, CommandRegistration> commands,
+        IReadOnlySet<string>? queryOperations = null)
     {
         var errors = new List<string>();
         foreach (var endpoint in endpoints.OfType<RouteEndpoint>())
@@ -29,6 +32,14 @@ public static class CommandRouteValidator
             var label = $"{string.Join(",", methods)} /{(endpoint.RoutePattern.RawText ?? string.Empty).TrimStart('/')}";
             if (!commands.TryGetValue(operation, out var command))
             {
+                if (queryOperations?.Contains(operation) == true)
+                {
+                    errors.Add(
+                        $"[endpoint {label}] runs command '{operation}' which is a query. " +
+                        "Fix: declare the route with RouteDeclaration.Query and map it with MapPlayerQuery (FR-010).");
+                    continue;
+                }
+
                 errors.Add(
                     $"[endpoint {label}] runs command '{operation}' which no registered module declares. " +
                     "Fix: add the command to its module's ModuleDescriptor.Commands and AddModule that module, " +

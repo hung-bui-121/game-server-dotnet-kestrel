@@ -397,6 +397,7 @@ public sealed class WireCatalogTests
                   "surface": "PlayerApi",
                   "owner": "sample.game",
                   "origin": "game",
+                  "kind": "command",
                   "operation": "battle.end"
                 },
                 {
@@ -407,6 +408,7 @@ public sealed class WireCatalogTests
                   "surface": "PlayerApi",
                   "owner": "economy.cheat",
                   "origin": "framework",
+                  "kind": "command",
                   "operation": "cheat.grant"
                 },
                 {
@@ -482,6 +484,37 @@ public sealed class WireCatalogTests
                   "hiddenMembers": ["InternalNote", "Slots.UnlockEndUtc"],
                   "mayStayDefault": ["kind"]
             """.ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public void Export_writes_the_kind_of_query_and_command_routes_and_none_for_plain_routes()
+    {
+        // Slice 020 T012 (FR-011): additive "kind" before "operation"; absent for a route without an operation.
+        var query = new GameServer.Queries.QueryDescriptor("sample.player_card", ["progression"], GameServer.Queries.QueryTarget.AnyPlayer);
+        var catalog = new WireCatalog(
+            [
+                new RouteEntry(RouteDeclaration.Query(query, "/api/v1/sample/player-card"), "sample.game", CatalogOrigin.Game, false),
+                new RouteEntry(new RouteDeclaration("battle.end", ["POST"], "/api/v1/battle/end", SecurityProfile.Player, RouteSurface.PlayerApi, "battle.end"), "sample.game", CatalogOrigin.Game, false),
+                new RouteEntry(new RouteDeclaration("platform.snapshot", ["POST"], "/api/v1/player/snapshot", SecurityProfile.Player, RouteSurface.PlayerApi), RouteEntry.PlatformOwner, CatalogOrigin.Framework, false),
+            ],
+            [],
+            [],
+            [],
+            [],
+            new Dictionary<string, WireContractEntry>());
+
+        var json = catalog.ToExportJson();
+
+        json.ShouldContain("""
+                  "origin": "game",
+                  "kind": "query",
+                  "operation": "sample.player_card"
+            """.ReplaceLineEndings("\n"));
+        json.ShouldContain("""
+                  "kind": "command",
+                  "operation": "battle.end"
+            """.ReplaceLineEndings("\n"));
+        json.Split("\"name\": \"platform.snapshot\"")[1].Split('}')[0].ShouldNotContain("\"kind\"");
     }
 
     [Fact]

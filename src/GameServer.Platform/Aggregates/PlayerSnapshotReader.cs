@@ -31,10 +31,33 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
         return descriptors.Select((d, i) => serializer.Load(d, playerId, documents[i])).ToArray();
     }
 
-    /// <summary>Reads one aggregate of a player (service use by other modules, ARC-04); throws the typed read failure.</summary>
+    /// <summary>
+    /// Reads one aggregate of a player (service use by other modules, ARC-04); throws the typed read failure. It ignores
+    /// <see cref="PlayerAggregateDescriptor.ClientVisible"/>: a server-only aggregate is returned too, so never pass its state to
+    /// another player's response; use <see cref="ReadClientVisibleAsync"/> for that (FG-014).
+    /// </summary>
     public async Task<LoadedAggregate> ReadOneAsync(string playerId, string aggregateId, CancellationToken cancellationToken)
     {
         var descriptor = registry.GetAggregate(aggregateId);
+        var document = await store.GetAsync(AggregateDocumentSerializer.KeyFor(descriptor, playerId), cancellationToken);
+        return serializer.Load(descriptor, playerId, document);
+    }
+
+    /// <summary>
+    /// Like <see cref="ReadOneAsync"/> for a client-visible aggregate only (slice 020, FR-051): a server-only or unknown aggregate
+    /// throws <see cref="InvalidOperationException"/> before any read (a caller bug, INTERNAL). The query context reads other players
+    /// through it.
+    /// </summary>
+    public async Task<LoadedAggregate> ReadClientVisibleAsync(string playerId, string aggregateId, CancellationToken cancellationToken)
+    {
+        var descriptor = registry.GetAggregate(aggregateId);
+        if (!descriptor.ClientVisible)
+        {
+            throw new InvalidOperationException(
+                $"Aggregate '{aggregateId}' is server-only: it is never read for another player's response (FG-014). " +
+                "Fix: read it with ReadOneAsync for server use only, or make it client-visible.");
+        }
+
         var document = await store.GetAsync(AggregateDocumentSerializer.KeyFor(descriptor, playerId), cancellationToken);
         return serializer.Load(descriptor, playerId, document);
     }

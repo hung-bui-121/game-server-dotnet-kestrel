@@ -1,0 +1,254 @@
+using System.Net;
+using GameServer.Actors;
+using GameServer.Modules;
+using GameServer.Modules.Identity;
+using GameServer.Platform.Commands;
+using GameServer.Platform.Queries;
+using GameServer.Platform.Web.Commands;
+using GameServer.Platform.Web.Queries;
+using GameServer.Platform.Web.Routing;
+using GameServer.Protocol.Core.V1;
+using GameServer.Queries;
+using GameServer.Routing;
+using GameServer.Tests.Shared;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using CounterWire = Sample.Counter.Protocol.V1;
+using IdentityWire = GameServer.Modules.Identity.Protocol.V1;
+
+namespace GameServer.Platform.Web.Tests;
+
+/// <summary>
+/// Slice 020 T002, T005, T011 (FR-001, FR-010, FR-021, FR-030, FR-031): the startup rules of query descriptors, query settings and
+/// query routes, and the per-player query limiter.
+/// </summary>
+public sealed class QueryStartupAndLimitTests
+{
+    [Fact]
+    public async Task A_query_that_may_read_any_player_and_declares_a_server_only_aggregate_fails_startup_naming_both()
+    {
+        var ex = await StartFailsAsync(new QueryShapes(new QueryDescriptor("qshape.leak", [QueryProbeModule.Secret], QueryTarget.AnyPlayer)));
+
+        ex.Violations.ShouldContain(
+            "[module test.query_shapes] query 'qshape.leak' may read any player but declares server-only aggregate 'qp_secret'. " +
+            "Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).");
+    }
+
+    [Fact]
+    public async Task Query_descriptor_faults_are_one_line_each()
+    {
+        var ex = await StartFailsAsync(new QueryShapes(
+            new QueryDescriptor("qshape.unknown", ["nope"]),
+            new QueryDescriptor("counter.increment", [QueryProbeModule.Card]),
+            new QueryDescriptor("qshape.none", []),
+            new QueryDescriptor("qshape.many", ["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
+            new QueryDescriptor("qshape.gm", [QueryProbeModule.Card], profile: SecurityProfile.Gm),
+            new QueryDescriptor("Bad-Name", [QueryProbeModule.Card])));
+
+        ex.Violations.ShouldContain("[module test.query_shapes] query 'qshape.unknown' reads unknown aggregate 'nope'. Fix: register the aggregate or fix Reads.");
+        ex.Violations.ShouldContain(
+            "[module test.query_shapes] query 'counter.increment' has the name of a command of module 'sample.counter'. " +
+            "Fix: commands and queries share one operation namespace; rename the query (FR-001).");
+        ex.Violations.ShouldContain("[module test.query_shapes] query 'qshape.none' reads 0 aggregates. Fix: declare 1..8 distinct aggregates in Reads (FR-001).");
+        ex.Violations.ShouldContain("[module test.query_shapes] query 'qshape.many' reads 9 aggregates. Fix: declare 1..8 distinct aggregates in Reads (FR-001).");
+        ex.Violations.ShouldContain("[module test.query_shapes] query 'qshape.gm' uses profile Gm. Fix: queries are Player only; GM reads use the GM API (FR-001).");
+        ex.Violations.ShouldContain("[module test.query_shapes] query 'Bad-Name' has an invalid name. Fix: use '<module>.<query>' in lowercase.");
+    }
+
+    [Theory]
+    [InlineData("PerPlayerConcurrency", "0", "1..8")]
+    [InlineData("PerPlayerConcurrency", "9", "1..8")]
+    [InlineData("PerPlayerQueueLimit", "-1", "0..16")]
+    [InlineData("PerPlayerQueueLimit", "17", "0..16")]
+    public async Task A_query_limit_out_of_range_fails_startup(string key, string value, string range)
+    {
+        var ex = await Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await QueryProbeModule.StartAsync(settings: s => s[$"GameServer:Queries:{key}"] = value);
+        });
+
+        ex.Violations.ShouldContain($"[deployment] GameServer:Queries:{key} is {value}; allowed {range} (FR-030).");
+    }
+
+    [Fact]
+    public async Task A_declared_query_route_that_is_not_mapped_fails_startup()
+    {
+        var ex = await Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await SampleTestHost.StartAsync(modules: b => b.AddModule<IdentityModule>().AddModule(new QueryProbeModule(mapRoutes: false)));
+        });
+
+        ex.Violations.ShouldContain(
+            "[route qprobe.card] (POST /api/v1/qprobe/card, owner test.query_probe, surface PlayerApi) is declared but not mapped. " +
+            "Fix: map it in the module's MapPlayerApi method or remove the declaration (FG-026).");
+    }
+
+    [Fact]
+    public async Task A_query_route_mapped_without_its_query_fails_startup()
+    {
+        var ex = await Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await SampleTestHost.StartAsync(
+                modules: b => b.AddModule<IdentityModule>().AddModule(new QueryProbeModule(mapRoutes: false)),
+                afterUseGameServer: app =>
+                {
+                    app.MapDeclared(QueryProbeModule.CardRoute, () => Microsoft.AspNetCore.Http.Results.Ok()).AsPlayerEndpoint();
+                    app.MapPlayerQuery<CounterWire.IncrementRequest, ProbeQuery, string>(
+                        QueryProbeModule.SelfRoute,
+                        r => new ProbeQuery(r.Note, ProbeMode.Card),
+                        r => new IdentityWire.SetDisplayNameResult { DisplayName = r });
+                });
+        });
+
+        ex.Violations.ShouldContain(
+            "[endpoint POST /api/v1/qprobe/card] runs no operation but route qprobe.card declares query 'qprobe.card'. Fix: map a query route with " +
+            "MapPlayerQuery(declaration, …) and a command route with MapPlayerCommand/MapDevCommand/MapGmCommand(declaration, …) (FR-010).");
+    }
+
+    [Fact]
+    public async Task A_query_route_whose_operation_is_a_command_fails_startup()
+    {
+        var route = RouteDeclaration.Query(new QueryDescriptor("counter.increment", [QueryProbeModule.Card]), "/api/v1/qprobe/increment", name: "qprobe.increment");
+        var ex = await Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await SampleTestHost.StartAsync(
+                modules: b =>
+                {
+                    SampleTestHost.DefaultModules(b);
+                    b.AddModule(new QueryProbeModule());
+                    b.DeclareRoutes(route);
+                },
+                afterUseGameServer: app => app.MapPlayerQuery<CounterWire.IncrementRequest, ProbeQuery, string>(
+                    route,
+                    r => new ProbeQuery(r.Note, ProbeMode.Card),
+                    r => new IdentityWire.SetDisplayNameResult { DisplayName = r }));
+        });
+
+        ex.Violations.ShouldContain(
+            "[endpoint POST /api/v1/qprobe/increment] runs query 'counter.increment' which is a command. " +
+            "Fix: declare the route with RouteDeclaration.Command and map it with MapPlayerCommand, or register a query (FR-010).");
+    }
+
+    [Fact]
+    public void A_query_route_cannot_be_mapped_as_a_command_nor_a_command_route_as_a_query()
+    {
+        using var app = WebApplication.CreateBuilder().Build();
+        var commandRoute = RouteDeclaration.Command(new GameServer.Commands.CommandDescriptor("qprobe.save", [QueryProbeModule.Card]), "/api/v1/qprobe/save");
+
+        Should.Throw<ArgumentException>(() => app.MapPlayerCommand<CounterWire.IncrementRequest, ProbeQuery, string>(
+                QueryProbeModule.CardRoute,
+                r => new ProbeQuery(r.Note, ProbeMode.Card),
+                r => new IdentityWire.SetDisplayNameResult { DisplayName = r }))
+            .Message.ShouldStartWith("Route POST /api/v1/qprobe/card (qprobe.card) is a query route: map it with MapPlayerQuery(declaration, …), not as a command (FR-010).");
+        Should.Throw<ArgumentException>(() => app.MapPlayerQuery<CounterWire.IncrementRequest, ProbeQuery, string>(
+                commandRoute,
+                r => new ProbeQuery(r.Note, ProbeMode.Card),
+                r => new IdentityWire.SetDisplayNameResult { DisplayName = r }))
+            .Message.ShouldStartWith("Route POST /api/v1/qprobe/save (qprobe.save) is not a query route");
+        QueryProbeModule.CardRoute.Kind.ShouldBe(RouteKind.Query);
+        commandRoute.Kind.ShouldBe(RouteKind.Command);
+        RouteDeclaration.Get("x.y", "/v1/x", SecurityProfile.Player).Kind.ShouldBe(RouteKind.None);
+    }
+
+    [Fact]
+    public async Task A_player_with_every_query_permit_taken_and_the_queue_full_gets_rate_limited()
+    {
+        await using var host = await QueryProbeModule.StartAsync();
+        var (client, playerId) = await LoginAsync(host);
+        var limiter = host.Services.GetRequiredService<PerPlayerQueryLimiter>();
+        using var cancel = new CancellationTokenSource();
+        var running = new[] { await limiter.AcquireAsync(playerId, CancellationToken.None), await limiter.AcquireAsync(playerId, CancellationToken.None) };
+        var queued = Enumerable.Range(0, 4).Select(_ => limiter.AcquireAsync(playerId, cancel.Token).AsTask()).ToArray();
+
+        var http = await client.PostProtobufAsync(QueryProbeModule.CardRoute.Template, QueryProbeModule.Request(playerId, ProbeMode.Status));
+
+        http.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        var error = await http.ReadErrorAsync();
+        error.Code.ShouldBe("RATE_LIMITED");
+        error.RetryAfterMs.ShouldBe(500);
+
+        // Another player is not limited by this one's queue.
+        var (other, otherId) = await LoginAsync(host);
+        (await other.PostProtobufAsync(QueryProbeModule.CardRoute.Template, QueryProbeModule.Request(otherId, ProbeMode.Status))).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        await cancel.CancelAsync();
+        foreach (var task in queued)
+        {
+            await Should.ThrowAsync<OperationCanceledException>(task);
+        }
+
+        foreach (var lease in running)
+        {
+            lease.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task The_query_limits_are_read_from_configuration()
+    {
+        await using var host = await QueryProbeModule.StartAsync(settings: s =>
+        {
+            s["GameServer:Queries:PerPlayerConcurrency"] = "1";
+            s["GameServer:Queries:PerPlayerQueueLimit"] = "0";
+        });
+        var (client, playerId) = await LoginAsync(host);
+        using var lease = await host.Services.GetRequiredService<PerPlayerQueryLimiter>().AcquireAsync(playerId, CancellationToken.None);
+
+        var http = await client.PostProtobufAsync(QueryProbeModule.CardRoute.Template, QueryProbeModule.Request(playerId, ProbeMode.Status));
+
+        (await http.ReadErrorAsync()).Code.ShouldBe("RATE_LIMITED");
+    }
+
+    [Fact]
+    public async Task Queued_commands_of_a_player_do_not_block_their_queries()
+    {
+        await using var host = await QueryProbeModule.StartAsync();
+        var (client, playerId) = await LoginAsync(host);
+        var commands = host.Services.GetRequiredService<PerPlayerCommandLimiter>();
+        using var cancel = new CancellationTokenSource();
+        using var running = await commands.AcquireAsync(playerId, CancellationToken.None);
+        var queued = Enumerable.Range(0, 2).Select(_ => commands.AcquireAsync(playerId, cancel.Token).AsTask()).ToArray();
+
+        var http = await client.PostProtobufAsync(QueryProbeModule.CardRoute.Template, QueryProbeModule.Request(playerId, ProbeMode.Status));
+
+        http.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await http.ReadProtobufAsync<QueryResponse>()).Code.ShouldBe("OK");
+        await cancel.CancelAsync();
+        foreach (var task in queued)
+        {
+            await Should.ThrowAsync<OperationCanceledException>(task);
+        }
+    }
+
+    private static async Task<(HttpClient Client, string PlayerId)> LoginAsync(TestHost host)
+    {
+        var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        return (host.BearerClient(login.SessionToken), login.PlayerId);
+    }
+
+    private static Task<GameServerStartupException> StartFailsAsync(IGameModule shapes) =>
+        Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await SampleTestHost.StartAsync(modules: b =>
+            {
+                SampleTestHost.DefaultModules(b);
+                b.AddModule(new QueryProbeModule()).AddModule(shapes);
+            });
+        });
+
+    /// <summary>A module registering the given query descriptors (handler: the probe's), with no route.</summary>
+    private sealed class QueryShapes(params QueryDescriptor[] descriptors) : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "test.query_shapes",
+            Queries = descriptors.Select(d => (QueryRegistration)Query.Define<ProbeQuery, string>(d).HandledBy<ProbeCardHandler>()).ToArray(),
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+        }
+    }
+}

@@ -60,6 +60,8 @@ public static class WireCatalogExport
         properties.Add(Property(EntryDepth, "surface", route.Surface.ToString()));
         properties.Add(Property(EntryDepth, "owner", entry.Owner));
         properties.Add(Property(EntryDepth, "origin", OriginName(entry.Origin)));
+        // Slice 020 (FR-011, additive): what the operation is; absent for a route without one.
+        AddOptional(properties, "kind", KindName(route.Kind));
         AddOptional(properties, "operation", route.Operation);
         AddOptional(properties, "permission", route.Permission);
         AddOptional(properties, "condition", route.Condition);
@@ -95,6 +97,14 @@ public static class WireCatalogExport
 
     /// <summary>The export spelling of an origin (<c>framework</c>, <c>game</c>).</summary>
     internal static string OriginName(CatalogOrigin origin) => origin == CatalogOrigin.Framework ? "framework" : "game";
+
+    /// <summary>The export spelling of a route kind (<c>command</c>, <c>query</c>); null for <see cref="RouteKind.None"/>.</summary>
+    internal static string? KindName(RouteKind kind) => kind switch
+    {
+        RouteKind.Command => "command",
+        RouteKind.Query => "query",
+        _ => null,
+    };
 
     private static void AddOptional(List<string> properties, string name, string? value)
     {

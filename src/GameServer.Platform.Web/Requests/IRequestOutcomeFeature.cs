@@ -20,7 +20,7 @@ public interface IRequestOutcomeFeature
     /// </summary>
     string? ResultCode { get; set; }
 
-    /// <summary>Command operation (<c>counter.increment</c>); null for routes that are not commands.</summary>
+    /// <summary>Command or query operation (<c>counter.increment</c>); null for other routes.</summary>
     string? Operation { get; set; }
 
     /// <summary>The command was answered from its receipt.</summary>

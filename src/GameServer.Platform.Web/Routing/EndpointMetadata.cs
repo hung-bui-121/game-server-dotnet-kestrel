@@ -25,3 +25,9 @@ public sealed class ProtobufEndpointMetadata
 /// the modules registered, so a route for an unknown operation fails the start instead of answering NOT_FOUND (ARC-07).
 /// </summary>
 public sealed record CommandOperationMetadata(string Operation);
+
+/// <summary>
+/// Operation run by a query endpoint (<c>MapPlayerQuery</c>, slice 020). Startup checks it against the queries the modules registered
+/// and against the route's declaration (a query route runs a query, a command route a command, FR-010).
+/// </summary>
+public sealed record QueryOperationMetadata(string Operation);

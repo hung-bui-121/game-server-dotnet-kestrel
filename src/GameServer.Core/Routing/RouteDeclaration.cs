@@ -1,7 +1,21 @@
 using GameServer.Actors;
 using GameServer.Commands;
+using GameServer.Queries;
 
 namespace GameServer.Routing;
+
+/// <summary>What a route with an <see cref="RouteDeclaration.Operation"/> runs (slice 020, FR-010).</summary>
+public enum RouteKind
+{
+    /// <summary>No operation: a plain endpoint (snapshot, config, login, GM reads …).</summary>
+    None,
+
+    /// <summary>A state-changing command (<see cref="RouteDeclaration.Command"/>, or a declaration constructed with an operation).</summary>
+    Command,
+
+    /// <summary>A read-only query (<see cref="RouteDeclaration.Query"/>).</summary>
+    Query,
+}
 
 /// <summary>Where a route is mapped from (FR-001): decides whether an unmapped declaration is a fault and what Unity gets.</summary>
 public enum RouteSurface
@@ -57,6 +71,7 @@ public sealed class RouteDeclaration
         Operation = operation;
         Permission = permission;
         Condition = condition;
+        Kind = operation is null ? RouteKind.None : RouteKind.Command;
     }
 
     /// <summary>Stable route name, <c>&lt;area&gt;.&lt;route&gt;</c> (rule in PCR platform §20); renaming is a breaking change.</summary>
@@ -72,8 +87,14 @@ public sealed class RouteDeclaration
 
     public RouteSurface Surface { get; }
 
-    /// <summary>Command operation run by the route; null for non-command routes.</summary>
+    /// <summary>Command or query operation run by the route (<see cref="Kind"/>); null for other routes.</summary>
     public string? Operation { get; }
+
+    /// <summary>
+    /// <see cref="RouteKind.Query"/> for <see cref="Query"/>, <see cref="RouteKind.Command"/> for any other declaration with an
+    /// operation, else <see cref="RouteKind.None"/>.
+    /// </summary>
+    public RouteKind Kind { get; private init; }
 
     /// <summary>GM permission (profile Gm only).</summary>
     public string? Permission { get; }
@@ -140,6 +161,27 @@ public sealed class RouteDeclaration
             command.Operation,
             command.Permission,
             condition);
+    }
+
+    /// <summary>
+    /// <c>POST {template}</c> running read-only <paramref name="query"/> (slice 020, FR-010): name = operation unless given, profile
+    /// from the descriptor, surface <see cref="RouteSurface.PlayerApi"/>, <see cref="Kind"/> <see cref="RouteKind.Query"/>. Map it with
+    /// <c>MapPlayerQuery</c>.
+    /// </summary>
+    public static RouteDeclaration Query(QueryDescriptor query, string template, string? name = null, string? condition = null)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return new RouteDeclaration(
+            name ?? query.Operation,
+            ["POST"],
+            template,
+            query.Profile,
+            RouteSurface.PlayerApi,
+            query.Operation,
+            condition: condition)
+        {
+            Kind = RouteKind.Query,
+        };
     }
 
     /// <summary>The canonical form of a route template: exactly one leading <c>/</c> (research R3).</summary>

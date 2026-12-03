@@ -64,6 +64,9 @@ public sealed class GameServerOptions
 
     public CommandSettings Commands { get; set; } = new();
 
+    /// <summary>Section <c>GameServer:Queries</c> (slice 020, FR-030).</summary>
+    public QuerySettings Queries { get; set; } = new();
+
     public OutboxSettings Outbox { get; set; } = new();
 
     public LimitSettings Limits { get; set; } = new();
@@ -240,6 +243,40 @@ public sealed class CommandSettings
         if (!IsInRange(value, min, max))
         {
             lines.Add($"[deployment] GameServer:Commands:{name} is {value}; allowed {min}..{max} ({rule}).");
+        }
+    }
+}
+
+/// <summary>
+/// Per-player limits of read-only queries on one instance (slice 020, FR-030), separate from the command limiter: a player's queued
+/// commands never block their queries.
+/// </summary>
+public sealed class QuerySettings
+{
+    internal const int MinPerPlayerConcurrency = 1;
+    internal const int MaxPerPlayerConcurrency = 8;
+    internal const int MinPerPlayerQueueLimit = 0;
+    internal const int MaxPerPlayerQueueLimit = 16;
+
+    /// <summary>Queries of one player running at once on an instance.</summary>
+    public int PerPlayerConcurrency { get; set; } = 2;
+
+    /// <summary>Queries of one player waiting on an instance; one more answers <c>RATE_LIMITED</c>.</summary>
+    public int PerPlayerQueueLimit { get; set; } = 4;
+
+    /// <summary>One line per value outside its documented range; empty when valid.</summary>
+    public IEnumerable<string> Validate()
+    {
+        if (PerPlayerConcurrency is < MinPerPlayerConcurrency or > MaxPerPlayerConcurrency)
+        {
+            yield return $"[deployment] GameServer:Queries:{nameof(PerPlayerConcurrency)} is {PerPlayerConcurrency}; allowed " +
+                $"{MinPerPlayerConcurrency}..{MaxPerPlayerConcurrency} (FR-030).";
+        }
+
+        if (PerPlayerQueueLimit is < MinPerPlayerQueueLimit or > MaxPerPlayerQueueLimit)
+        {
+            yield return $"[deployment] GameServer:Queries:{nameof(PerPlayerQueueLimit)} is {PerPlayerQueueLimit}; allowed " +
+                $"{MinPerPlayerQueueLimit}..{MaxPerPlayerQueueLimit} (FR-030).";
         }
     }
 }

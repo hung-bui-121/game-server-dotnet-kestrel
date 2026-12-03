@@ -3,6 +3,7 @@ using GameServer.Aggregates;
 using GameServer.Commands;
 using GameServer.Config;
 using GameServer.Errors;
+using GameServer.Queries;
 using GameServer.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -42,6 +43,12 @@ public sealed class ModuleDescriptor
     public IReadOnlyList<PlayerAggregateDescriptor> Aggregates { get; init; } = [];
 
     public IReadOnlyList<CommandRegistration> Commands { get; init; } = [];
+
+    /// <summary>
+    /// Read-only queries (slice 020, FG-048): no transaction, no receipt, no write. Operation names share the namespace of
+    /// <see cref="Commands"/>.
+    /// </summary>
+    public IReadOnlyList<QueryRegistration> Queries { get; init; } = [];
 
     public ErrorCodeSet ErrorCodes { get; init; } = ErrorCodeSet.None;
 

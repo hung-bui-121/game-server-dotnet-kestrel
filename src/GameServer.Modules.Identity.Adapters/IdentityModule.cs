@@ -3,6 +3,7 @@ using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Platform;
 using GameServer.Platform.Commands;
+using GameServer.Platform.Queries;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Auth;
 using GameServer.Platform.Web.Commands;
@@ -98,6 +99,9 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
         services.AddSingleton<IdentityProviders>();
         services.AddSingleton<ProviderLoginService>();
         services.AddSingleton<ICommandGuard, BanCommandGuard>();
+
+        // Slice 020 (FR-023): whether another player may be shown by a query, from the cached profile.
+        services.Replace(ServiceDescriptor.Singleton<IPlayerStatusSource, ProfilePlayerStatusSource>());
         services.TryAddSingleton<IDisplayNamePolicy, AcceptAllDisplayNamePolicy>();
         services.AddSingleton(sp => new AccountDeletionPolicy(sp.GetRequiredService<IOptions<IdentityOptions>>().Value.Deletion.GraceDays));
 

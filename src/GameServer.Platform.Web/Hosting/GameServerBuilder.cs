@@ -10,6 +10,7 @@ using GameServer.Platform.Diagnostics;
 using GameServer.Platform.Jobs;
 using GameServer.Platform.Outbox;
 using GameServer.Platform.Privacy;
+using GameServer.Platform.Queries;
 using GameServer.Platform.Registry;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Auth;
@@ -189,6 +190,11 @@ public static class GameServerBuilderExtensions
             sp.GetRequiredService<AggregateReadFailures>()));
         services.AddSingleton<PerPlayerCommandLimiter>();
         services.AddSingleton<ICommandRunner, CommandRunner>();
+
+        // Slice 020 (FG-048): read-only queries, limited per player apart from commands; the account module replaces the status source.
+        services.AddSingleton<PerPlayerQueryLimiter>();
+        services.AddSingleton<IQueryRunner, QueryRunner>();
+        services.TryAddSingleton<IPlayerStatusSource, ProfileDocumentStatusSource>();
         services.AddSingleton<IOutboxRelay, OutboxRelay>();
         AddAnalytics(services);
         services.AddSingleton<OutboxSweeper>();

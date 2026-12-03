@@ -151,6 +151,13 @@ public static class CommandEndpointFactory
     internal static string RequireOperation(RouteDeclaration route)
     {
         ArgumentNullException.ThrowIfNull(route);
+        if (route.Kind == RouteKind.Query)
+        {
+            throw new ArgumentException(
+                $"Route {route} is a query route: map it with MapPlayerQuery(declaration, …), not as a command (FR-010).",
+                nameof(route));
+        }
+
         return route.Operation ?? throw new ArgumentException(
             $"Route {route} names no command operation: declare it with RouteDeclaration.Command(descriptor, template) to map it as a command.",
             nameof(route));

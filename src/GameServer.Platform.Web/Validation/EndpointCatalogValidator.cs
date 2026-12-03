@@ -162,8 +162,21 @@ public static class EndpointCatalogValidator
                 "Fix: use the As*Endpoint helper of the declared profile or correct the declaration (SEC-08).");
         }
 
+        var query = endpoint.Metadata.GetMetadata<QueryOperationMetadata>()?.Operation;
         var operation = endpoint.Metadata.GetMetadata<CommandOperationMetadata>()?.Operation;
-        if (!string.Equals(operation, declared.Operation, StringComparison.Ordinal))
+        if (query is not null || declared.Kind == RouteKind.Query)
+        {
+            // Slice 020 (FR-010): a query route runs a query and a command route a command, with the declared operation.
+            var endpointKind = query is not null ? RouteKind.Query : operation is not null ? RouteKind.Command : RouteKind.None;
+            if (endpointKind != declared.Kind || !string.Equals(query ?? operation, declared.Operation, StringComparison.Ordinal))
+            {
+                errors.Add(
+                    $"[endpoint {label}] runs {Describe(endpointKind, query ?? operation)} but route {declared.Name} declares " +
+                    $"{Describe(declared.Kind, declared.Operation)}. Fix: map a query route with MapPlayerQuery(declaration, …) and a command " +
+                    "route with MapPlayerCommand/MapDevCommand/MapGmCommand(declaration, …) (FR-010).");
+            }
+        }
+        else if (!string.Equals(operation, declared.Operation, StringComparison.Ordinal))
         {
             errors.Add(
                 $"[endpoint {label}] runs command '{operation}' but route {declared.Name} declares '{declared.Operation}'. " +
@@ -178,6 +191,13 @@ public static class EndpointCatalogValidator
                 "Fix: map it with the declaration (SEC-07).");
         }
     }
+
+    private static string Describe(RouteKind kind, string? operation) => kind switch
+    {
+        RouteKind.Query => $"query '{operation}'",
+        RouteKind.Command => $"command '{operation}'",
+        _ => "no operation",
+    };
 
     /// <summary>
     /// FR-010/FR-011: a declaration whose surface is mapped, whose owner is not service-only and whose condition holds must

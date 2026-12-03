@@ -57,6 +57,14 @@ message CommandResponse {
   map<string, string> details = 11;                       // 016: details of a business rejection (HTTP 200), e.g. part/bytes/limit
 }
 
+// Response of a read-only query (020, FG-048): no receipt, no section update, nothing written.
+message QueryResponse {
+  string code = 1;                   // "OK" or a business code (HTTP 200); other codes come as ErrorEnvelope
+  bytes result = 2;                  // the module's result message; empty when rejected
+  int64 server_time_utc_ms = 3;
+  map<string, string> details = 4;   // details of a business rejection
+}
+
 message SnapshotRequest {
   repeated string sections = 1;  // rỗng = mọi aggregate client-visible
 }

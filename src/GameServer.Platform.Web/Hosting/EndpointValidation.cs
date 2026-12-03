@@ -32,7 +32,8 @@ internal static class EndpointValidation
             options,
             PublicTemplates(registry, catalog),
             registry.Modules.SelectMany(m => m.Descriptor.Permissions)));
-        errors.AddRange(CommandRouteValidator.Validate(endpoints, registry.Commands));
+        errors.AddRange(CommandRouteValidator.Validate(endpoints, registry.Commands, registry.Queries.Keys.ToHashSet(StringComparer.Ordinal)));
+        errors.AddRange(QueryRouteValidator.Validate(endpoints, registry.Queries, registry.Commands.Keys.ToHashSet(StringComparer.Ordinal)));
         errors.AddRange(EndpointCatalogValidator.Validate(endpoints, catalog, context, includeUnmapped));
         errors.AddRange(GmOptionsCheck.Validate(endpoints, catalog, context.ConditionHolds));
         foreach (var failure in optionFailures)
