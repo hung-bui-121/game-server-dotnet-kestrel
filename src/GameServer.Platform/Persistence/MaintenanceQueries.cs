@@ -6,8 +6,9 @@ namespace GameServer.Platform.Persistence;
 
 /// <summary>
 /// How the time field of a <see cref="DueQuery"/> was written; the query value is written the same way so the field's order equals
-/// time order. Aggregate state fields (<c>state.*</c> of a <c>pa_*</c> collection) take the format of their aggregate's
-/// <see cref="StateFormat"/> (<see cref="DueQuery.StateTimeFormat"/>); the store refuses any other (slice 019 review r1 M7).
+/// time order. A <see cref="DateTimeOffset"/> member of aggregate state (<c>state.*</c> of a <c>pa_*</c> collection) takes the format
+/// of its aggregate's <see cref="StateFormat"/> (<see cref="DueQuery.StateTimeFormat"/>); the store refuses any other (slice 019
+/// review r1 M7). A state member of another type (a string the module formats itself) keeps any format (review r2 m1).
 /// </summary>
 public enum DueTimeFormat
 {
@@ -63,11 +64,12 @@ public sealed record DueQuery(
         format == StateFormat.Compact ? DueTimeFormat.UnixMilliseconds : DueTimeFormat.Json;
 
     /// <summary>
-    /// Refuses a malformed query and, given the state format of each aggregate collection (<see cref="IStateFormatAwareStore"/>),
-    /// a state field queried in another format than its aggregate writes: compared across JSON types the field never matches, so
-    /// the job would silently never find a due document (review r1 M7).
+    /// Refuses a malformed query and, given the state type and format of each aggregate collection (<see cref="IStateFormatAwareStore"/>),
+    /// a <see cref="DateTimeOffset"/> state member queried in another format than its aggregate writes: compared across JSON types
+    /// the field never matches, so the job would silently never find a due document (review r1 M7). Only such a member: the serializer
+    /// writes it, while a string member holds whatever format the module wrote into it (review r2 m1).
     /// </summary>
-    public void Validate(IReadOnlyDictionary<string, StateFormat>? aggregateStateFormats = null)
+    public void Validate(IReadOnlyDictionary<string, AggregateStateStorage>? aggregateStates = null)
     {
         MaintenanceQueryRules.ValidateCollection(Collection);
         MaintenanceQueryRules.ValidateField(DueField);
@@ -77,19 +79,28 @@ public sealed record DueQuery(
         }
 
         MaintenanceQueryRules.ValidateLimit(Limit);
-        if (aggregateStateFormats is not null
-            && aggregateStateFormats.TryGetValue(Collection, out var stateFormat)
+        if (aggregateStates is not null
+            && aggregateStates.TryGetValue(Collection, out var storage)
             && DueField.StartsWith(StateFieldPrefix, StringComparison.Ordinal)
-            && StateTimeFormat(stateFormat) is var expected
-            && expected != Format)
+            && StateTimeFormat(storage.Format) is var expected
+            && expected != Format
+            && IsTimeMember(storage.StateType, DueField[StateFieldPrefix.Length..]))
         {
             throw new ArgumentException(
-                $"Due query on '{Collection}'.{DueField} uses DueTimeFormat.{Format}, but the aggregate's state is stored {stateFormat} and " +
+                $"Due query on '{Collection}'.{DueField} uses DueTimeFormat.{Format}, but the aggregate's state is stored {storage.Format} and " +
                 $"writes its times as {expected}: the compare would never match. Fix: query it with DueTimeFormat.{expected} " +
                 "(DueQuery.StateTimeFormat(descriptor.StateFormat)).");
         }
     }
+
+    /// <summary>True when <paramref name="jsonPath"/> names a <see cref="DateTimeOffset"/> (or nullable) member of <paramref name="stateType"/>.</summary>
+    private static bool IsTimeMember(Type stateType, string jsonPath) =>
+        StateMembers.Of(stateType).ResolveJson(jsonPath, out var member)
+        && (Nullable.GetUnderlyingType(member.Node.Type) ?? member.Node.Type) == typeof(DateTimeOffset);
 }
+
+/// <summary>The state type and stored format of one aggregate collection, as the maintenance store is told them at startup.</summary>
+public sealed record AggregateStateStorage(Type StateType, StateFormat Format);
 
 /// <summary>
 /// Keys of documents whose <paramref name="Field"/> equals <paramref name="Value"/> (a string); ordered by key; keys greater
@@ -119,12 +130,13 @@ public interface IMaintenanceQueryStore
 }
 
 /// <summary>
-/// Maintenance store told at startup the state format of every aggregate collection (<c>pa_*</c>), so a due query on a state
-/// field in the wrong <see cref="DueTimeFormat"/> fails on its first run instead of never finding a document (review r1 M7).
+/// Maintenance store told at startup the state type and format of every aggregate collection (<c>pa_*</c>), so a due query on a
+/// time member of the state in the wrong <see cref="DueTimeFormat"/> fails on its first run instead of never finding a document
+/// (review r1 M7, r2 m1).
 /// </summary>
 public interface IStateFormatAwareStore
 {
-    void UseAggregateStateFormats(IReadOnlyDictionary<string, StateFormat> formats);
+    void UseAggregateStates(IReadOnlyDictionary<string, AggregateStateStorage> states);
 }
 
 internal static class MaintenanceQueryRules

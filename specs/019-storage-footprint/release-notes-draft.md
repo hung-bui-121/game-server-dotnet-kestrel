@@ -130,9 +130,10 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   (FR-032).` It never throws: an unverifiable type is a line, not a crash.
 - **Due queries on compact state** (review r1 M7): `DueTimeFormat.UnixMilliseconds` compares the numbers a compact aggregate
   writes, then the ISO strings documents written before the switch still hold (numbers first, each oldest first; Couchbase runs
-  two range scans). At startup the maintenance store learns the state format of every `pa_*` collection
-  (`IStateFormatAwareStore`) and refuses a `state.*` due field queried in another format (`DueQuery.StateTimeFormat(format)`
-  gives the right one): `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but the aggregate's state is stored {s} and
+  two range scans). At startup the maintenance store learns the state type and format of every `pa_*` collection
+  (`IStateFormatAwareStore.UseAggregateStates`, `AggregateStateStorage`) and refuses a due field that names a
+  `DateTimeOffset`/`DateTimeOffset?` member of the state (JSON names) queried in another format (`DueQuery.StateTimeFormat(format)`
+  gives the right one); a `string` member, a time the module formats itself, takes any format (review r2 m1): `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but the aggregate's state is stored {s} and
   writes its times as {expected}: the compare would never match. Fix: …` (`ArgumentException` on the job's first run; jobs build
   their queries at run time, so nothing declares them earlier). Before, such a query silently never found a document (the
   type test excludes the other JSON type).
@@ -258,7 +259,7 @@ check like 016 T078); the first-consumer checklist below is written from the spe
 | BC-11 | Claim markers `{receiptId, playerId}` and identity mappings without `mappingKey`/`gameId`/`environmentId`/`createdAtUtc` (FR-023) | Tools or tests that read those fields from stored documents | The fields are missing on new documents; old documents keep them | Read the key and the scope instead |
 | BC-12 | `economy.adjust` audit `before`/`after` = `{resource, balance}` (FR-013) | GM frontends and tools that parse `gm_audit` payloads | Non-null `before`/`after` where they were null | Show or parse the new members |
 | BC-14 | Startup runs the compact round trip of `StorageConformance` for every compact aggregate (review r1 M6) | Games with a compact aggregate whose state has an initializer or constructor default, or a member type the check cannot fill | Startup exit 1, one line per member (`… {Type}.{Member} does not survive it: …`) or `… the startup check cannot build a sample of {Type} …` | Remove the default or keep `StateFormat.Standard` |
-| BC-15 | `DueQuery` on a `state.*` field of a `pa_*` collection must use the format the aggregate writes; new `DueTimeFormat.UnixMilliseconds`, `IStateFormatAwareStore` (review r1 M7) | Jobs querying aggregate state with `DueQuery`; custom maintenance stores | `ArgumentException` `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but …` on the job's run (before: the query silently found nothing) | `DueQuery.StateTimeFormat(descriptor.StateFormat)` |
+| BC-15 | `DueQuery` on a `DateTimeOffset` member of the state of a `pa_*` collection must use the format the aggregate writes; new `DueTimeFormat.UnixMilliseconds`, `IStateFormatAwareStore.UseAggregateStates` (review r1 M7, r2 m1) | Jobs querying aggregate state with `DueQuery`; custom maintenance stores | `ArgumentException` `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but …` on the job's run (before: the query silently found nothing) | `DueQuery.StateTimeFormat(descriptor.StateFormat)` |
 | BC-13 | Test kit and pinned sizes: receipts, envelopes and claim documents are smaller; `CheckCommit`/`CheckAccountCreation` measure the new shapes; ledger events in `context.Outbox` are kind `analytics` with payload `{event, schemaVersion, timeField, fields}` | Tests that pin byte counts or assert the ledger outbox payload | Assertion failures on byte counts and on `Payload["sourceType"]` | Re-measure; assert `Payload["fields"]["sourceType"]` |
 
 ## Operator steps

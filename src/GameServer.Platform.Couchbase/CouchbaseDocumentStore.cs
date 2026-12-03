@@ -27,13 +27,13 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, ITransactionOnlyAwareStore, IStateFormatAwareStore
 {
     private IReadOnlySet<string> _transactionOnly = new HashSet<string>(StringComparer.Ordinal);
-    private IReadOnlyDictionary<string, StateFormat>? _aggregateStateFormats;
+    private IReadOnlyDictionary<string, AggregateStateStorage>? _aggregateStates;
 
     /// <summary>Collections that refuse plain key-value writes (set at startup from the module registry).</summary>
     public void UseTransactionOnlyCollections(IReadOnlySet<string> collections) => _transactionOnly = collections;
 
-    /// <summary>State format per aggregate collection (set at startup from the module registry; review r1 M7).</summary>
-    public void UseAggregateStateFormats(IReadOnlyDictionary<string, StateFormat> formats) => _aggregateStateFormats = formats;
+    /// <summary>State type and format per aggregate collection (set at startup from the module registry; review r1 M7, r2 m1).</summary>
+    public void UseAggregateStates(IReadOnlyDictionary<string, AggregateStateStorage> states) => _aggregateStates = states;
 
     private const int CasRetries = 5;
 
@@ -252,7 +252,7 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     /// </summary>
     public async Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken)
     {
-        query.Validate(_aggregateStateFormats);
+        query.Validate(_aggregateStates);
         var rows = new List<StoredDocument>();
         if (query.Format == DueTimeFormat.UnixMilliseconds)
         {

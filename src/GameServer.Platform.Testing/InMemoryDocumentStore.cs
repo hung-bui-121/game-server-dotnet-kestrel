@@ -34,13 +34,13 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     private readonly IDocumentPersistence? _persistence;
     private volatile bool _open = true;
     private IReadOnlySet<string> _transactionOnly = new HashSet<string>(StringComparer.Ordinal);
-    private IReadOnlyDictionary<string, StateFormat>? _aggregateStateFormats;
+    private IReadOnlyDictionary<string, AggregateStateStorage>? _aggregateStates;
 
     /// <summary>Collections that refuse plain key-value writes (set at startup from the module registry).</summary>
     public void UseTransactionOnlyCollections(IReadOnlySet<string> collections) => _transactionOnly = collections;
 
-    /// <summary>State format per aggregate collection (set at startup from the module registry; review r1 M7).</summary>
-    public void UseAggregateStateFormats(IReadOnlyDictionary<string, StateFormat> formats) => _aggregateStateFormats = formats;
+    /// <summary>State type and format per aggregate collection (set at startup from the module registry; review r1 M7, r2 m1).</summary>
+    public void UseAggregateStates(IReadOnlyDictionary<string, AggregateStateStorage> states) => _aggregateStates = states;
 
     private readonly Dictionary<DocumentKey, Entry> _documents = [];
     private readonly Lock _lock = new();
@@ -90,7 +90,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     public Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken)
     {
         EnsureOpen();
-        query.Validate(_aggregateStateFormats);
+        query.Validate(_aggregateStates);
         var now = query.NowValue;
         var nowMilliseconds = query.NowMilliseconds;
         var numbers = query.Format == DueTimeFormat.UnixMilliseconds;

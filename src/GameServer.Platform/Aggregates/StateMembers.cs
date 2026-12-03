@@ -62,7 +62,12 @@ internal sealed class StateMembers
     }
 
     /// <summary>The member at <paramref name="path"/> (C# member names joined by '.'; collection and dictionary elements transparent).</summary>
-    public bool Resolve(string path, [NotNullWhen(true)] out StateMember? member)
+    public bool Resolve(string path, [NotNullWhen(true)] out StateMember? member) => Resolve(path, static m => m.Name, out member);
+
+    /// <summary>The member at <paramref name="jsonPath"/> (JSON names as stored, joined by '.'; collection and dictionary elements transparent).</summary>
+    public bool ResolveJson(string jsonPath, [NotNullWhen(true)] out StateMember? member) => Resolve(jsonPath, static m => m.JsonName, out member);
+
+    private bool Resolve(string path, Func<StateMember, string> nameOf, [NotNullWhen(true)] out StateMember? member)
     {
         member = null;
         if (string.IsNullOrEmpty(path))
@@ -74,7 +79,7 @@ internal sealed class StateMembers
         StateMember? found = null;
         foreach (var segment in path.Split('.'))
         {
-            found = Members(node)?.FirstOrDefault(m => string.Equals(m.Name, segment, StringComparison.Ordinal));
+            found = Members(node)?.FirstOrDefault(m => string.Equals(nameOf(m), segment, StringComparison.Ordinal));
             if (found is null)
             {
                 return false;

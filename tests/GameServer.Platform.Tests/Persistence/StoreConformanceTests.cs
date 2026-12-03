@@ -531,7 +531,7 @@ public abstract class StoreConformanceTests
         strings.Select(d => d.Key.Key).ShouldBe([group + "-e"]);
     }
 
-    /// <summary>Review r1 M7: told the aggregate state formats, the store refuses a state field queried in another format.</summary>
+    /// <summary>Review r1 M7: told the aggregate states, the store refuses a time member of the state queried in another format.</summary>
     [Fact]
     public async Task Due_query_on_aggregate_state_in_another_format_than_its_aggregate_writes_is_refused()
     {
@@ -540,10 +540,10 @@ public abstract class StoreConformanceTests
             return;
         }
 
-        aware.UseAggregateStateFormats(new Dictionary<string, GameServer.Aggregates.StateFormat>(StringComparer.Ordinal)
+        aware.UseAggregateStates(new Dictionary<string, AggregateStateStorage>(StringComparer.Ordinal)
         {
-            ["pa_conf_compact"] = GameServer.Aggregates.StateFormat.Compact,
-            ["pa_conf_standard"] = GameServer.Aggregates.StateFormat.Standard,
+            ["pa_conf_compact"] = new(typeof(ConformanceDueState), GameServer.Aggregates.StateFormat.Compact),
+            ["pa_conf_standard"] = new(typeof(ConformanceDueState), GameServer.Aggregates.StateFormat.Standard),
         });
         var maintenance = (IMaintenanceQueryStore)Store;
 
@@ -553,6 +553,9 @@ public abstract class StoreConformanceTests
         await Should.ThrowAsync<ArgumentException>(() => maintenance.QueryDueAsync(
             new DueQuery("pa_conf_standard", "state.dueAtUtc", DateTimeOffset.UnixEpoch, 10, Format: DueTimeFormat.UnixMilliseconds), CancellationToken.None));
     }
+
+    /// <summary>State type of the format conformance test.</summary>
+    private sealed record ConformanceDueState(DateTimeOffset DueAtUtc);
 
     [Fact]
     public async Task Reference_query_returns_matching_keys_in_key_order_up_to_the_limit()

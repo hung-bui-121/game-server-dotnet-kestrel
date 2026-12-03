@@ -141,7 +141,8 @@ public sealed class CompactStateTests : IDisposable
 
     /// <summary>
     /// Review r1 M7: a due query on a compact aggregate's time finds the Unix milliseconds it writes and the ISO string a document
-    /// written before the switch still holds; told the registry's state formats, the store refuses the ISO format there.
+    /// written before the switch still holds; told the registry's state formats, the store refuses the ISO format there. Review r2
+    /// m1: a string member (a time a module formats itself) is queried in the format it holds.
     /// </summary>
     [Fact]
     public async Task A_due_query_on_a_compact_time_finds_milliseconds_and_iso_strings_left_by_the_standard_format()
@@ -158,7 +159,7 @@ public sealed class CompactStateTests : IDisposable
                 ["rev"] = 1,
                 ["state"] = JsonNode.Parse("""{"note":null,"count":0,"startedAtUtc":"2026-01-01T00:00:00+00:00","seenAtUtc":null,"tags":[]}"""),
             });
-        _h.Store.UseAggregateStateFormats(_h.Registry.AggregateStateFormats());
+        _h.Store.UseAggregateStates(_h.Registry.AggregateStates());
         var now = Started.AddMinutes(1);
         var format = DueQuery.StateTimeFormat(CompactAggregates.CompactDescriptor.StateFormat);
 
@@ -167,6 +168,10 @@ public sealed class CompactStateTests : IDisposable
         due.Select(d => d.Key.Key).ShouldBe(["p-due", "p-old"]);
         await Should.ThrowAsync<ArgumentException>(
             () => _h.Store.QueryDueAsync(new DueQuery(collection, "state.startedAtUtc", now, 10, Format: DueTimeFormat.Json), CancellationToken.None));
+
+        await Set(CompactAggregates.Compact, new CompactState { Note = AggregateDocumentSerializer.FormatTime(Started) });
+        var notes = await _h.Store.QueryDueAsync(new DueQuery(collection, "state.note", now, 10, Format: DueTimeFormat.Platform), CancellationToken.None);
+        notes.Select(d => d.Key.Key).ShouldBe([PlayerId]);
     }
 
     private Task<CommandExecution> Set(string aggregateId, CompactState state) =>

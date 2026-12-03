@@ -6,6 +6,7 @@ using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Modules;
 using GameServer.Platform.Aggregates;
+using GameServer.Platform.Persistence;
 
 namespace GameServer.Platform.Registry;
 
@@ -47,9 +48,12 @@ public sealed partial class ModuleRegistry
             .Append(PlatformCollections.AccountDeletions)
             .ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>The state format of every aggregate collection (<c>pa_*</c>): the maintenance store checks due queries against it (review r1 M7).</summary>
-    public IReadOnlyDictionary<string, StateFormat> AggregateStateFormats() =>
-        Aggregates.Values.ToDictionary(a => a.Collection, a => a.StateFormat, StringComparer.Ordinal);
+    /// <summary>
+    /// The state type and format of every aggregate collection (<c>pa_*</c>): the maintenance store checks due queries on state time
+    /// members against them (review r1 M7, r2 m1).
+    /// </summary>
+    public IReadOnlyDictionary<string, AggregateStateStorage> AggregateStates() =>
+        Aggregates.Values.ToDictionary(a => a.Collection, a => new AggregateStateStorage(a.StateType, a.StateFormat), StringComparer.Ordinal);
 
     /// <summary>Collections to provision: platform collections, every <c>pa_*</c>, module collections and projection targets (DAT-07).</summary>
     public IReadOnlyList<string> RequiredCollections() =>

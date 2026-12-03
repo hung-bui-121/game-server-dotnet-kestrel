@@ -4,7 +4,10 @@ using Shouldly;
 
 namespace GameServer.Platform.Tests.Persistence;
 
-/// <summary>Slice 019 review r1 M7: a due query on aggregate state uses the time format its aggregate writes.</summary>
+/// <summary>
+/// Slice 019 review r1 M7: a due query on a <see cref="DateTimeOffset"/> member of aggregate state uses the time format its
+/// aggregate writes; review r2 m1: any other state member (a string the module formats itself) keeps any format.
+/// </summary>
 public sealed class DueQueryTests
 {
     private const string CompactCollection = "pa_compact";
@@ -13,10 +16,10 @@ public sealed class DueQueryTests
 
     private static readonly DateTimeOffset Now = new(2026, 1, 2, 3, 4, 5, 6, TimeSpan.Zero);
 
-    private static readonly Dictionary<string, StateFormat> Formats = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, AggregateStateStorage> Formats = new(StringComparer.Ordinal)
     {
-        [CompactCollection] = StateFormat.Compact,
-        [StandardCollection] = StateFormat.Standard,
+        [CompactCollection] = new(typeof(TimedState), StateFormat.Compact),
+        [StandardCollection] = new(typeof(TimedState), StateFormat.Standard),
     };
 
     [Fact]
@@ -69,4 +72,53 @@ public sealed class DueQueryTests
     [Fact]
     public void Without_the_state_formats_only_the_query_shape_is_checked() =>
         Should.NotThrow(() => new DueQuery(CompactCollection, StateTime, Now, 10, Format: DueTimeFormat.Json).Validate());
+
+    /// <summary>Review r2 m1: a string member holds the format the module wrote (here the platform format); every format is accepted.</summary>
+    [Theory]
+    [InlineData(CompactCollection)]
+    [InlineData(StandardCollection)]
+    public void A_string_state_member_keeps_any_format(string collection)
+    {
+        foreach (var format in Enum.GetValues<DueTimeFormat>())
+        {
+            Should.NotThrow(() => new DueQuery(collection, "state.expiresAt", Now, 10, Format: format).Validate(Formats));
+        }
+    }
+
+    /// <summary>Review r2 m1: nested and nullable <see cref="DateTimeOffset"/> members are checked like top-level ones.</summary>
+    [Theory]
+    [InlineData("state.seenAtUtc")]
+    [InlineData("state.deleted.purgeAfterUtc")]
+    [InlineData("state.history.atUtc")]
+    public void A_nested_or_nullable_time_member_is_checked(string field)
+    {
+        Should.NotThrow(() => new DueQuery(CompactCollection, field, Now, 10, Format: DueTimeFormat.UnixMilliseconds).Validate(Formats));
+        Should.Throw<ArgumentException>(() => new DueQuery(CompactCollection, field, Now, 10, Format: DueTimeFormat.Platform).Validate(Formats))
+            .Message.ShouldContain($"'{CompactCollection}'.{field}");
+    }
+
+    /// <summary>A path the state type does not declare is not checked (nothing tells what the field holds).</summary>
+    [Theory]
+    [InlineData("state.missing")]
+    [InlineData("state.deleted.missing")]
+    [InlineData("state.StartedAtUtc")]
+    public void A_path_the_state_does_not_declare_is_not_checked(string field) =>
+        Should.NotThrow(() => new DueQuery(CompactCollection, field, Now, 10, Format: DueTimeFormat.Platform).Validate(Formats));
+
+    private sealed record TimedState
+    {
+        public DateTimeOffset StartedAtUtc { get; init; }
+
+        public DateTimeOffset? SeenAtUtc { get; init; }
+
+        public string? ExpiresAt { get; init; }
+
+        public DeletedPart? Deleted { get; init; }
+
+        public List<HistoryEntry> History { get; init; } = [];
+    }
+
+    private sealed record DeletedPart(DateTimeOffset PurgeAfterUtc);
+
+    private sealed record HistoryEntry(DateTimeOffset AtUtc);
 }
