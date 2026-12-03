@@ -33,7 +33,8 @@ public static PlayerAggregateDescriptor<MyState> Descriptor { get; } =
   `createdAtUtc`). State dạng compact (tuỳ chọn, slice 019): `new(...) { StateFormat = StateFormat.Compact }` bỏ member bằng
   default của kiểu và lưu `DateTimeOffset` thành Unix ms. Chỉ bật khi `StorageConformance.Check<MyState>().ThrowIfFailed()`
   qua trong test của module (member có initializer khác default, ví dụ `= 1`, đọc lại sai; member `required` bị startup từ
-  chối). Chi tiết: PCR platform mục 25.
+  chối). Startup chạy cùng round trip; state có member kiểu check không tự tạo được giá trị mẫu thì đặt
+  `CompactSample = () => new MyState { /* mọi member có giá trị */ }` trên descriptor (review r2 m2). Chi tiết: PCR platform mục 25.
 
 ## 3. Command
 

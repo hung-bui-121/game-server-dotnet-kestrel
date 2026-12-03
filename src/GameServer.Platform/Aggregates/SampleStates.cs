@@ -18,6 +18,14 @@ internal static class SampleStates
     /// <summary>Small integer types wrap their ordinal into 1..SmallRange so the +1 perturbation stays in range.</summary>
     private const int SmallRange = 100;
 
+    /// <summary>
+    /// <see cref="char"/> samples are <c>CharBase + ordinal</c>, wrapped into <see cref="CharRange"/> code points: Latin Extended and later
+    /// letters, below the surrogate block (0xD800), so every sample and its +1 perturbation is one valid UTF-16 code unit.
+    /// </summary>
+    private const int CharBase = 0x100;
+
+    private const int CharRange = 0x7000;
+
     public static bool IsSupported(Type type) => Sample(type, 1, 1) is not null;
 
     public static bool IsSupportedKey(Type type) => type == typeof(string) || type == typeof(Guid) || type.IsEnum || IsInteger(type);
@@ -44,9 +52,15 @@ internal static class SampleStates
             _ when type == typeof(decimal) => n + 0.5m,
             _ when type == typeof(bool) => true,
             _ when type == typeof(string) => "s" + n.ToString(CultureInfo.InvariantCulture),
+            _ when type == typeof(Int128) => (Int128)n,
+            _ when type == typeof(UInt128) => (UInt128)n,
+            _ when type == typeof(char) => (char)(CharBase + ((n - 1) % CharRange)),
             _ when type == typeof(DateTimeOffset) => BaseInstant.AddMinutes(n),
             _ when type == typeof(DateTime) => BaseInstant.AddMinutes(n).UtcDateTime,
+            _ when type == typeof(DateOnly) => DateOnly.FromDateTime(BaseInstant.UtcDateTime).AddDays(n),
+            _ when type == typeof(TimeOnly) => TimeOnly.FromTimeSpan(BaseInstant.TimeOfDay).AddMinutes(n),
             _ when type == typeof(TimeSpan) => TimeSpan.FromSeconds(n),
+            _ when type == typeof(Uri) => new Uri("https://sample.test/s" + n.ToString(CultureInfo.InvariantCulture)),
             _ when type == typeof(Guid) => new Guid(n, 0x5157, 0x4e47, 1, 2, 3, 4, 5, 6, 7, 8),
             _ when type == typeof(byte[]) => new[] { (byte)(((n - 1) % SmallRange) + 1) },
             _ => null,
@@ -72,8 +86,8 @@ internal static class SampleStates
             return NonZeroValues(type).Append(Enum.ToObject(type, 0)).FirstOrDefault(v => !v.Equals(value) && !taken(v)) ?? first;
         }
 
-        // Integers, strings, dates, Guids and byte arrays move strictly away from the value at each step, so takenCount + 1 steps
-        // reach a free value (bool has none: it falls back to the first perturbation).
+        // Integers, chars, strings, dates, times, URIs, Guids and byte arrays move strictly away from the value at each step, so
+        // takenCount + 1 steps reach a free value (bool has none: it falls back to the first perturbation).
         var next = first;
         for (var step = 0; step < takenCount && taken(next); step++)
         {
@@ -103,6 +117,9 @@ internal static class SampleStates
             uint v => v + 1,
             long v => v + 1,
             ulong v => v + 1,
+            Int128 v => v + 1,
+            UInt128 v => v + 1,
+            char v => (char)(v + 1),
             float v => v + 1,
             double v => v + 1,
             decimal v => v + 1,
@@ -110,7 +127,10 @@ internal static class SampleStates
             string v => v + "x",
             DateTimeOffset v => v.AddSeconds(1),
             DateTime v => v.AddSeconds(1),
+            DateOnly v => v.AddDays(1),
+            TimeOnly v => v.Add(TimeSpan.FromSeconds(1)),
             TimeSpan v => v.Add(TimeSpan.FromSeconds(1)),
+            Uri v => new Uri(v.OriginalString + "x"),
             Guid v => PerturbGuid(v),
             byte[] v => (byte[])[.. v, 1],
             _ => throw new InvalidOperationException($"No perturbation for {type}."),

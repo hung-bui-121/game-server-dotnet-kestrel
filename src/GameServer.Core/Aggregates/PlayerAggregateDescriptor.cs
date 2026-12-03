@@ -75,6 +75,13 @@ public abstract partial class PlayerAggregateDescriptor
     /// <summary>Stored state format; <see cref="StateFormat.Standard"/> unless the registration opts in to compact (FR-030).</summary>
     public StateFormat StateFormat { get; init; }
 
+    /// <summary>
+    /// A state of <see cref="StateType"/> with every member set, for the startup round trip of a <see cref="StateFormat.Compact"/>
+    /// aggregate (slice 019 FR-032, review r2 m2). Null: the check builds one from the member types; set it when a member type has no
+    /// built-in sample value (startup names the type). Called once per host start; ignored for a standard aggregate.
+    /// </summary>
+    public Func<object>? CompactSample { get; init; }
+
     /// <summary>Collection holding this aggregate: <c>pa_&lt;aggregateId&gt;</c>.</summary>
     public string Collection => CollectionFor(AggregateId);
 

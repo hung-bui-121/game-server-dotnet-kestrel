@@ -55,10 +55,10 @@ public sealed record TrappedState
 
 public sealed record TrappedSlot(string Item, int Count = 1);
 
-/// <summary>A member type the kit has no sample value for.</summary>
+/// <summary>A value-type member the kit has no sample value for (review r2 m2 gave <c>DateOnly</c> one, so this uses <see cref="Half"/>).</summary>
 public sealed record DatedOnlyState
 {
-    public DateOnly Day { get; init; }
+    public Half Ratio { get; init; }
 }
 
 /// <summary>Test kit <see cref="StorageConformance"/> (slice 019 FR-032, T035) and the framework aggregates' verdicts (T036).</summary>
@@ -115,7 +115,7 @@ public sealed class StorageConformanceTests
     public void A_member_type_without_a_sample_value_asks_for_a_sample()
     {
         StorageConformance.Check<DatedOnlyState>().Findings.ShouldHaveSingleItem().Problem.ShouldBe(StorageConformanceProblem.SampleNotSerializable);
-        StorageConformance.Check(new DatedOnlyState { Day = new DateOnly(2026, 1, 2) }).Passed.ShouldBeTrue();
+        StorageConformance.Check(new DatedOnlyState { Ratio = (Half)1.5 }).Passed.ShouldBeTrue();
     }
 
     /// <summary>T036: the framework aggregates that pass the kit check (wallet and inventory opt in; see the profile below).</summary>

@@ -173,9 +173,53 @@ public sealed class ModuleRegistryTests
         ]);
     }
 
-    /// <summary>Review r1 M6: a state type the check cannot build a sample of is reported (startup fails), never an exception.</summary>
+    /// <summary>
+    /// Review r1 M6: a state type the check cannot build a sample of is reported (startup fails), never an exception; review r2 m2:
+    /// the line names the way out (<see cref="PlayerAggregateDescriptor.CompactSample"/>).
+    /// </summary>
     [Fact]
     public void Compact_aggregate_the_check_cannot_sample_fails_with_a_clear_line()
+    {
+        var line = Validate(Registry(TestModules.Identity(), RatioModule<RatioState>(sample: null))).ShouldHaveSingleItem();
+
+        line.ShouldStartWith("[module compact] aggregate 'compact_ratio' is stored compact but the startup check cannot build a sample of RatioState (");
+        line.ShouldEndWith(
+            "), so its compact round trip is unverified. Fix: set CompactSample on the descriptor (a state with every member set), keep " +
+            "StateFormat.Standard, or use member types StorageConformance.Check<TState>() can fill (FR-032).");
+    }
+
+    /// <summary>Review r2 m2: with a <see cref="PlayerAggregateDescriptor.CompactSample"/> the round trip runs from it and startup passes.</summary>
+    [Fact]
+    public void Compact_aggregate_with_a_compact_sample_passes_the_check()
+    {
+        Validate(Registry(TestModules.Identity(), RatioModule<RatioState>(() => new RatioState { Ratio = (Half)1.5, Count = 4 }))).ShouldBeEmpty();
+    }
+
+    /// <summary>Review r2 m2: the round trip from the given sample still finds an initializer default.</summary>
+    [Fact]
+    public void A_compact_sample_does_not_hide_an_initializer_default()
+    {
+        var line = Validate(Registry(TestModules.Identity(), RatioModule<LeveledRatioState>(() => new LeveledRatioState { Ratio = (Half)1.5, Level = 7 })))
+            .ShouldHaveSingleItem();
+
+        line.ShouldStartWith("[module compact] aggregate 'compact_ratio' is stored compact but LeveledRatioState.Level does not survive it:");
+    }
+
+    /// <summary>Review r2 m2: a sample factory that throws or returns another type is a line, never a crash.</summary>
+    [Fact]
+    public void A_compact_sample_that_throws_or_has_another_type_fails_with_a_clear_line()
+    {
+        Validate(Registry(TestModules.Identity(), RatioModule<RatioState>(() => throw new InvalidOperationException("no sample"))))
+            .ShouldBe(["[module compact] aggregate 'compact_ratio' is stored compact but its CompactSample threw InvalidOperationException: no sample. " +
+                       "Fix: make CompactSample return a state with every member set (FR-032)."]);
+        Validate(Registry(TestModules.Identity(), RatioModule<RatioState>(() => new DatedState())))
+            .ShouldBe(["[module compact] aggregate 'compact_ratio' is stored compact but its CompactSample returned DatedState, not a RatioState. " +
+                       "Fix: make CompactSample return a state of the aggregate's type with every member set (FR-032)."]);
+    }
+
+    /// <summary>Review r2 m2: the common BCL member types have built-in sample values, so a state of them passes without a sample.</summary>
+    [Fact]
+    public void Compact_aggregate_of_common_bcl_types_passes_without_a_sample()
     {
         var compact = Module("compact", d => new ModuleDescriptor
         {
@@ -183,12 +227,24 @@ public sealed class ModuleRegistryTests
             Aggregates = [new PlayerAggregateDescriptor<DatedState>("compact_dated", 1, false, () => new DatedState()) { StateFormat = StateFormat.Compact }],
         });
 
-        var line = Validate(Registry(TestModules.Identity(), compact)).ShouldHaveSingleItem();
+        Validate(Registry(TestModules.Identity(), compact)).ShouldBeEmpty();
+    }
 
-        line.ShouldStartWith("[module compact] aggregate 'compact_dated' is stored compact but the startup check cannot build a sample of DatedState (");
-        line.ShouldEndWith(
-            "), so its compact round trip is unverified. Fix: keep StateFormat.Standard, or use member types StorageConformance.Check<TState>() " +
-            "can fill (FR-032).");
+    private static DescriptorModule RatioModule<TState>(Func<object>? sample)
+        where TState : class, new()
+    {
+        return Module("compact", d => new ModuleDescriptor
+        {
+            Name = d.Name,
+            Aggregates =
+            [
+                new PlayerAggregateDescriptor<TState>("compact_ratio", 1, false, () => new TState())
+                {
+                    StateFormat = StateFormat.Compact,
+                    CompactSample = sample,
+                },
+            ],
+        });
     }
 
     [Fact]
@@ -555,9 +611,37 @@ public sealed class ModuleRegistryTests
 
     public sealed record InitializedSlot(string Item, int Count = 1);
 
-    /// <summary>A member type the check has no sample value for.</summary>
+    /// <summary>Member types with built-in sample values since review r2 m2.</summary>
     public sealed record DatedState
     {
         public DateOnly Day { get; init; }
+
+        public TimeOnly At { get; init; }
+
+        public char Grade { get; init; }
+
+        public Int128 Big { get; init; }
+
+        public UInt128 Huge { get; init; }
+
+        public Uri? Link { get; init; }
+
+        public IReadOnlyList<DateOnly> Days { get; init; } = [];
+    }
+
+    /// <summary>A value-type member the check has no sample value for (<see cref="Half"/>).</summary>
+    public sealed record RatioState
+    {
+        public Half Ratio { get; init; }
+
+        public int Count { get; init; }
+    }
+
+    /// <summary><see cref="RatioState"/> with an initializer default the compact round trip must still catch.</summary>
+    public sealed record LeveledRatioState
+    {
+        public Half Ratio { get; init; }
+
+        public int Level { get; init; } = 1;
     }
 }

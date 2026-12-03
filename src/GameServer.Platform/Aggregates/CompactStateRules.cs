@@ -26,7 +26,8 @@ internal static class CompactStateRules
     /// <summary>
     /// The startup lines of a compact aggregate (review r1 M6): one for its required members, then one per member that does not
     /// survive the compact round trip of <see cref="CompactStorageCheck"/> (an initializer or constructor default), or one when the
-    /// check cannot build a sample of the state type. Empty for a standard aggregate or a state type that passes.
+    /// check cannot build a sample of the state type. The round trip starts from <see cref="PlayerAggregateDescriptor.CompactSample"/>
+    /// when the registration gives one (review r2 m2). Empty for a standard aggregate or a state type that passes.
     /// </summary>
     public static IReadOnlyList<string> CheckRegistration(string owner, PlayerAggregateDescriptor aggregate)
     {
@@ -49,6 +50,11 @@ internal static class CompactStateRules
         }
 
         var lines = new List<string>();
+        if (!TryGetSample(aggregate, prefix, out var sample, out var sampleLine))
+        {
+            return [sampleLine];
+        }
+
         if (required.Count > 0)
         {
             lines.Add(
@@ -56,18 +62,55 @@ internal static class CompactStateRules
                 "it back would fail. Fix: drop 'required' (give the member its type's default) or keep StateFormat.Standard (FR-032).");
         }
 
-        foreach (var finding in CompactStorageCheck.Check(aggregate.StateType).Where(f => f.Problem != CompactStorageProblem.RequiredMember))
+        foreach (var finding in CompactStorageCheck.Check(aggregate.StateType, sample).Where(f => f.Problem != CompactStorageProblem.RequiredMember))
         {
             lines.Add(finding.Problem switch
             {
                 CompactStorageProblem.DefaultNotPreserved => $"{prefix} {type}.{finding.Path} does not survive it: {finding.Message.TrimEnd('.')} (FR-032).",
                 CompactStorageProblem.SampleNotPreserved => $"{prefix} {type} does not survive it: {finding.Message.TrimEnd('.')} (FR-032).",
+                _ when sample is not null =>
+                    $"{prefix} its CompactSample of {type} cannot be written and read back ({finding.Reason}), so its compact round trip is " +
+                    "unverified. Fix: give a CompactSample with every member set that System.Text.Json can write, or keep StateFormat.Standard (FR-032).",
                 _ => $"{prefix} the startup check cannot build a sample of {type} ({finding.Reason}), so its compact round trip is unverified. " +
-                     "Fix: keep StateFormat.Standard, or use member types StorageConformance.Check<TState>() can fill (FR-032).",
+                     "Fix: set CompactSample on the descriptor (a state with every member set), keep StateFormat.Standard, or use member types " +
+                     "StorageConformance.Check<TState>() can fill (FR-032).",
             });
         }
 
         return lines;
+    }
+
+    /// <summary>
+    /// The registration's <see cref="PlayerAggregateDescriptor.CompactSample"/> (null when it gives none); false with the startup line
+    /// when the factory throws or returns something other than a state of the aggregate's type.
+    /// </summary>
+    private static bool TryGetSample(PlayerAggregateDescriptor aggregate, string prefix, out object? sample, out string line)
+    {
+        sample = null;
+        line = string.Empty;
+        if (aggregate.CompactSample is not { } factory)
+        {
+            return true;
+        }
+
+        try
+        {
+            sample = factory();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            line = $"{prefix} its CompactSample threw {ex.GetType().Name}: {ex.Message}. Fix: make CompactSample return a state with every member set (FR-032).";
+            return false;
+        }
+
+        if (!aggregate.StateType.IsInstanceOfType(sample))
+        {
+            line = $"{prefix} its CompactSample returned {sample?.GetType().Name ?? "null"}, not a {aggregate.StateType.Name}. " +
+                "Fix: make CompactSample return a state of the aggregate's type with every member set (FR-032).";
+            return false;
+        }
+
+        return true;
     }
 
     private static void Visit(Type type, string path, HashSet<Type> enclosing, List<string> found)

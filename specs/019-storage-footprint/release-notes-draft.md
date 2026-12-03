@@ -124,10 +124,14 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   with its fix: `[module {m}] aggregate '{id}' is stored compact but {Type} has required member(s) {list}: …`,
   `… but {Type}.{Member} does not survive it: set to its default ({json}), the member is left out of the compact document and
   reads back as {json}. Fix: remove the member initializer or constructor default (the type's default must be the member's
-  default), or keep StateFormat.Standard (FR-032).`, and for a state type the check cannot build a sample of (a member type
-  without a sample value, e.g. `DateOnly`): `… but the startup check cannot build a sample of {Type} ({reason}), so its compact
-  round trip is unverified. Fix: keep StateFormat.Standard, or use member types StorageConformance.Check<TState>() can fill
-  (FR-032).` It never throws: an unverifiable type is a line, not a crash.
+  default), or keep StateFormat.Standard (FR-032).`, and for a state type the check cannot build a sample of (a value-type
+  member without a sample value, e.g. `Half`): `… but the startup check cannot build a sample of {Type} ({reason}), so its
+  compact round trip is unverified. Fix: set CompactSample on the descriptor (a state with every member set), keep
+  StateFormat.Standard, or use member types StorageConformance.Check<TState>() can fill (FR-032).` It never throws: an
+  unverifiable type is a line, not a crash. **Way out** (review r2 m2): `PlayerAggregateDescriptor.CompactSample`
+  (`Func<object>?`, init-only) gives the state with every member set; startup runs the round trip from it (initializer
+  defaults are still caught). A factory that throws or returns another type is a line of its own. Built-in sample values now
+  also cover `DateOnly`, `TimeOnly`, `char`, `Int128`, `UInt128` and `Uri`.
 - **Due queries on compact state** (review r1 M7): `DueTimeFormat.UnixMilliseconds` compares the numbers a compact aggregate
   writes, then the ISO strings documents written before the switch still hold (numbers first, each oldest first; Couchbase runs
   two range scans). At startup the maintenance store learns the state type and format of every `pa_*` collection
@@ -258,7 +262,7 @@ check like 016 T078); the first-consumer checklist below is written from the spe
 | BC-10 | `SessionService`: constructor without `GameServerOptions`; `KeyOf(playerId)` returns a `DocumentKey`; `ValidateAsync` returns `SessionValidation` (`Valid`/`Replaced`/`Unknown`); `RemoveAsync(playerId, tokenHash)` returns `bool`; `SessionRecord.Key` → `TokenHash`; new `SessionTokens` | Code and tests that use the session service directly | `CS1729`, `CS1503`, `CS1061` | Use the new members |
 | BC-11 | Claim markers `{receiptId, playerId}` and identity mappings without `mappingKey`/`gameId`/`environmentId`/`createdAtUtc` (FR-023) | Tools or tests that read those fields from stored documents | The fields are missing on new documents; old documents keep them | Read the key and the scope instead |
 | BC-12 | `economy.adjust` audit `before`/`after` = `{resource, balance}` (FR-013) | GM frontends and tools that parse `gm_audit` payloads | Non-null `before`/`after` where they were null | Show or parse the new members |
-| BC-14 | Startup runs the compact round trip of `StorageConformance` for every compact aggregate (review r1 M6) | Games with a compact aggregate whose state has an initializer or constructor default, or a member type the check cannot fill | Startup exit 1, one line per member (`… {Type}.{Member} does not survive it: …`) or `… the startup check cannot build a sample of {Type} …` | Remove the default or keep `StateFormat.Standard` |
+| BC-14 | Startup runs the compact round trip of `StorageConformance` for every compact aggregate (review r1 M6) | Games with a compact aggregate whose state has an initializer or constructor default, or a member type the check cannot fill | Startup exit 1, one line per member (`… {Type}.{Member} does not survive it: …`) or `… the startup check cannot build a sample of {Type} …` | Remove the default or keep `StateFormat.Standard`; for an unsampleable member type set `CompactSample` (review r2 m2) |
 | BC-15 | `DueQuery` on a `DateTimeOffset` member of the state of a `pa_*` collection must use the format the aggregate writes; new `DueTimeFormat.UnixMilliseconds`, `IStateFormatAwareStore.UseAggregateStates` (review r1 M7, r2 m1) | Jobs querying aggregate state with `DueQuery`; custom maintenance stores | `ArgumentException` `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but …` on the job's run (before: the query silently found nothing) | `DueQuery.StateTimeFormat(descriptor.StateFormat)` |
 | BC-13 | Test kit and pinned sizes: receipts, envelopes and claim documents are smaller; `CheckCommit`/`CheckAccountCreation` measure the new shapes; ledger events in `context.Outbox` are kind `analytics` with payload `{event, schemaVersion, timeField, fields}` | Tests that pin byte counts or assert the ledger outbox payload | Assertion failures on byte counts and on `Payload["sourceType"]` | Re-measure; assert `Payload["fields"]["sourceType"]` |
 
