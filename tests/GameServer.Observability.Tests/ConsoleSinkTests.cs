@@ -91,6 +91,8 @@ public sealed class ConsoleSinkTests
     [Fact]
     public void Log_dropped_total_reports_the_file_and_the_console_sink_apart()
     {
+        // The gauges exist once the monitor does: when this test runs first in the process, touch it before reading.
+        _ = LogSinkMonitor.Instance;
         var totals = DroppedTotals();
 
         totals.Keys.ShouldBe([LogSinkMonitor.FileSink, LogSinkMonitor.ConsoleSink], ignoreOrder: true);

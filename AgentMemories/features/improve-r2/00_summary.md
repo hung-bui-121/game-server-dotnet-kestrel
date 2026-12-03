@@ -23,11 +23,22 @@ holds 017 + 018 (GM) without a tag: the round's tag carries them too.
 
 | # | Slice | FG | Status |
 | --- | --- | --- | --- |
-| 019 | storage-footprint (E) | FG-050, FG-051, FG-052, FG-053, FG-040, FG-017 audit part | NOT STARTED |
+| 019 | storage-footprint (E) | FG-050, FG-051, FG-052, FG-053, FG-040, FG-017 audit part | IN PROGRESS: spec `9a31602`; B sessions `0b33a8e`, A receipts+ledger `4500ef4`, merged `321f28e` (3073 tests, 0 fail in-memory; Couchbase NOT run — no Couchbase on this machine, owner installing 2026-12-03); next: C envelope+compact, GM ledger tab/LoadTest follow-up, D docs+measurement, review |
 | 020 | query-route (F) | FG-048, FG-014, FG-047c | — |
 | 021 | ops-devtools (G) | FG-039 (security), FG-037, FG-038, FG-009, FG-005, FG-008 | — |
 | 022 | sdk-testkit (H) | FG-033, FG-034, FG-032, FG-035, FG-036, FG-031 | — |
 | 023 | iap (I) | FG-042, FG-044, FG-045, FG-043, FG-041 | — |
+
+## 019 deviations accepted (from implementers)
+
+- Sessions: doc keeps `playerId` (purge finds sessions by it, also old token-hash docs); login reads first and keeps a
+  higher-epoch session (CAS, no blind upsert); a replaced token answers `SESSION_REPLACED` before ban/deletion checks
+  (server only knows the current token hash; avoids leaking ban details).
+- Receipts: GM route `economy.ledger` removed with the collection (gm-console Ledger tab + LoadTest follow-up);
+  IAP ledger `externalReference` = payment transaction id (no store token in analytics); purge rewrites re-set the
+  receipt expiry (`IOutboxRelay.TryRefinishAsync`); FR-012 is an options validator (serve report only);
+  `ReceiptOverheadBytes` stays 1024, `MinReceiptMaxBytes` 1110; `gm.receipt` returns stored JSON.
+- Tests need `DOTNET_ROOT=$HOME/.dotnet10` (WireGen/FixtureCodegen).
 
 ## Notes for later slices
 
