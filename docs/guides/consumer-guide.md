@@ -532,6 +532,27 @@ A startup failure throws `GameServerStartupException` from `StartServer()`/`Crea
 sink (`host.Analytics`) and captured logs (`host.Logs`, structured `host.LogEntries`). Defaults: Identity only and an empty
 game config. `storeKind: TestStoreKind.File` (or `GAMESERVER_TEST_STORE=File`) runs on a temporary file store.
 
+**Snapshots that mix two commits (slice 022, FG-031).** The local store (in-memory and file) reads every key of one snapshot,
+login or replay refresh **atomically**; Couchbase reads the keys in parallel, each section consistent at its own `rev`, so a
+command committing during the read gives a snapshot whose sections come from two commits. The local store reproduces that only
+when a test asks: `host.Store.Faults.InterleaveNextGetMany(afterKeys, action, collection)` makes the next non-transactional
+multi-key read of more than `afterKeys` keys (with a key in `collection` when set) read its first `afterKeys` keys, await
+`action`, then read the rest. One-shot, in order; transactional reads and single-key reads never take it. From
+`tests/GameServer.Platform.Web.Tests/SnapshotInterleaveHttpTests.cs` (sections read in the requested order, `inventory` then
+`wallet`):
+
+```csharp
+host.Store.Faults.InterleaveNextGetMany(
+    1,
+    async () => (await player.BuyAsync("potion_pack", 1)).Code.ShouldBe("OK"),
+    collection: "pa_" + EconomyAggregates.Wallet);
+var skewed = await SnapshotAsync(player);   // inventory from before the buy, wallet from after it
+```
+
+The Unity SDK never moves a section back (`Set` stores a snapshot copy only when its `rev` is at least the local one), so the
+command's update and a skewed snapshot end at the newest revisions in either order; do not derive one section from another of
+the same snapshot.
+
 ### 5.4 The request outcome in tests
 
 The fixture's middleware (section 4) counts `HttpContext.RequestOutcome().ResultCode` per code; its smoke test reads the

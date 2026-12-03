@@ -367,4 +367,54 @@ public sealed class ClientTests : IAsyncLifetime
         store.RevOf("wallet").ShouldBe(6);
         store.Apply(new SdkCore.SectionUpdate { Id = "wallet", BaseRev = 6, NewRev = 8, Full = false }).ShouldBeFalse();
     }
+
+    /// <summary>
+    /// Slice 022 T051 (FG-031, SC-004): the local store splits the snapshot read around a buy of the same client, so the snapshot
+    /// mixes two commits (inventory before the buy, wallet after it) and arrives after the buy's updates. The client ends at the
+    /// newest revision of both sections: the late, older inventory copy is not stored.
+    /// </summary>
+    [Fact]
+    public async Task A_skewed_snapshot_arriving_after_the_command_s_update_never_moves_a_section_back()
+    {
+        var (client, _, _) = await LoggedInAsync();
+        (await GrantAsync(client, 1000)).Code.ShouldBe("OK");
+        await client.RefreshSectionsAsync(["inventory", "wallet"]);
+        var inventoryBefore = client.Sections.RevOf("inventory");
+        long[] updated = [];
+        _harness.Host.Store.Faults.InterleaveNextGetMany(1, async () =>
+        {
+            var buy = await client.SendCommandAsync(
+                Buy,
+                new SampleGame.Protocol.V1.BuyItemRequest { ShopItemId = "potion_pack", Quantity = 1 },
+                SampleGame.Protocol.V1.BuyItemResult.Parser);
+            buy.Code.ShouldBe("OK");
+            updated = [client.Sections.RevOf("inventory"), client.Sections.RevOf("wallet")];
+        }, collection: "pa_wallet");
+
+        var skewed = await client.RefreshSectionsAsync(["inventory", "wallet"]);
+
+        skewed.Sections.Single(s => s.Id == "inventory").Rev.ShouldBe(inventoryBefore, "inventory was read before the buy committed");
+        skewed.Sections.Single(s => s.Id == "wallet").Rev.ShouldBe(updated[1], "wallet was read after it");
+        updated[0].ShouldBeGreaterThan(inventoryBefore);
+        client.Sections.RevOf("inventory").ShouldBe(updated[0], "the older snapshot copy is not stored");
+        client.Sections.RevOf("wallet").ShouldBe(updated[1]);
+        _harness.Host.Store.Faults.Pending.ShouldBe(0);
+    }
+
+    /// <summary>Slice 022 T051: the other order — the skewed snapshot first, then the command's full update — ends at the newest too.</summary>
+    [Fact]
+    public void A_skewed_snapshot_followed_by_the_command_s_update_ends_at_the_newest_revisions()
+    {
+        var store = new SectionStore();
+        store.Set(new SdkCore.Section { Id = "inventory", Rev = 3, Payload = ByteString.CopyFromUtf8("inv-3") });
+        store.Set(new SdkCore.Section { Id = "wallet", Rev = 4, Payload = ByteString.CopyFromUtf8("wallet-4") });
+
+        store.Apply(new SdkCore.SectionUpdate { Id = "inventory", BaseRev = 3, NewRev = 4, Full = true, Payload = ByteString.CopyFromUtf8("inv-4") }).ShouldBeTrue();
+        store.Apply(new SdkCore.SectionUpdate { Id = "wallet", BaseRev = 3, NewRev = 4, Full = true, Payload = ByteString.CopyFromUtf8("wallet-4") }).ShouldBeTrue();
+
+        store.RevOf("inventory").ShouldBe(4);
+        store.RevOf("wallet").ShouldBe(4);
+        store.TryGet("inventory", out var inventory).ShouldBeTrue();
+        inventory.Payload.ToStringUtf8().ShouldBe("inv-4");
+    }
 }

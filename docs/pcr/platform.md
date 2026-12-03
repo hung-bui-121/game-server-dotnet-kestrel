@@ -99,6 +99,15 @@ Section ≡ player aggregate `ClientVisible`. `rev` tăng 1 cho mỗi commit là
 đổi giữ `rev` và không có trong `updates`. Document chưa tồn tại = state mặc định, `rev = 0`. Snapshot đọc
 ngoài transaction, song song, nhất quán per aggregate (không chéo aggregate).
 
+**Local và Couchbase khác nhau ở đọc nhiều key (slice 022, FG-031).** Couchbase: `GetManyAsync` = các KV get song song, mỗi
+document nhất quán ở CAS của nó — một command commit giữa hai key cho một snapshot (login, refresh của replay) trộn hai commit.
+Local store (in-memory, file): mọi key của một `GetManyAsync` đọc trong một lock, tức **nguyên tử**; test không tự gặp snapshot
+trộn. Tái hiện: `StoreFaultInjector.InterleaveNextGetMany(afterKeys, action, collection = null)` — lần `GetManyAsync` ngoài
+transaction kế tiếp có hơn `afterKeys` key (và có key thuộc `collection` khi đặt) đọc `afterKeys` key đầu, nhả lock, chờ `action`
+(vd một command commit), rồi đọc phần còn lại. Entry dùng một lần, theo thứ tự (chỉ entry cũ nhất được xét); đọc trong transaction
+và `GetAsync` không dùng entry; `Pending`/`Clear()` tính cả nó. Client SDK không làm lùi section (`Set` chỉ ghi khi `rev` ≥ rev cục
+bộ), nên update của command sau đó đưa section về rev mới nhất.
+
 **Ngoại lệ của API-10 (slice 016, FG-029, BC-3):** snapshot và login không còn luôn chứa mọi section client-visible. Aggregate
 không đọc được (`AGGREGATE_VERSION_AHEAD` hoặc `AGGREGATE_UNREADABLE`, mục 6, 8) bị bỏ khỏi `sections` — không bao giờ gửi với
 payload rỗng — và liệt kê trong `unavailable_sections` (`{id, code, code_number}`, theo thứ tự id); HTTP vẫn 200 và mọi section
@@ -752,6 +761,7 @@ test được phụ thuộc; `GameServer.Platform.LocalStore` chỉ phụ thuộ
 | Lỗi mở | lỗi I/O hoặc quyền khi mở (thư mục chỉ đọc, ACL, một file thay cho thư mục) → `[filestore] the data folder '<thư mục>' cannot be opened (<KiểuException>: …)`, exit 1 (T055) |
 | Nạp | song song; file hỏng (JSON sai, key ≠ tên, `content` không phải object, `expiresAtUtc` sai, tên lạ) → khởi động lỗi nêu 20 file đầu + số còn lại; thư mục lạ không rỗng / format hoặc version khác → lỗi có hướng dẫn reset |
 | Hết hạn | absolute UTC; không bao giờ trả về; file xoá ở lần khởi động sau (không sweeper) |
+| Đọc nhiều key | `GetManyAsync` ngoài transaction đọc mọi key trong một lock (nguyên tử; Couchbase đọc song song, mục 4); `Faults.InterleaveNextGetMany` tách một lần đọc quanh một action để tái hiện snapshot trộn hai commit (slice 022, FG-031) |
 | Reset | `FileStore:ResetOnStart=true`: sau khi lấy khoá, xoá mọi thứ trừ `.lock`, tạo lại `store.json`; từ chối thư mục không phải store và không rỗng, gốc ổ đĩa, user profile, content root và thư mục cha, thư mục có `.git` |
 | Giới hạn | không N1QL; không hot reload (sửa tay chỉ khi host dừng); Windows: đường dẫn document dài nhất ≤ 259 ký tự (kiểm khi khởi động); thao tác file đồng bộ trong lock của store (ngoại lệ constitution IV, chỉ Development) |
 | Bảo mật | thư mục chứa key ring Data Protection **không mã hoá** (Development không có master key), phiên, credential guest |

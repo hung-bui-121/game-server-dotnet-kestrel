@@ -176,16 +176,32 @@ Checkpoint 2: commit `feat(sdk): login commit semantics per error code (FG-034)`
 
 ## Phase 5 — Interleaved snapshot reads (US6, FG-031) — parallel with phases 3, 4
 
-- [ ] T050 `StoreFaultInjector.InterleaveNextGetMany(afterKeys, action, collection = null)`, `Pending`/`Clear` include it;
+- [x] T050 `StoreFaultInjector.InterleaveNextGetMany(afterKeys, action, collection = null)`, `Pending`/`Clear` include it;
   `InMemoryDocumentStore.GetManyAsync` splits the read around `action` outside the lock; transactional reads and `GetAsync`
   never consume (FR-040, FR-041). Done when: `InMemoryDocumentStoreTests` cover consume/skip rules (fewer keys, collection
   filter, transactional read, nested `GetManyAsync` inside `action`).
-- [ ] T051 Reproduction tests (SC-004): Platform test — snapshot of a player while a command commits between `profile` and
+  — internal `InterleavedRead` record; `TakeInterleavedRead(keys)` checks only the oldest entry (one that does not match stays
+  and blocks later ones: "in order"); `afterKeys` must be ≥ 1 (0 would not split anything), `action` not null. The store reads
+  `[0, afterKeys)` under the lock, awaits `action` with no lock held, reads the rest under the lock. Deviation: the tests are a
+  new class `InterleavedReadTests` (9) next to `InMemoryDocumentStoreTests` in `tests/GameServer.Platform.Tests/Persistence/`
+  rather than inside it: split, atomic without entry, fewer keys, collection filter, oldest only, transactional + `GetAsync`,
+  nested read, `Clear`, argument guards.
+- [x] T051 Reproduction tests (SC-004): Platform test — snapshot of a player while a command commits between `profile` and
   `wallet` keys → mixed revisions; HTTP test on `TestHost` (snapshot route) on in-memory and File; SDK test — skewed snapshot
   then the command's update: store ends at the newest rev and never goes back. Done when: green.
-- [ ] T052 Docs (FR-042): environments guide §4.2 row, PCR platform §4 (`:96-100`) and §17 local store row (`:738`),
+  — Deviation (keys): the runner harness has no `wallet` and the identity profile is not changed by any harness command, so
+  `SnapshotInterleaveTests` (Platform) splits `counter` | `probe` around `probe.grow` (revs 1 / 2), and the HTTP and SDK tests
+  split `inventory` | `wallet` around a shop buy (both change on a buy). `SnapshotInterleaveHttpTests` is a theory over
+  `TestStoreKind.InMemory` and `File`. SDK: `ClientTests.A_skewed_snapshot_arriving_after_the_command_s_update_…` (end to end:
+  the buy runs inside the snapshot read from the same client, the late inventory copy is not stored) and
+  `A_skewed_snapshot_followed_by_the_command_s_update_…` (store-level, the other order).
+- [x] T052 Docs (FR-042): environments guide §4.2 row, PCR platform §4 (`:96-100`) and §17 local store row (`:738`),
   module-authoring test section (`:540`), consumer guide §5 example, `pcr/unity-sdk.md` snapshot sentence. Done when: each
   states Local = atomic multi-key read, Couchbase = parallel reads, and names the hook.
+  — consumer guide §5.3 paragraph + example (from `SnapshotInterleaveHttpTests`); PCR platform §4 paragraph (rules of the hook)
+  and §17 "Đọc nhiều key" row; environments §4.2 row; module-authoring §8 paragraph; PCR unity-sdk Section bullet. Tests:
+  Platform.Tests 854 / 851 / 3, Client.Tests 329 / 327 / 2, Architecture.Tests 99 / 89 / 10, Platform.Web.Tests
+  1135 / 1131 / 4.
 
 Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (FG-032)`, `feat(testkit): commit preview
 (FG-035, FG-036)`, `feat(localstore): interleaved multi-key reads (FG-031)`); touched projects green.

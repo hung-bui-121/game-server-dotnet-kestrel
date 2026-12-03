@@ -323,10 +323,36 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     {
         EnsureOpen();
         Faults.ThrowIfUnavailable();
+        if (Faults.TakeInterleavedRead(keys) is { } interleaved)
+        {
+            return GetManyInterleavedAsync(keys, interleaved);
+        }
+
         lock (_lock)
         {
             IReadOnlyList<StoredDocument?> result = keys.Select(ReadCommitted).ToArray();
             return Task.FromResult(result);
+        }
+    }
+
+    /// <summary>Slice 022 (FR-040): the first keys under the lock, the injected action outside it, then the rest under the lock.</summary>
+    private async Task<IReadOnlyList<StoredDocument?>> GetManyInterleavedAsync(IReadOnlyList<DocumentKey> keys, InterleavedRead interleaved)
+    {
+        var result = new StoredDocument?[keys.Count];
+        ReadCommittedInto(result, keys, 0, interleaved.AfterKeys);
+        await interleaved.Action();
+        ReadCommittedInto(result, keys, interleaved.AfterKeys, keys.Count);
+        return result;
+    }
+
+    private void ReadCommittedInto(StoredDocument?[] result, IReadOnlyList<DocumentKey> keys, int from, int to)
+    {
+        lock (_lock)
+        {
+            for (var i = from; i < to; i++)
+            {
+                result[i] = ReadCommitted(keys[i]);
+            }
         }
     }
 

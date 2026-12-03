@@ -540,6 +540,11 @@ Test kit của framework là project `src/GameServer.TestKit` (namespace `GameSe
 (`InMemoryDocumentStore`, `StoreFaultInjector`, `StoreFault`; slice 021), clock giả và sink analytics trong `GameServer.Platform.Testing`
 (`FakeClock`, `InMemoryAnalyticsSink`). `GAMESERVER_TEST_STORE=File` chạy cùng test trên file store (slice 011).
 
+Store local đọc mọi key của một snapshot **nguyên tử**; Couchbase đọc song song, nên một snapshot có thể có section của hai commit
+khác nhau (PCR platform §4). Test tái hiện bằng `host.Store.Faults.InterleaveNextGetMany(afterKeys, action, collection)` (slice
+022, FG-031): `afterKeys` key đầu của lần đọc nhiều key kế tiếp được đọc trước `action` (vd một command commit), phần còn lại đọc
+sau. Ví dụ: consumer guide §5.3; `tests/GameServer.Platform.Web.Tests/SnapshotInterleaveHttpTests.cs`.
+
 **Trong repo framework** (module ở `modules/` hoặc `samples/`, test trong `GameServer.slnx`): test project dưới `tests/`
 link `tests/Shared/*.cs` và gọi `SampleTestHost.StartAsync(...)` (mặc định Identity + `Sample.Counter`, config mẫu)
 — xem `tests/Sample.Counter.Tests`.

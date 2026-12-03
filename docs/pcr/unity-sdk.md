@@ -74,6 +74,7 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
   `Sections.AvailabilityChanged(id)`, `Sections.SectionsReset(reset)` (mục "Sự kiện của section store").
   Handler của game ném lỗi → SDK bắt, báo qua `HandlerFailed`, xử lý request không bị ảnh hưởng.
 - **Section** (API-10): login áp dụng thành một lô (xoá, ghi, đánh dấu, rồi mới phát sự kiện); snapshot chỉ ghi khi `rev` ≥ rev cục bộ (snapshot đến muộn không làm lùi); update `full` áp dụng nếu `newRev ≥ rev` cục bộ;
+  một snapshot không nhất quán chéo section: trên Couchbase các section của nó có thể đến từ hai commit khác nhau (đọc song song), nên game không suy section này từ section kia của cùng snapshot; vì `Set` không lùi, update của command và snapshot lệch đến theo thứ tự nào cũng kết thúc ở rev mới nhất (slice 022, FG-031; local store tái hiện bằng `StoreFaultInjector.InterleaveNextGetMany`);
   update không `full` chỉ áp khi `baseRev = rev` và `newRev = baseRev + 1`, nếu không SDK gọi snapshot cho đúng section đó.
 - **Thời gian**: `ServerNow` = mốc giờ server tại trung điểm round trip + thời gian trôi trên **đồng hồ monotonic** của máy (đổi giờ
   máy không ảnh hưởng). Giữ mẫu có round trip nhỏ nhất; mẫu tệ hơn > 1,5× (+50 ms) bị bỏ.
