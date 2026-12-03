@@ -1,3 +1,4 @@
+using GameServer.Platform.Commands;
 using GameServer.Platform.Jobs;
 using GameServer.Platform.Privacy;
 
@@ -156,17 +157,30 @@ public sealed class CommandSettings
     internal const int MinMaxAggregatesPerGame = 1;
     internal const int MaxMaxAggregatesPerGame = 16;
 
-    /// <summary>Receipt bytes besides the base64 result that the largest allowed result must leave room for.</summary>
+    /// <summary>
+    /// Receipt bytes besides the encoded result that the largest allowed result must leave room for: every other field of a
+    /// receipt at commit, with an empty outbox (slice 019 FR-005; the test kit measures the outbox on top, CMD-03).
+    /// </summary>
     internal const int ReceiptOverheadBytes = 1024;
 
     /// <summary>
-    /// The smallest receipt the cross rule of <see cref="Validate"/> accepts: the smallest allowed result (64 bytes) as base64 plus
-    /// the overhead, 4·⌈64/3⌉ + 1024 = 1112 (T082 m2). A lower value could never start.
+    /// The smallest receipt the cross rule of <see cref="Validate"/> accepts: the smallest allowed result (64 bytes) as unpadded
+    /// base64url plus the overhead, ⌈4·64/3⌉ + 1024 = 1110 (T082 m2, slice 019 FR-005). A lower value could never start.
     /// </summary>
-    internal const int MinReceiptMaxBytes = (4 * ((MinResultCompactMaxBytes + 2) / 3)) + ReceiptOverheadBytes;
+    internal const int MinReceiptMaxBytes = (int)(((4L * MinResultCompactMaxBytes) + 2) / 3) + ReceiptOverheadBytes;
 
     /// <summary>Replay window (CMD-07).</summary>
     public int ReplayWindowHours { get; set; } = 24;
+
+    /// <summary>
+    /// <c>GameServer:Commands:ReceiptRetentionHours</c> (slice 019 FR-001): a receipt expires this long after its commit, once
+    /// the relay delivered its outbox. Unset = <see cref="ReplayWindowHours"/> + 1 (a margin for clock skew between instances);
+    /// a value below <see cref="ReplayWindowHours"/> fails startup, since a receipt must outlive the window that replays it.
+    /// </summary>
+    public int? ReceiptRetentionHours { get; set; }
+
+    /// <summary><see cref="ReceiptRetentionHours"/>, or its default <see cref="ReplayWindowHours"/> + 1 when unset.</summary>
+    public int EffectiveReceiptRetentionHours => ReceiptRetentionHours ?? (ReplayWindowHours + 1);
 
     /// <summary>Per-player queued commands per instance (CMD-06); concurrency is always 1.</summary>
     public int PerPlayerQueueLimit { get; set; } = 2;
@@ -194,12 +208,19 @@ public sealed class CommandSettings
         AddRange(lines, nameof(ReceiptMaxBytes), ReceiptMaxBytes, MinReceiptMaxBytes, MaxReceiptMaxBytes, "CMD-03");
         AddRange(lines, nameof(ResultCompactMaxBytes), ResultCompactMaxBytes, MinResultCompactMaxBytes, MaxResultCompactMaxBytes, "CMD-03");
 
-        // The largest allowed result must fit its own receipt (stored as base64).
-        var needed = (4L * ((ResultCompactMaxBytes + 2L) / 3)) + ReceiptOverheadBytes;
+        if (ReceiptRetentionHours is { } retention && retention < ReplayWindowHours)
+        {
+            lines.Add(
+                $"[deployment] GameServer:Commands:ReceiptRetentionHours is {retention}, below ReplayWindowHours {ReplayWindowHours}: a receipt would " +
+                $"expire while a resend must still replay it. Fix: set it to at least {ReplayWindowHours} (default ReplayWindowHours + 1) or leave it unset.");
+        }
+
+        // The largest allowed result must fit its own receipt: stored as unpadded base64url, which JSON never escapes (FG-040).
+        var needed = ReceiptResultEncoding.EncodedLength(ResultCompactMaxBytes) + ReceiptOverheadBytes;
         if (needed > ReceiptMaxBytes)
         {
             lines.Add(
-                $"[deployment] GameServer:Commands:ResultCompactMaxBytes {ResultCompactMaxBytes} needs {needed} receipt bytes (base64 + {ReceiptOverheadBytes}) " +
+                $"[deployment] GameServer:Commands:ResultCompactMaxBytes {ResultCompactMaxBytes} needs {needed} receipt bytes (base64url + {ReceiptOverheadBytes}) " +
                 $"but ReceiptMaxBytes is {ReceiptMaxBytes}. Fix: raise ReceiptMaxBytes or lower ResultCompactMaxBytes.");
         }
 

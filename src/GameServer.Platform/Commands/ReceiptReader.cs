@@ -8,6 +8,6 @@ public sealed class ReceiptReader(ITransactionalDocumentStore store)
     public async Task<ReceiptDocument?> GetAsync(string receiptId, CancellationToken cancellationToken)
     {
         var document = await store.GetAsync(ReceiptDocument.KeyFor(receiptId), cancellationToken);
-        return document is null ? null : ReceiptDocument.FromJson(document.Content);
+        return document is null ? null : ReceiptDocument.FromStored(document);
     }
 }

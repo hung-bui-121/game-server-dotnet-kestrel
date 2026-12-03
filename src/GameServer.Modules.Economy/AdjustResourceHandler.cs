@@ -24,10 +24,13 @@ public sealed record AdjustResourceCommand(string Resource, long Delta, string R
 
 public sealed record AdjustResourceResult(long BalanceBefore, long BalanceAfter);
 
+/// <summary>Before/after of an <c>economy.adjust</c> audit entry: one resource and its balance (slice 019 FR-013).</summary>
+public sealed record ResourceBalance(string Resource, long Balance);
+
 /// <summary>
-/// <c>economy.adjust</c>: changes one resource of the target player with ledger <c>sourceType = gm_adjust</c> and an audit
-/// entry, both in the outbox of the same receipt (GM-03, SEC-14). The audit references the receipt instead of copying
-/// the delta: the ledger entry of that receipt holds it.
+/// <c>economy.adjust</c>: changes one resource of the target player with a ledger record <c>sourceType = gm_adjust</c> and an
+/// audit entry, both in the outbox of the same receipt (GM-03, SEC-14). The audit carries the balance before and after, so it
+/// stands alone: receipts expire and the ledger is an analytics stream (slice 019 FR-013).
 /// </summary>
 public sealed class AdjustResourceHandler(ResourceCatalog catalog) : ICommandHandler<AdjustResourceCommand, AdjustResourceResult>
 {
@@ -55,8 +58,13 @@ public sealed class AdjustResourceHandler(ResourceCatalog catalog) : ICommandHan
             return ValueTask.FromResult(CommandOutcome<AdjustResourceResult>.Reject(error));
         }
 
-        context.AddAudit(EconomyPermissions.ResourceAdjust, Operation, request.Reason);
-        return ValueTask.FromResult(CommandOutcome<AdjustResourceResult>.Ok(
-            new AdjustResourceResult(before, EconomyOperations.Balance(context, catalog, request.Resource))));
+        var after = EconomyOperations.Balance(context, catalog, request.Resource);
+        context.AddAudit(
+            EconomyPermissions.ResourceAdjust,
+            Operation,
+            request.Reason,
+            new ResourceBalance(request.Resource, before),
+            new ResourceBalance(request.Resource, after));
+        return ValueTask.FromResult(CommandOutcome<AdjustResourceResult>.Ok(new AdjustResourceResult(before, after)));
     }
 }

@@ -54,6 +54,14 @@ public sealed class ProvisionedSampleScope : IAsyncLifetime
         await bucket.Collections.DropCollectionAsync(ScopeName, collection);
     }
 
+    /// <summary>Creates a collection the deployment does not declare (a leftover of an earlier version).</summary>
+    public async Task CreateCollectionAsync(string collection)
+    {
+        var cluster = await _admin!.GetClusterAsync();
+        var bucket = await cluster.BucketAsync(IntegrationCluster.Bucket);
+        await bucket.Collections.CreateCollectionAsync(ScopeName, collection, new global::Couchbase.Management.Collections.CreateCollectionSettings());
+    }
+
     public async Task<bool> CollectionExistsAsync(string collection) =>
         await CouchbaseCollectionProbe.ExistsAsync(await _admin!.GetCollectionAsync(collection), CancellationToken.None);
 

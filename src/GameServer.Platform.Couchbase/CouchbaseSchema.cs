@@ -11,6 +11,11 @@ namespace GameServer.Platform.Couchbase;
 /// </summary>
 internal sealed class CouchbaseSchema(ModuleRegistry registry, string bucketName, string scopeName)
 {
+    private static readonly (string Collection, string Note)[] RetiredSinceEarlierVersions =
+    [
+        ("ledger", "since slice 019 the economy ledger is the analytics event 'ledger'"),
+    ];
+
     /// <summary><c>txn_meta</c> first (DAT-07: transactions need it before any other write), then the others in ordinal order.</summary>
     public IReadOnlyList<string> Collections() =>
     [
@@ -20,6 +25,16 @@ internal sealed class CouchbaseSchema(ModuleRegistry registry, string bucketName
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal),
     ];
+
+    /// <summary>
+    /// Collections an earlier framework version provisioned that this one no longer uses, with the reason (slice 019 FR-014):
+    /// the provisioner reports an existing one and never drops it. A module declaring a collection of the same name keeps it.
+    /// </summary>
+    public IReadOnlyList<(string Collection, string Note)> RetiredCollections()
+    {
+        var current = Collections();
+        return RetiredSinceEarlierVersions.Where(r => !current.Contains(r.Collection, StringComparer.Ordinal)).ToArray();
+    }
 
     /// <summary>
     /// Reference indexes of the account purge (research R5): <c>ix_{collection}_player_ref</c> on (player field, document id)

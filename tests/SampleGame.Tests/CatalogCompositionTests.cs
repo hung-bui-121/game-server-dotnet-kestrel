@@ -27,7 +27,7 @@ public sealed class CatalogCompositionTests
     /// <summary>data-model §1.3: every route the framework can map.</summary>
     private static readonly string[] FrameworkRouteNames =
     [
-        "cheat.grant", "economy.adjust", "economy.ledger", "economy.resource_options",
+        "cheat.grant", "economy.adjust", "economy.resource_options",
         "gm.auth_csrf", "gm.auth_login", "gm.auth_logout", "gm.auth_methods", "gm.console_catalog", "gm.health", "gm.me", "gm.ops_gate",
         "gm.ops_gate_maintenance",
         "gm.ops_gate_min_client_version", "gm.ops_rotate_keys", "gm.ops_version", "gm.player", "gm.player_audit", "gm.player_by_mapping",

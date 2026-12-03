@@ -71,7 +71,8 @@ public sealed class AnalyticsContractTests
         (await b.IapAsync("google", "gems_100", "promo-b2")).Code.ShouldBe("OK");
         (await c.IapAsync("google", "gems_100", "test-c2")).Code.ShouldBe("OK");
 
-        // Nov 2 10:00 local: A buys while the sink is slow: the inline delivery times out, the sweeper writes a second copy.
+        // Nov 2 10:00 local: A buys while the sink is slow: the inline delivery times out, the sweeper writes a second copy of the
+        // record the dispatcher had taken, the purchase's ledger record (slice 019: it comes before the payment in the outbox).
         clock.Set(Utc(11, 2, 3));
         (await host.BearerClient(aToken).PostProtobufAsync("/api/v1/player/snapshot", new SnapshotRequest())).StatusCode.ShouldBe(HttpStatusCode.OK);
 
@@ -100,7 +101,12 @@ public sealed class AnalyticsContractTests
         }
 
         var payments = records.Where(r => r.GetProperty("event").GetString() == "payment").ToList();
-        payments.Count(p => p.GetProperty("transactionID").GetString() == "google:GPA.real-a2").ShouldBe(2);
+        payments.Count(p => p.GetProperty("transactionID").GetString() == "google:GPA.real-a2").ShouldBe(1);
+        var ledgerCopies = records
+            .Where(r => r.GetProperty("event").GetString() == "ledger" && r.GetProperty("externalReference").GetString() == "google:GPA.real-a2")
+            .ToList();
+        ledgerCopies.Count.ShouldBe(2);
+        ledgerCopies.Select(r => r.GetProperty("eventId").GetString()).Distinct().ShouldHaveSingleItem();
         var ul = payments
             .Where(p => p.GetProperty("environmentId").GetString() == "test" && !p.GetProperty("isTest").GetBoolean()
                         && (p.TryGetProperty("purchaseCategory", out var category) ? category.GetString() : string.Empty) != "promo")

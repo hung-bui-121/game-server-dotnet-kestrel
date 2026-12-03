@@ -36,9 +36,9 @@ public sealed class GmAdjustTests : IAsyncLifetime
     private IReadOnlyList<JsonObject> Audits() =>
         _host.Store.All(GmModule.AuditCollection).Select(d => d.Content).Where(d => d["kind"]?.GetValue<string>() == GameServer.Commands.AuditExtensions.OutboxKind).ToArray();
 
+    /// <summary><c>ledger</c> analytics records of one source type (slice 019 FR-010).</summary>
     private IReadOnlyList<JsonObject> Ledger(string sourceType) =>
-        _host.Store.All(EconomyOperations.LedgerCollection).Select(d => d.Content)
-            .Where(d => d["payload"]!["sourceType"]!.GetValue<string>() == sourceType).ToArray();
+        _host.Analytics.OfEvent(EconomyAnalytics.Ledger.Name).Where(d => d["sourceType"]!.GetValue<string>() == sourceType).ToArray();
 
     /// <summary>FR-043 (slice 015 T036): GM command responses keep the server version and gain no client version.</summary>
     [Fact]
@@ -71,11 +71,17 @@ public sealed class GmAdjustTests : IAsyncLifetime
         receipt["actorId"]!.GetValue<string>().ShouldBe("econ");
         receipt["playerId"]!.GetValue<string>().ShouldBe(PlayerId);
 
+        receipt["receiptId"]!.GetValue<string>().ShouldBe(receiptId);
+
+        // The ledger record names the GM: the actor is not the player (slice 019 FR-010).
         var ledger = Ledger(AdjustResourceHandler.SourceType).ShouldHaveSingleItem();
         ledger["receiptId"]!.GetValue<string>().ShouldBe(receiptId);
-        ledger["payload"]!["delta"]!.GetValue<long>().ShouldBe(100);
+        ledger["userID"]!.GetValue<string>().ShouldBe(PlayerId);
+        ledger["delta"]!.GetValue<long>().ShouldBe(100);
+        ledger["balanceAfter"]!.GetValue<long>().ShouldBe(150);
+        ledger["actorId"]!.GetValue<string>().ShouldBe("econ");
 
-        // SEC-14: actor, permission/action, target, reason, receipt reference, UTC time, correlation.
+        // SEC-14: actor, permission/action, target, reason, before/after (slice 019 FR-013), UTC time, correlation.
         var audit = Audits().ShouldHaveSingleItem();
         audit["actorId"]!.GetValue<string>().ShouldBe("econ");
         audit["payload"]!["actorId"]!.GetValue<string>().ShouldBe("econ");
@@ -85,8 +91,8 @@ public sealed class GmAdjustTests : IAsyncLifetime
         audit["playerId"]!.GetValue<string>().ShouldBe(PlayerId);
         audit["payload"]!["reason"]!.GetValue<string>().ShouldBe("compensation");
         audit["receiptId"]!.GetValue<string>().ShouldBe(receiptId);
-        audit["payload"]!["before"].ShouldBeNull();
-        audit["payload"]!["after"].ShouldBeNull();
+        audit["payload"]!["before"]!.ToJsonString().ShouldBe("""{"resource":"gold","balance":50}""");
+        audit["payload"]!["after"]!.ToJsonString().ShouldBe("""{"resource":"gold","balance":150}""");
         DateTimeOffset.Parse(audit["committedAtUtc"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture).ShouldBe(_host.Clock.UtcNow);
         audit["payload"]!["correlationId"]!.GetValue<string>().ShouldNotBeNullOrEmpty();
 
@@ -162,7 +168,7 @@ public sealed class GmAdjustTests : IAsyncLifetime
         var gm = await _host.GmClientAsync("econ");
         var response = await gm.PostCommandAsync(AdjustRoute, new { resource = "gold", delta = -20, reason = "chargeback" }).ShouldBeAsync(200);
         response["result"]!["balanceAfter"]!.GetValue<long>().ShouldBe(30);
-        Ledger(AdjustResourceHandler.SourceType).ShouldHaveSingleItem()["payload"]!["delta"]!.GetValue<long>().ShouldBe(-20);
+        Ledger(AdjustResourceHandler.SourceType).ShouldHaveSingleItem()["delta"]!.GetValue<long>().ShouldBe(-20);
     }
 
     [Fact]

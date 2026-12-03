@@ -1563,12 +1563,13 @@ Bước chuyển đầy đủ: release notes `v0.7.0` (bản nháp `specs/015-co
 
 ### Bảng giới hạn (semantic với vận hành và code module)
 
-Năm setting `GameServer:Commands:*` được kiểm khi khởi động (serve, `--provision` và kit), một dòng mỗi giá trị sai (BC-2);
+Sáu setting `GameServer:Commands:*` được kiểm khi khởi động (serve, `--provision` và kit), một dòng mỗi giá trị sai (BC-2);
 giá trị mặc định đều hợp lệ.
 
 | Giới hạn | Mặc định | Setting hay hằng số | Khoảng | Chi phí khi nâng | Khi vượt |
 | --- | --- | --- | --- | --- | --- |
 | `GameServer:Commands:ReplayWindowHours` | 24 | setting | 1..168 | receipt giữ lâu hơn (dung lượng `receipts`); retry muộn hơn vẫn replay | ngoài window: command chạy như mới, receipt cũ bị thay (mục 3) |
+| `GameServer:Commands:ReceiptRetentionHours` | `ReplayWindowHours` + 1 (25) | setting (slice 019) | ≥ `ReplayWindowHours` | receipt giữ lâu hơn (dung lượng `receipts`) | dưới `ReplayWindowHours`: startup fail; receipt đã relay hết hạn `committedAt` + giá trị này rồi bị xoá |
 | `GameServer:Commands:PerPlayerQueueLimit` | 2 | setting | 0..16 | nhiều request chờ hơn mỗi player mỗi instance (bộ nhớ, latency) | 429 `RATE_LIMITED` |
 | `GameServer:Commands:ReceiptMaxBytes` | 4096 | setting | 1112..65536, và luật chéo bên dưới | receipt lớn hơn: lưu suốt replay window, đọc ở mỗi replay | `COMMAND_OUTPUT_TOO_LARGE` part `receipt` (HTTP 200, không commit); tạo tài khoản: `INTERNAL` |
 | `GameServer:Commands:ResultCompactMaxBytes` | 512 | setting | 64..16384 | result lưu base64 trong receipt và replay byte-identical; cần `ReceiptMaxBytes` lớn hơn | `COMMAND_OUTPUT_TOO_LARGE` part `result` |

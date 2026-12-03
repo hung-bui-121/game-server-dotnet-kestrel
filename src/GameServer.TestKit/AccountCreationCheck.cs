@@ -140,8 +140,6 @@ public sealed partial class CommandContextDouble
         var inner = Inner;
         var receipt = ReceiptBuilder.Build(new ReceiptInputs(
             ReceiptId,
-            _actor.GameId,
-            _actor.EnvironmentId,
             _actor.ActorId,
             _actor.ActorType,
             _actor.PlayerId ?? string.Empty,

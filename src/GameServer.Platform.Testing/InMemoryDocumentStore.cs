@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using GameServer.Platform.Aggregates;
+using GameServer.Platform.Commands;
 using GameServer.Platform.Persistence;
 using GameServer.Time;
 
@@ -308,7 +309,11 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
-    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, CancellationToken cancellationToken)
+    /// <summary>
+    /// Like Couchbase (one CAS sub-document mutation, or a touch when nothing is left to remove): the relayed fields go and the
+    /// entry gets its expiry. A transactional commit writes no expiry here either (<see cref="TryCommit"/>).
+    /// </summary>
+    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken)
     {
         EnsureOpen();
         lock (_lock)
@@ -316,9 +321,14 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
             if (Live(receiptKey) is { } entry)
             {
                 var content = Clone(entry.Content);
-                content["outboxPending"] = false;
-                PersistOne(receiptKey, content, entry.ExpiresAt);
-                _documents[receiptKey] = new Entry(content, ++_versionSequence, entry.ExpiresAt);
+                foreach (var field in ReceiptDocument.FieldsRemovedOnRelay(entry.Content))
+                {
+                    content.Remove(field);
+                }
+
+                var expiresAt = ExpiresAt(expiry);
+                PersistOne(receiptKey, content, expiresAt);
+                _documents[receiptKey] = new Entry(content, ++_versionSequence, expiresAt);
             }
 
             return Task.CompletedTask;
@@ -368,21 +378,23 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
+    /// <summary>Live documents of a collection: an expired one is gone, as in Couchbase (slice 019: receipts expire).</summary>
     public int Count(string collection)
     {
         EnsureOpen();
         lock (_lock)
         {
-            return _documents.Keys.Count(k => k.Collection == collection);
+            return _documents.Count(d => d.Key.Collection == collection && IsLive(d.Value));
         }
     }
 
+    /// <summary>Live documents of a collection with their content; an expired one is gone, as in Couchbase.</summary>
     public IReadOnlyList<(DocumentKey Key, JsonObject Content)> All(string collection)
     {
         EnsureOpen();
         lock (_lock)
         {
-            return _documents.Where(d => d.Key.Collection == collection).Select(d => (d.Key, Clone(d.Value.Content))).ToArray();
+            return _documents.Where(d => d.Key.Collection == collection && IsLive(d.Value)).Select(d => (d.Key, Clone(d.Value.Content))).ToArray();
         }
     }
 

@@ -96,6 +96,11 @@ public sealed class CouchbaseProvisioner(
                 cancellationToken), cancellationToken);
         }
 
+        foreach (var (collection, note) in Schema.RetiredCollections().Where(r => existing.Contains(r.Collection)))
+        {
+            progress.Report(new ProvisioningItem("collection", $"{scopeName}.{collection}", ProvisioningOutcome.Unused, TimeSpan.Zero, note));
+        }
+
         // A new collection reaches the data service through the manifest a moment later (CREATE INDEX retries "keyspace not
         // found" for the query service).
         await Task.WhenAll(RequiredCollections().Select(c => StepAsync(
@@ -370,6 +375,10 @@ public sealed class CouchbaseProvisioner(
             if (value.Outcome == ProvisioningOutcome.Created)
             {
                 logger.LogInformation("Provisioned {Kind} {Name} in {ElapsedMs} ms.", value.Kind, value.Name, (long)value.Elapsed.TotalMilliseconds);
+            }
+            else if (value.Outcome == ProvisioningOutcome.Unused)
+            {
+                logger.LogInformation("{Kind} {Name} is no longer used ({Note}); it is left in place.", value.Kind, value.Name, value.Note);
             }
             else
             {

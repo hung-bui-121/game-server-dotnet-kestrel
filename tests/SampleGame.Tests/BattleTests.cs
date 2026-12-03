@@ -89,7 +89,7 @@ public sealed class BattleTests : IAsyncLifetime
         var battle = await player.BattleAsync();
         battle.ActiveBattle.ShouldBeNull();
         battle.Stats.Won.ShouldBe(1);
-        _host.Ledger(player.PlayerId).ShouldAllBe(d => d["payload"]!["sourceType"]!.GetValue<string>() == "battle");
+        _host.Ledger(player.PlayerId).ShouldAllBe(d => d["sourceType"]!.GetValue<string>() == "battle");
         _host.Ledger(player.PlayerId).Count.ShouldBe(2);
     }
 

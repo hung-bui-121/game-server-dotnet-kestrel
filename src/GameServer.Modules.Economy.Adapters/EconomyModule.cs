@@ -1,7 +1,8 @@
 using System.ComponentModel.DataAnnotations;
-using System.Text.Json.Nodes;
 using GameServer.Config;
 using GameServer.Errors;
+using GameServer.Platform.Analytics;
+using GameServer.Platform.Outbox;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Commands;
 using GameServer.Platform.Web.Endpoints;
@@ -11,19 +12,21 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Wire = GameServer.Modules.Economy.Protocol.V1;
 
 namespace GameServer.Modules.Economy;
 
 /// <summary>
 /// Framework Economy module (ECO-01..08): <c>wallet</c> and <c>inventory</c> aggregates, Resource Catalog from
-/// <c>resources.json</c>, ledger projection, external-grant claims. Other modules change resources with
-/// <see cref="EconomyOperations"/> inside their own commands. GM API: resource adjustment and ledger (GM-03, GM-06).
+/// <c>resources.json</c>, the <c>ledger</c> analytics stream (slice 019: needs active analytics outside Development/Test),
+/// external-grant claims. Other modules change resources with <see cref="EconomyOperations"/> inside their own commands.
+/// GM API: resource adjustment (GM-03).
 /// </summary>
 public sealed class EconomyModule : IGameModule, IGmApiModule
 {
     public const string AdjustRoute = EconomyRoutes.AdjustTemplate;
-    public const string LedgerRoute = EconomyRoutes.LedgerTemplate;
 
     public ModuleDescriptor Describe() => EconomyModuleDefinition.Describe();
 
@@ -37,19 +40,6 @@ public sealed class EconomyModule : IGameModule, IGmApiModule
                 : new AdjustResourceCommand(body.Resource, body.Delta, body.Reason!))
             .WithSummary("Adjust a resource balance of the player (GM-03).")
             .WithGmConfirm(GmConfirm.Typed);
-
-        routes.MapDeclared(EconomyRoutes.Ledger, async (HttpContext http, string playerId) =>
-                GmHttp.Json(await GmHttp.QueryAsync(
-                    http,
-                    EconomyOperations.LedgerCollection,
-                    "playerId",
-                    GmHttp.RequirePlayerId(playerId),
-                    "committedAtUtc",
-                    descending: true,
-                    d => d.Content)))
-            .ProducesGmPage<JsonObject>()
-            .WithSummary("List the resource ledger of a player, newest first (paged).")
-            .AsGmEndpoint(EconomyPermissions.PlayerRead);
 
         // The values AdjustResourceBody.Resource accepts ([GmOptions]); the command still checks the id against the catalog.
         routes.MapDeclared(EconomyRoutes.ResourceOptions, (HttpContext http) => GmHttp.Json(new GmOptionList(
@@ -65,6 +55,13 @@ public sealed class EconomyModule : IGameModule, IGmApiModule
     public void ConfigureServices(IServiceCollection services, ModuleContext context)
     {
         // ResourceCatalog is a declared catalog (EconomyModuleDefinition): the platform builds and registers it (FG-018).
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<AnalyticsOptions>, LedgerAnalyticsRequirement>());
+        services.AddSingleton<IOutboxConsumer>(sp => new LegacyLedgerOutboxConsumer(
+            new AnalyticsOutboxConsumer(
+                new Lazy<AnalyticsPipeline>(sp.GetRequiredService<AnalyticsPipeline>),
+                sp.GetRequiredService<AnalyticsMetrics>(),
+                sp.GetRequiredService<ILogger<AnalyticsOutboxConsumer>>()),
+            sp.GetRequiredService<ILogger<LegacyLedgerOutboxConsumer>>()));
         services.AddAggregateWireMapper<WalletState, Wire.WalletState>(EconomyAggregates.Wallet, state =>
         {
             var wire = new Wire.WalletState();

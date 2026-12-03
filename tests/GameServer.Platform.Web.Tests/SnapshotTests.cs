@@ -63,7 +63,7 @@ public sealed class SnapshotTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Owner_can_read_receipt_with_outbox_others_cannot()
+    public async Task Owner_can_read_receipt_others_cannot()
     {
         var command = await (await _player.PostProtobufAsync("/api/v1/counter/increment", new IncrementRequest { By = 2, Note = "n" }, ProtobufHttp.NewRequestId()))
             .ReadProtobufAsync<CommandResponse>();
@@ -74,8 +74,9 @@ public sealed class SnapshotTests : IAsyncLifetime
         view.Operation.ShouldBe("counter.increment");
         view.ResultCode.ShouldBe("OK");
         view.Aggregates.ShouldHaveSingleItem().NewRev.ShouldBe(1);
-        view.Outbox.ShouldHaveSingleItem().Kind.ShouldBe("counter_log");
-        view.Outbox[0].PayloadJson.ShouldContain("\"note\":\"n\"");
+
+        // The relay delivered the outbox and dropped it from the receipt (slice 019 FR-003): the view shows what is stored.
+        view.Outbox.ShouldBeEmpty();
 
         var other = await _host.PlayerClient("p2").GetAsync($"/api/v1/player/receipts/{command.ReceiptId}");
         other.StatusCode.ShouldBe(HttpStatusCode.NotFound);

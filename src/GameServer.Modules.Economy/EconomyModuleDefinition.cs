@@ -20,22 +20,14 @@ public static class EconomyModuleDefinition
         Permissions = [EconomyPermissions.ResourceAdjust, EconomyPermissions.PlayerRead, EconomyPermissions.GmAccess],
         Commands = [Command.Define<AdjustResourceCommand, AdjustResourceResult>(AdjustResourceHandler.Descriptor).HandledBy<AdjustResourceHandler>()],
         Aggregates = [EconomyAggregates.WalletDescriptor, EconomyAggregates.InventoryDescriptor],
-        Collections =
-        [
-            // Financial records are kept with the player id anonymized (PRIV-01, CMD-09).
-            new CollectionSpec(
-                EconomyOperations.LedgerCollection,
-                [new IndexSpec("ix_ledger_player", "playerId, committedAtUtc DESC, META().id DESC")],
-                Deletion: DeletionTreatment.Anonymize),
-            new CollectionSpec(EconomyOperations.ClaimCollection, Deletion: DeletionTreatment.Anonymize),
-        ],
+        // The ledger is the analytics event EconomyAnalytics.Ledger, not a collection (slice 019 FR-011).
+        Collections = [new CollectionSpec(EconomyOperations.ClaimCollection, Deletion: DeletionTreatment.Anonymize)],
         ErrorCodes = EconomyErrors.All,
-        OutboxProjections = [new OutboxProjection(EconomyOperations.LedgerKind, EconomyOperations.LedgerCollection)],
         Routes = EconomyRoutes.All,
     };
 }
 
-/// <summary>Development cheat (OPS-09): grants a resource; still ledgered with <c>sourceType = cheat</c>.</summary>
+/// <summary>Development cheat (OPS-09): grants a resource; still recorded in the ledger stream with <c>sourceType = cheat</c>.</summary>
 public sealed record CheatGrantCommand(string Resource, long Quantity);
 
 public sealed record CheatGrantResult(long BalanceAfter);

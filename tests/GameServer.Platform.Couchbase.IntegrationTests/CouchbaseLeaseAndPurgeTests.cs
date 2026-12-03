@@ -64,8 +64,11 @@ public sealed class CouchbaseLeaseAndPurgeTests(CouchbaseGameFixture fixture) : 
 
     private sealed record Leaver(string PlayerId, string LocalId, byte[] Secret, string Pgs, string Token);
 
-    /// <summary>What the player left in the retained collections before the purge (SC-003); <c>FirstReceipt</c> by key order.</summary>
-    private sealed record Footprint(int Receipts, int Ledger, string LedgerSums, int Audits, int CounterLog, int Claims, string FirstReceipt);
+    /// <summary>
+    /// What the player left in the retained collections before the purge (SC-003); <c>FirstReceipt</c> by key order. The ledger
+    /// is an analytics stream since slice 019: nothing of it is in the database.
+    /// </summary>
+    private sealed record Footprint(int Receipts, int Audits, int CounterLog, int Claims, string FirstReceipt);
 
     private Task<CouchbaseGameHost> StartHostAsync(Action<Dictionary<string, string?>>? settings = null)
     {
@@ -77,6 +80,9 @@ public sealed class CouchbaseLeaseAndPurgeTests(CouchbaseGameFixture fixture) : 
             {
                 // Sessions outlive the grace period, so the purge itself must remove them.
                 s["Identity:SessionSlidingDays"] = "60";
+
+                // Receipts too (slice 019 FR-001), so the purge still anonymizes them.
+                s["GameServer:Commands:ReceiptRetentionHours"] = "1440";
                 settings?.Invoke(s);
             });
     }
@@ -222,7 +228,7 @@ public sealed class CouchbaseLeaseAndPurgeTests(CouchbaseGameFixture fixture) : 
         var watch = System.Diagnostics.Stopwatch.StartNew();
         (await RunPurgeAsync(host)).ShouldBe(JobRunResult.Completed);
         TestContext.Current.TestOutputHelper?.WriteLine(
-            $"Purge run of one player ({before.Receipts} receipts, {before.Ledger} ledger entries): {watch.ElapsedMilliseconds} ms");
+            $"Purge run of one player ({before.Receipts} receipts): {watch.ElapsedMilliseconds} ms");
 
         await ShouldBePurgedAsync(host, leaver, before);
 
@@ -474,7 +480,7 @@ public sealed class CouchbaseLeaseAndPurgeTests(CouchbaseGameFixture fixture) : 
             .Where(d => d.Treatment is DeletionTreatment.Anonymize or DeletionTreatment.Remove && !d.IsPlayerAggregate)
             .ToArray();
         targets.Select(t => t.Collection).ShouldBe(
-            ["receipts", "gm_audit", "identities", "sessions", "ledger", "extref_claims", "counter_log"],
+            ["receipts", "gm_audit", "identities", "sessions", "extref_claims", "counter_log"],
             ignoreOrder: true);
 
         foreach (var target in targets)
@@ -643,16 +649,8 @@ public sealed class CouchbaseLeaseAndPurgeTests(CouchbaseGameFixture fixture) : 
     private async Task<Footprint> MeasureAsync(string playerId)
     {
         var receipts = await OwnedWithIdsAsync(ReceiptDocument.Collection, playerId);
-        var ledger = await OwnedAsync(EconomyOperations.LedgerCollection, playerId);
-        var sums = string.Join(
-            ",",
-            ledger.GroupBy(d => d["payload"]!["resource"]!.GetValue<string>())
-                .OrderBy(g => g.Key, StringComparer.Ordinal)
-                .Select(g => $"{g.Key}={g.Sum(d => d["payload"]!["delta"]!.GetValue<long>())}"));
         return new Footprint(
             receipts.Count,
-            ledger.Count,
-            sums,
             (await OwnedAsync(GmModule.AuditCollection, playerId)).Count,
             (await OwnedAsync(Sample.Counter.CounterModuleDefinition.LogCollection, playerId)).Count,
             (await OwnedAsync(EconomyOperations.ClaimCollection, playerId)).Count,
@@ -663,7 +661,6 @@ public sealed class CouchbaseLeaseAndPurgeTests(CouchbaseGameFixture fixture) : 
     private async Task<string> ShouldBePurgedAsync(CouchbaseGameHost host, Leaver leaver, Footprint before)
     {
         before.Receipts.ShouldBeGreaterThan(5);
-        before.Ledger.ShouldBeGreaterThan(0);
         before.Audits.ShouldBe(1);
         before.CounterLog.ShouldBeGreaterThan(0);
         before.Claims.ShouldBe(1);

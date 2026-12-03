@@ -14,8 +14,9 @@ public sealed class OutboxTests : IDisposable
 
     public void Dispose() => _metrics.Dispose();
 
+    /// <summary>A relayed receipt has no <c>outboxPending</c> field left (slice 019 FR-003).</summary>
     private static bool Pending(RunnerHarness h, string receiptId) =>
-        h.Store.Peek(ReceiptDocument.KeyFor(receiptId))!["outboxPending"]!.GetValue<bool>();
+        h.Store.Peek(ReceiptDocument.KeyFor(receiptId))!["outboxPending"]?.GetValue<bool>() == true;
 
     [Fact]
     public async Task Inline_relay_projects_entries_and_clears_pending()
@@ -57,7 +58,7 @@ public sealed class OutboxTests : IDisposable
         using var h = new RunnerHarness();
         var execution = await h.RunAsync(IncrementHandler.Operation, new IncrementCommand(2, null));
         var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
-        var receipt = ReceiptDocument.FromJson(h.Store.Peek(key)!);
+        var receipt = ReceiptDocument.FromJson(key, h.Store.Peek(key)!);
 
         (await h.Relay.TryRelayAsync(key, receipt, CancellationToken.None)).ShouldBeTrue();
         (await h.Relay.TryRelayAsync(key, receipt, CancellationToken.None)).ShouldBeTrue();
@@ -81,11 +82,14 @@ public sealed class OutboxTests : IDisposable
     {
         using var h = new RunnerHarness();
 
+        // This harness's meter only: other classes relay probe_log without a consumer in parallel (ReceiptRetentionTests).
+        using var metrics = new MetricCollector(h.Metrics);
+
         // probe_log has no consumer: relay fails, command still commits.
         var execution = await h.RunAsync("probe.outboxflood", 10);
 
         execution.Code.ShouldBe(CoreErrorCodes.Ok);
         Pending(h, execution.ReceiptId!).ShouldBeTrue();
-        _metrics.Sum("outbox_relay_inline_failures_total", "kind", "probe_log").ShouldBe(1);
+        metrics.Sum("outbox_relay_inline_failures_total", "kind", "probe_log").ShouldBe(1);
     }
 }

@@ -76,7 +76,7 @@ public sealed class GmLookupTests : IAsyncLifetime
     public async Task Lists_require_a_page_size_of_1_to_200(string query)
     {
         var gm = await _host.GmClientAsync("support");
-        foreach (var list in new[] { "ledger", "receipts", "audit" })
+        foreach (var list in new[] { "receipts", "audit" })
         {
             var problem = await gm.GetAsync($"/gm/v1/players/{_playerId}/{list}{query}").ShouldBeAsync(400);
             problem["code"]!.GetValue<string>().ShouldBe("BAD_REQUEST");
@@ -87,26 +87,28 @@ public sealed class GmLookupTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Ledger_cursor_walk_returns_every_entry_once_newest_first()
+    public async Task Receipt_cursor_walk_returns_every_receipt_once()
     {
+        // Slice 019 FR-011: the ledger is an analytics stream; the GM ledger list went with its collection.
         var gm = await _host.GmClientAsync("support");
-        var deltas = new List<long>();
+        var receiptIds = new List<string>();
         string? cursor = null;
         var pages = 0;
         do
         {
-            var url = $"/gm/v1/players/{_playerId}/ledger?pageSize=2" + (cursor is null ? string.Empty : "&cursor=" + Uri.EscapeDataString(cursor));
+            var url = $"/gm/v1/players/{_playerId}/receipts?pageSize=2" + (cursor is null ? string.Empty : "&cursor=" + Uri.EscapeDataString(cursor));
             var page = await gm.GetAsync(url).ShouldBeAsync(200);
             page["items"]!.AsArray().Count.ShouldBeLessThanOrEqualTo(2);
-            deltas.AddRange(page["items"]!.AsArray().Select(i => i!["payload"]!["delta"]!.GetValue<long>()));
+            receiptIds.AddRange(page["items"]!.AsArray().Select(i => i!["receiptId"]!.GetValue<string>()));
             cursor = page["nextCursor"]?.GetValue<string>();
             pages++;
         }
         while (cursor is not null);
 
         pages.ShouldBe(3);
-        deltas.ShouldBe([5, 4, 3, 2, 1]);
-        await gm.GetAsync($"/gm/v1/players/{_playerId}/ledger?pageSize=2&cursor=garbage!").ShouldBeAsync(400);
+        receiptIds.Count.ShouldBe(5);
+        receiptIds.Distinct().Count().ShouldBe(5);
+        await gm.GetAsync($"/gm/v1/players/{_playerId}/receipts?pageSize=2&cursor=garbage!").ShouldBeAsync(400);
     }
 
     [Fact]

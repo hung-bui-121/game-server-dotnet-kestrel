@@ -70,12 +70,12 @@ public sealed partial class ReceiptParityTests
             services: s => s.AddSingleton(behaviour));
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
         login.IsNewPlayer.ShouldBeTrue();
-        var receipt = host.Store.All(ReceiptDocument.Collection).Select(d => d.Content)
-            .Single(r => r["playerId"]!.GetValue<string>() == login.PlayerId && r["operation"]!.GetValue<string>() == AccountCreation.Operation);
+        var (key, receipt) = host.Store.All(ReceiptDocument.Collection)
+            .Single(d => d.Content["playerId"]!.GetValue<string>() == login.PlayerId && d.Content["operation"]!.GetValue<string>() == AccountCreation.Operation);
         var stored = ReceiptDocument.SizeOf(receipt);
 
         var context = CommandContextDouble.ForAccountInitializer(StartingStateModule.InitializerName, new StartingStateModule(), new EconomyModule());
-        Configure(context, host, receipt, new ActorContext(login.PlayerId, ActorType.System, login.PlayerId, Text(receipt, "gameId"), Text(receipt, "environmentId"), new HashSet<string>(), Text(receipt, "correlationId")));
+        Configure(context, host, ReceiptDocument.FromJson(key, receipt), ActorType.System);
         var initializer = ActivatorUtilities.CreateInstance<StartingStateInitializer>(host.Services);
         (await initializer.InitializeAsync(context)).ShouldBeNull();
 
@@ -100,12 +100,12 @@ public sealed partial class ReceiptParityTests
         });
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
         login.IsNewPlayer.ShouldBeTrue();
-        var receipt = host.Store.All(ReceiptDocument.Collection).Select(d => d.Content)
-            .Single(r => r["playerId"]!.GetValue<string>() == login.PlayerId && r["operation"]!.GetValue<string>() == AccountCreation.Operation);
+        var (key, receipt) = host.Store.All(ReceiptDocument.Collection)
+            .Single(d => d.Content["playerId"]!.GetValue<string>() == login.PlayerId && d.Content["operation"]!.GetValue<string>() == AccountCreation.Operation);
         var stored = ReceiptDocument.SizeOf(receipt);
 
         var context = CommandContextDouble.ForAccountInitializer(SampleAccountInitializer.Name, new EconomyModule(), new SampleGameModule());
-        Configure(context, host, receipt, new ActorContext(login.PlayerId, ActorType.System, login.PlayerId, Text(receipt, "gameId"), Text(receipt, "environmentId"), new HashSet<string>(), Text(receipt, "correlationId")));
+        Configure(context, host, ReceiptDocument.FromJson(key, receipt), ActorType.System);
         var initializer = ActivatorUtilities.CreateInstance<SampleAccountInitializer>(host.Services);
         (await initializer.InitializeAsync(context)).ShouldBeNull();
 
@@ -145,7 +145,7 @@ public sealed partial class ReceiptParityTests
         var response = await send();
         response.Code.ShouldBe("OK");
         var receipt = host.Store.Peek(ReceiptDocument.KeyFor(response.ReceiptId)).ShouldNotBeNull();
-        var run = new Run(receipt, before, response.Result.ToByteArray(), ReceiptDocument.SizeOf(receipt), 0);
+        var run = new Run(ReceiptDocument.FromJson(ReceiptDocument.KeyFor(response.ReceiptId), receipt), before, response.Result.ToByteArray(), ReceiptDocument.SizeOf(receipt), 0);
         return run with { Measured = await MeasureDoubleAsync(host, player.PlayerId, operation, request, run, host.Services.GetRequiredService<IGameConfig>()) };
     }
 
@@ -158,13 +158,9 @@ public sealed partial class ReceiptParityTests
         Run run,
         IGameConfig config)
     {
-        var receipt = run.Receipt;
         var context = CommandContextDouble.Create(operation, new IdentityModule(), new EconomyModule(), new IapModule(), new SampleGameModule(), new CounterModule());
-        Configure(
-            context,
-            host,
-            receipt,
-            new ActorContext(playerId, ActorType.Player, playerId, Text(receipt, "gameId"), Text(receipt, "environmentId"), new HashSet<string>(), Text(receipt, "correlationId")));
+        run.Receipt.PlayerId.ShouldBe(playerId);
+        Configure(context, host, run.Receipt, ActorType.Player);
         context.WithConfig(config);
         foreach (var loaded in run.Before.Values.Where(l => l.Document is not null))
         {
@@ -177,14 +173,22 @@ public sealed partial class ReceiptParityTests
         return MeasuredBytes(context.CheckCommit(outcome, _ => run.Result));
     }
 
-    private static void Configure(CommandContextDouble context, TestHost host, System.Text.Json.Nodes.JsonObject receipt, ActorContext actor) =>
+    /// <summary>
+    /// The double with the inputs of the stored receipt: its player as actor of <paramref name="actorType"/>, the host's game and
+    /// environment (slice 019: no longer stored), the correlation id (stored only when it differs from the request id), request and
+    /// receipt id (the key), config and commit time.
+    /// </summary>
+    private static void Configure(CommandContextDouble context, TestHost host, ReceiptDocument receipt, ActorType actorType)
+    {
+        var options = host.Services.GetRequiredService<GameServer.Platform.GameServerOptions>();
         context
-            .WithActor(actor)
-            .WithRequestId(Text(receipt, "requestId"))
-            .WithReceiptId(Text(receipt, "receiptId"))
+            .WithActor(new ActorContext(receipt.PlayerId, actorType, receipt.PlayerId, options.GameId, options.EnvironmentId, new HashSet<string>(), receipt.EffectiveCorrelationId))
+            .WithRequestId(receipt.RequestId)
+            .WithReceiptId(receipt.ReceiptId)
             .WithConfig(host.Services.GetRequiredService<IGameConfig>())
-            .At(DateTimeOffset.Parse(Text(receipt, "committedAtUtc"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal))
+            .At(receipt.CommittedAt)
             .WithCommandSettings(new CommandSettings { ReceiptMaxBytes = 1, ResultCompactMaxBytes = 16 * 1024 });
+    }
 
     private static void SeedAt(CommandContextDouble context, LoadedAggregate loaded) =>
         typeof(CommandContextDouble).GetMethods()
@@ -217,13 +221,11 @@ public sealed partial class ReceiptParityTests
         return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
     }
 
-    private static string Text(System.Text.Json.Nodes.JsonObject receipt, string name) => receipt[name]!.GetValue<string>();
-
     [GeneratedRegex(@"receipt would be (\d+) bytes")]
     private static partial Regex ReceiptBytes();
 
     /// <summary>One command through the host: its stored receipt, the state before it, the encoded result and both sizes.</summary>
-    private sealed record Run(System.Text.Json.Nodes.JsonObject Receipt, Dictionary<string, LoadedAggregate> Before, byte[] Result, int Stored, int Measured);
+    private sealed record Run(ReceiptDocument Receipt, Dictionary<string, LoadedAggregate> Before, byte[] Result, int Stored, int Measured);
 
     /// <summary>The host's config with a longer version label (everything else the same).</summary>
     private sealed class LongerVersionConfig(IGameConfig inner, string suffix) : IGameConfig

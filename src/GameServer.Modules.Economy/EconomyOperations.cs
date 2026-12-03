@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using GameServer.Analytics;
 using GameServer.Commands;
 using GameServer.Errors;
 
@@ -7,14 +8,13 @@ namespace GameServer.Modules.Economy;
 
 /// <summary>
 /// The only way to change resources (ECO-01): operations on the command's <see cref="ICommandContext"/>, so the change,
-/// its ledger entry (outbox) and the receipt commit in one transaction (ECO-04, ECO-06). The calling command must
+/// its <see cref="EconomyAnalytics.Ledger"/> analytics event (outbox) and the receipt commit in one transaction (ECO-04, ECO-06,
+/// slice 019 FR-010). The calling command must
 /// declare <c>wallet</c> and/or <c>inventory</c> in Touches. A non-null return is a business error: the handler should
 /// reject the command, which rolls everything back.
 /// </summary>
 public static class EconomyOperations
 {
-    public const string LedgerKind = "ledger";
-    public const string LedgerCollection = "ledger";
     public const string ClaimCollection = "extref_claims";
 
     /// <summary>
@@ -106,15 +106,7 @@ public static class EconomyOperations
         }
 
         var actor = context.Actor;
-        context.AddOutbox(LedgerKind, new LedgerEntry(
-            actor.PlayerId ?? string.Empty,
-            actor.ActorId,
-            source.SourceType,
-            resource,
-            delta,
-            next,
-            source.ExternalReference,
-            source.OrderId));
+        context.AddAnalyticsEvent(EconomyAnalytics.Ledger, EconomyAnalytics.Fields(actor.PlayerId, actor.ActorId, source, resource, delta, next));
         return null;
     }
 

@@ -1074,6 +1074,7 @@
           "gm"
         ],
         "summary": "List a player\u0027s command receipts, newest first (paged).",
+        "description": "Receipts cover recent commands only: a receipt expires GameServer:Commands:ReceiptRetentionHours (default ReplayWindowHours \u002B 1) after its commit once its outbox is relayed; a pending or dead-lettered receipt stays until it is relayed or handled.",
         "operationId": "gm.player_receipts",
         "parameters": [
           {
@@ -1196,6 +1197,7 @@
           "gm"
         ],
         "summary": "Show one command receipt.",
+        "description": "The receipt as stored, with its id. Receipts cover recent commands only: a receipt expires GameServer:Commands:ReceiptRetentionHours (default ReplayWindowHours \u002B 1) after its commit once its outbox is relayed; a pending or dead-lettered receipt stays until it is relayed or handled.",
         "operationId": "gm.receipt",
         "parameters": [
           {
@@ -1505,67 +1507,6 @@
         "x-gm-operation": "economy.adjust",
         "x-gm-target": "player",
         "x-gm-confirm": "typed"
-      }
-    },
-    "/gm/v1/players/{playerId}/ledger": {
-      "get": {
-        "tags": [
-          "economy"
-        ],
-        "summary": "List the resource ledger of a player, newest first (paged).",
-        "operationId": "economy.ledger",
-        "parameters": [
-          {
-            "name": "playerId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "pattern": "^[A-Za-z0-9_-]{1,64}$",
-              "type": "string"
-            }
-          },
-          {
-            "name": "pageSize",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer",
-              "format": "int32"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GmPageOfJsonObject"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Problem Details (application/problem\u002Bjson) with \u0060code\u0060 and \u0060codeNumber\u0060 from the error-code catalog."
-          },
-          "5XX": {
-            "description": "Problem Details; \u0060retryable\u0060 tells whether the same request may be retried."
-          }
-        },
-        "x-gm-permission": "player.read",
-        "x-gm-csrf": false,
-        "x-gm-kind": "query",
-        "x-gm-target": "player",
-        "x-gm-paged": true
       }
     },
     "/gm/v1/economy/resources": {

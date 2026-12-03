@@ -156,6 +156,24 @@ public sealed class GameServerCommandLineTests
         output.ShouldContain("provision: done: 2 created, 2 present");
     }
 
+    /// <summary>Slice 019 T015 (FR-014): a collection the deployment no longer declares is reported, never dropped.</summary>
+    [Fact]
+    public async Task An_unused_collection_is_its_own_line_and_counted_in_the_summary()
+    {
+        var provisioner = new FakeProvisioner(
+            new("scope", "g_test", ProvisioningOutcome.AlreadyPresent, TimeSpan.Zero),
+            new("collection", "g_test.receipts", ProvisioningOutcome.AlreadyPresent, TimeSpan.Zero),
+            new("collection", "g_test.ledger", ProvisioningOutcome.Unused, TimeSpan.Zero, "since slice 019 the economy ledger is the analytics event 'ledger'"));
+
+        var (code, output, error) = await ProvisionAsync(provisioner);
+
+        code.ShouldBe(HostExitCodes.Ok, error);
+        output.ShouldContain(
+            "provision: collection g_test.ledger unused (since slice 019 the economy ledger is the analytics event 'ledger'): left in place, " +
+            "drop it once its data is no longer needed");
+        output.ShouldContain("provision: done: 0 created, 2 present, 1 unused");
+    }
+
     [Fact]
     public async Task A_provisioning_failure_exits_2_with_the_failed_item()
     {

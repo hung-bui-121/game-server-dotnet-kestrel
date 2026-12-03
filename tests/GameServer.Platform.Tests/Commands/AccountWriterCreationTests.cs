@@ -81,7 +81,8 @@ public sealed class AccountWriterCreationTests
 
         result.Created.ShouldBeTrue();
         result.CreationReceiptId.ShouldNotBeNull();
-        var receipt = ReceiptDocument.FromJson(f.H.Store.Peek(ReceiptDocument.KeyFor(result.CreationReceiptId))!);
+        var receiptKey = ReceiptDocument.KeyFor(result.CreationReceiptId);
+        var receipt = ReceiptDocument.FromJson(receiptKey, f.H.Store.Peek(receiptKey)!);
         Guid.TryParseExact(receipt.RequestId, "D", out _).ShouldBeTrue();
         receipt.RequestId.ShouldBe(receipt.RequestId.ToLowerInvariant());
         receipt.ReceiptId.ShouldBe(ReceiptIds.Compute(PlayerId, PlayerId, AccountCreation.Operation, receipt.RequestId));
@@ -188,7 +189,7 @@ public sealed class AccountWriterCreationTests
     [InlineData(Failure.UndeclaredClaimCollection)]
     public async Task A_failing_initializer_creates_nothing_is_reported_once_and_the_next_login_creates(Failure failure)
     {
-        using var f = new Fixture(receiptMaxBytes: failure == Failure.ReceiptTooLarge ? 1112 : null);
+        using var f = new Fixture(receiptMaxBytes: failure == Failure.ReceiptTooLarge ? 1110 : null);
         var (initializer, result, line) = Arrange(f, failure);
 
         var ex = await Should.ThrowAsync<GameServerException>(f.LoginAsync);
@@ -382,8 +383,8 @@ public sealed class AccountWriterCreationTests
                 };
                 return ("*", "rule", actual => Prefix +
                     $"Command 'identity.create_account (initializer seed.first, seed.second)' receipt would be {Between(actual, "receipt would be ", " bytes")} bytes; " +
-                    "ReceiptMaxBytes is 1112: the account writer refuses the creation and the login answers INTERNAL. " +
-                    "Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes." + Suffix);
+                    "ReceiptMaxBytes is 1110: the account writer refuses the creation and the login answers INTERNAL. " +
+                    "Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes." + Suffix);
         }
     }
 
@@ -405,7 +406,7 @@ public sealed class AccountWriterCreationTests
                 {
                     if (receiptMaxBytes is { } max)
                     {
-                        // The smallest receipt limit the settings rule allows (T050): 4 * ceil(64 / 3) + 1024 = 1112.
+                        // The smallest receipt limit the settings rule allows (T050): ceil(4 * 64 / 3) + 1024 = 1110 (unpadded base64url, slice 019).
                         o.Commands.ResultCompactMaxBytes = 64;
                         o.Commands.ReceiptMaxBytes = max;
                     }

@@ -79,7 +79,7 @@ public sealed class DevProfileFlavorMatrixTests
 
         var ledger = host.Ledger("p1");
         ledger.Count.ShouldBe(2);
-        ledger.ShouldAllBe(entry => entry["payload"]!["sourceType"]!.GetValue<string>() == CheatGrantHandler.SourceType);
+        ledger.ShouldAllBe(entry => entry["sourceType"]!.GetValue<string>() == CheatGrantHandler.SourceType);
     }
 
     [Theory]

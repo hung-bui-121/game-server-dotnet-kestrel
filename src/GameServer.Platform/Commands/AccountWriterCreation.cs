@@ -203,8 +203,6 @@ internal sealed partial class AccountWriter
 
         var receipt = ReceiptBuilder.Build(new ReceiptInputs(
             run.ReceiptId,
-            _options.GameId,
-            _options.EnvironmentId,
             actor.ActorId,
             actor.ActorType,
             run.PlayerId,

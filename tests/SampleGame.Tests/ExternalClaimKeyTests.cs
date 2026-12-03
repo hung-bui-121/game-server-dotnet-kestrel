@@ -55,7 +55,7 @@ public sealed class ExternalClaimKeyTests
     }
 
     [Fact]
-    public async Task A_300_character_google_token_is_granted_once_under_its_hashed_claim_and_the_ledger_keeps_the_token()
+    public async Task A_300_character_google_token_is_granted_once_under_its_hashed_claim_and_the_ledger_names_its_transaction()
     {
         await using var host = await GameHttp.StartGameAsync();
         var (player, _) = await host.NewPlayerAsync();
@@ -67,7 +67,10 @@ public sealed class ExternalClaimKeyTests
 
         host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, Hashed(reference))).ShouldNotBeNull();
         host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, GooglePrefix + reference)).ShouldBeNull();
-        host.Ledger(player.PlayerId).ShouldHaveSingleItem()["payload"]!["externalReference"]!.GetValue<string>().ShouldBe(reference);
+        // Slice 019: the ledger record is analytics, so it carries the transaction id (a digest without order id), never the token.
+        var ledgerReference = host.Ledger(player.PlayerId).ShouldHaveSingleItem()["externalReference"]!.GetValue<string>();
+        ledgerReference.ShouldStartWith("google:h:");
+        ledgerReference.ShouldNotContain(reference);
         (await player.WalletAsync()).Balances["gem"].ShouldBe(100);
     }
 }

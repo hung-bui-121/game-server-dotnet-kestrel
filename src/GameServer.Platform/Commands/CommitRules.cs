@@ -176,7 +176,7 @@ internal static class CommitRules
                 receiptBytes,
                 settings.ReceiptMaxBytes,
                 $"Command '{operation}' receipt would be {receiptBytes} bytes; ReceiptMaxBytes is {settings.ReceiptMaxBytes}: {consequence}. " +
-                "Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes.")
+                "Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes.")
             : null;
 
     /// <summary>Value of the <c>part</c> detail of <c>COMMAND_OUTPUT_TOO_LARGE</c> for the receipt.</summary>

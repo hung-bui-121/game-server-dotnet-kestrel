@@ -69,7 +69,13 @@ public static class PurgeRewrites
         receipt["resultCompact"] = string.Empty;
         receipt["bodyHash"] = string.Empty;
         receipt["requestId"] = string.Empty;
-        receipt["correlationId"] = string.Empty;
+
+        // Slice 019 FR-002: a correlation id equal to the request id is not stored and reads as the (now cleared) request id.
+        if (receipt.ContainsKey("correlationId"))
+        {
+            receipt["correlationId"] = string.Empty;
+        }
+
         if (receipt["outbox"] is JsonArray outbox)
         {
             foreach (var entry in outbox.OfType<JsonObject>().Where(e => IsString(e["kind"], AuditExtensions.OutboxKind)))

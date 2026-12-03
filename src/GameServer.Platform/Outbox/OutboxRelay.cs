@@ -35,19 +35,33 @@ public sealed class ProjectionOutboxConsumer(string kind, string collection, ITr
     }
 }
 
-/// <summary>Relays the outbox of a committed receipt (JOB-02). Best effort: failures leave the receipt pending for the sweeper.</summary>
+/// <summary>
+/// Relays the outbox of a committed receipt (JOB-02) and finishes the receipt (slice 019 FR-003): with every entry delivered it
+/// drops the outbox and sets the receipt expiry. Best effort: failures leave the receipt pending for the sweeper.
+/// </summary>
 public interface IOutboxRelay
 {
-    /// <summary>Returns true when every entry was delivered and the receipt was marked relayed.</summary>
+    /// <summary>Returns true when every entry was delivered (none is fine) and the receipt was marked relayed.</summary>
     Task<bool> TryRelayAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Finishes an already relayed receipt again without delivering anything: a transactional rewrite (the account purge's
+    /// anonymization) drops the document expiry, and a <c>v0.7.0</c> receipt still holds its delivered outbox. Best effort:
+    /// returns false and logs when the store refused.
+    /// </summary>
+    Task<bool> TryRefinishAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken);
 }
 
 public sealed class OutboxRelay : IOutboxRelay
 {
+    /// <summary>Smallest expiry the stores are given (Couchbase counts expiry in whole seconds; 0 would mean "never").</summary>
+    private static readonly TimeSpan MinimumExpiry = TimeSpan.FromSeconds(1);
+
     private readonly Dictionary<string, IOutboxConsumer> _consumers = new(StringComparer.Ordinal);
     private readonly ITransactionalDocumentStore _store;
     private readonly IClock _clock;
     private readonly OutboxSettings _settings;
+    private readonly TimeSpan _retention;
     private readonly PlatformMetrics _metrics;
     private readonly ILogger<OutboxRelay> _logger;
 
@@ -63,6 +77,7 @@ public sealed class OutboxRelay : IOutboxRelay
         _store = store;
         _clock = clock;
         _settings = options.Outbox;
+        _retention = TimeSpan.FromHours(options.Commands.EffectiveReceiptRetentionHours);
         _metrics = metrics;
         _logger = logger;
         foreach (var projection in registry.OutboxProjections)
@@ -116,7 +131,7 @@ public sealed class OutboxRelay : IOutboxRelay
 
         try
         {
-            await _store.MarkOutboxRelayedAsync(receiptKey, cancellationToken);
+            await _store.MarkOutboxRelayedAsync(receiptKey, RemainingRetention(receipt), cancellationToken);
             return true;
         }
         catch (Exception ex)
@@ -125,6 +140,31 @@ public sealed class OutboxRelay : IOutboxRelay
             _logger.LogWarning(ex, "Could not mark receipt {ReceiptId} relayed; the sweeper will retry.", receipt.ReceiptId);
             return false;
         }
+    }
+
+    public async Task<bool> TryRefinishAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _store.MarkOutboxRelayedAsync(receiptKey, RemainingRetention(receipt), cancellationToken);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _metrics.OutboxRelayFailed("mark_relayed");
+            _logger.LogError(ex, "Could not set the expiry of rewritten receipt {ReceiptId} again; it stays until removed by hand.", receipt.ReceiptId);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Expiry of a finished receipt: <c>committedAt + ReceiptRetentionHours</c>, as the time left from now (FR-001). A receipt
+    /// relayed after its retention (sweeper after an outage) still gets <see cref="MinimumExpiry"/>, never "no expiry".
+    /// </summary>
+    private TimeSpan RemainingRetention(ReceiptDocument receipt)
+    {
+        var remaining = receipt.CommittedAt + _retention - _clock.UtcNow;
+        return remaining < MinimumExpiry ? MinimumExpiry : remaining;
     }
 
     /// <summary>Exponential backoff per receipt so failing receipts never block newer ones (review M1).</summary>

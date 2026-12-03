@@ -16,8 +16,6 @@ namespace GameServer.Platform.Commands;
 /// <param name="ClaimKeys">Claim markers reserved by the run, in reservation order.</param>
 internal readonly record struct ReceiptInputs(
     string ReceiptId,
-    string GameId,
-    string EnvironmentId,
     string ActorId,
     ActorType ActorType,
     string PlayerId,
@@ -34,17 +32,14 @@ internal readonly record struct ReceiptInputs(
     string CorrelationId,
     DateTimeOffset CommittedAt);
 
-/// <summary>The one definition of a receipt's content (CMD-03), shared by the runner and the test kit (SC-005).</summary>
+/// <summary>The one definition of a receipt's content (CMD-03, slice 019 FR-002), shared by the runner and the test kit (SC-005).</summary>
 internal static class ReceiptBuilder
 {
     internal static ReceiptDocument Build(in ReceiptInputs inputs)
     {
-        var outbox = inputs.Outbox.ToList();
         return new ReceiptDocument
         {
             ReceiptId = inputs.ReceiptId,
-            GameId = inputs.GameId,
-            EnvironmentId = inputs.EnvironmentId,
             ActorId = inputs.ActorId,
             ActorType = inputs.ActorType switch
             {
@@ -57,15 +52,17 @@ internal static class ReceiptBuilder
             RequestId = inputs.RequestId,
             BodyHash = inputs.BodyHash,
             ResultCode = inputs.ResultCode.Name,
-            ResultCompact = Convert.ToBase64String(inputs.ResultCompact),
+            ResultCompact = ReceiptResultEncoding.Encode(inputs.ResultCompact),
             ConfigVersion = inputs.ConfigVersion,
             SchemaVersions = inputs.SchemaAggregates.ToDictionary(a => a.AggregateId, a => a.SchemaVersion, StringComparer.Ordinal),
             Aggregates = inputs.Aggregates.ToList(),
             ClaimKeys = inputs.ClaimKeys.Select(k => $"{k.Collection}/{k.Key}").ToList(),
             CommittedAtUtc = AggregateDocumentSerializer.FormatTime(inputs.CommittedAt),
-            Outbox = outbox,
-            OutboxPending = outbox.Count > 0,
-            CorrelationId = inputs.CorrelationId,
+            CorrelationId = inputs.CorrelationId == inputs.RequestId ? null : inputs.CorrelationId,
+            Outbox = inputs.Outbox.ToList(),
+
+            // Every receipt, with or without entries, is finished by the relay, which sets its expiry (FR-004, research R1).
+            OutboxPending = true,
         };
     }
 }

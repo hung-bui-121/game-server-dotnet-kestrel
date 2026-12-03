@@ -175,9 +175,11 @@ public sealed class PendingCommandEndToEndTests : IAsyncLifetime
         _harness.Host.Store.All(ReceiptDocument.Collection).Select(d => d.Content)
             .Count(r => r["playerId"]!.GetValue<string>() == playerId && r["operation"]!.GetValue<string>() == "shop.buy");
 
+    /// <summary>The receipt id is the key, not a stored field (slice 019 FR-002).</summary>
     private string ReceiptOf(string playerId) =>
-        _harness.Host.Store.All(ReceiptDocument.Collection).Select(d => d.Content)
-            .Single(r => r["playerId"]!.GetValue<string>() == playerId && r["operation"]!.GetValue<string>() == "shop.buy")["receiptId"]!.GetValue<string>();
+        _harness.Host.Store.All(ReceiptDocument.Collection)
+            .Single(d => d.Content["playerId"]!.GetValue<string>() == playerId && d.Content["operation"]!.GetValue<string>() == "shop.buy")
+            .Key.Key[ReceiptDocument.KeyPrefix.Length..];
 
     private long Gold(string playerId) => _harness.Host.LedgerSum(playerId, "gold");
 }

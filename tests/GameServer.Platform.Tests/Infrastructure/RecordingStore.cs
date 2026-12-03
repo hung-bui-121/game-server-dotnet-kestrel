@@ -47,8 +47,8 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
     public Task<bool> InsertIfAbsentAsync(DocumentKey key, JsonObject content, CancellationToken cancellationToken) =>
         inner.InsertIfAbsentAsync(key, content, cancellationToken);
 
-    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, CancellationToken cancellationToken) =>
-        inner.MarkOutboxRelayedAsync(receiptKey, cancellationToken);
+    public Task MarkOutboxRelayedAsync(DocumentKey receiptKey, TimeSpan expiry, CancellationToken cancellationToken) =>
+        inner.MarkOutboxRelayedAsync(receiptKey, expiry, cancellationToken);
 
     public Task MarkOutboxFailedAsync(DocumentKey receiptKey, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken cancellationToken) =>
         inner.MarkOutboxFailedAsync(receiptKey, attempts, nextAttemptAt, deadLetter, cancellationToken);

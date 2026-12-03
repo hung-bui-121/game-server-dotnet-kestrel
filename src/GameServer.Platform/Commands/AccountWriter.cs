@@ -286,7 +286,8 @@ internal sealed partial class AccountWriter : IAccountWriter
         if (attempt.Receipt is { } receipt)
         {
             _metrics.ReceiptWritten(attempt.ReceiptSize);
-            if (receipt.Outbox.Count > 0 && _options.Outbox.InlineRelayEnabled)
+            // Also without entries: the relay finishes every receipt and sets its expiry (slice 019 FR-004).
+            if (_options.Outbox.InlineRelayEnabled)
             {
                 await _relay.TryRelayAsync(ReceiptDocument.KeyFor(receipt.ReceiptId), receipt, CancellationToken.None);
             }

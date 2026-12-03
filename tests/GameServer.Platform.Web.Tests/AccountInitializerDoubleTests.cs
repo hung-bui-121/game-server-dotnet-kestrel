@@ -1,5 +1,6 @@
 using System.Net;
 using GameServer.Actors;
+using GameServer.Analytics;
 using GameServer.Config;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Identity;
@@ -37,7 +38,7 @@ public sealed class AccountInitializerDoubleTests
         ctx.ReceiptId.ShouldBe(ReceiptIds.Compute(ctx.Actor.ActorId, ctx.Actor.PlayerId!, AccountCreation.Operation, "00000000-0000-4000-8000-000000000001"));
         ctx.Written<WalletState>(EconomyAggregates.Wallet)!.Balances["gold"].ShouldBe(100);
         ctx.Written<StarterState>(StartingStateAggregates.Starter)!.Value.ShouldBe(100);
-        ctx.Outbox.Select(e => e.Kind).ShouldBe([EconomyOperations.LedgerKind]);
+        ctx.Outbox.Select(e => e.Kind).ShouldBe([AnalyticsOutbox.Kind]);
         ctx.CheckAccountCreation().ShouldBeEmpty();
     }
 
@@ -103,15 +104,15 @@ public sealed class AccountInitializerDoubleTests
     [Fact]
     public async Task The_kits_creation_receipt_line_names_the_logins_answer()
     {
-        var ctx = Double().WithCommandSettings(new CommandSettings { ReceiptMaxBytes = 1112, ResultCompactMaxBytes = 64 });
+        var ctx = Double().WithCommandSettings(new CommandSettings { ReceiptMaxBytes = 1110, ResultCompactMaxBytes = 64 });
 
         (await new StartingStateInitializer(StartingStateBehaviour.FloodOutbox(40), Resources).InitializeAsync(ctx)).ShouldBeNull();
 
         var line = ctx.CheckAccountCreation().ShouldHaveSingleItem();
         line.ShouldStartWith("Command 'identity.create_account (initializer test.starting_state)' receipt would be ");
         line.ShouldEndWith(
-            " bytes; ReceiptMaxBytes is 1112: the account writer refuses the creation and the login answers INTERNAL. " +
-            "Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes.");
+            " bytes; ReceiptMaxBytes is 1110: the account writer refuses the creation and the login answers INTERNAL. " +
+            "Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes.");
     }
 
     /// <summary>T082 round 2 (creation aggregate-size line): like the receipt line, it says what the login answers.</summary>

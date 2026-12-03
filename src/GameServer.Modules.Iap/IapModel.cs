@@ -11,7 +11,7 @@ namespace GameServer.Modules.Iap;
 /// <param name="Store">"google" or "apple".</param>
 /// <param name="ProductId">Store product id.</param>
 /// <param name="ExternalReference">Google purchaseToken / Apple transactionId (IAP-02).</param>
-/// <param name="OrderId">Store order id, kept in the ledger (may be empty for test purchases).</param>
+/// <param name="OrderId">Store order id, kept in the ledger and payment records (may be empty for test purchases).</param>
 /// <param name="Reason">Why the purchase is invalid (logs only).</param>
 public sealed record VerifiedPurchase(bool Valid, string Store, string ProductId, string ExternalReference, string? OrderId, string? Reason)
 {
@@ -99,7 +99,12 @@ public sealed class IapPurchaseHandler(IapCatalog catalog, ResourceCatalog resou
             return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.AlreadyGranted);
         }
 
-        var source = new LedgerSource(LedgerSourceType, purchase.ExternalReference, purchase.OrderId);
+        // The ledger is an analytics stream (slice 019 FR-010) and analytics never carries a purchase token (LOG-05): the ledger
+        // references the purchase by the transaction id of its payment record, the claim above keeps the store reference.
+        var source = new LedgerSource(
+            LedgerSourceType,
+            IapAnalytics.TransactionId(purchase),
+            string.IsNullOrEmpty(purchase.OrderId) ? null : purchase.OrderId);
         foreach (var grant in grants)
         {
             if (EconomyOperations.Grant(context, resources, grant.Resource, grant.Quantity, source) is { } error)

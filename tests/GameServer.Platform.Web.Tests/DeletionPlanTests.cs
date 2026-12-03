@@ -42,7 +42,6 @@ public sealed class DeletionPlanTests
             ["leases"] = DeletionTreatment.NoPlayerData,
             ["identities"] = DeletionTreatment.Remove,
             ["sessions"] = DeletionTreatment.Remove,
-            ["ledger"] = DeletionTreatment.Anonymize,
             ["extref_claims"] = DeletionTreatment.Anonymize,
             ["counter_log"] = DeletionTreatment.Anonymize,
             ["gm_staff"] = DeletionTreatment.NoPlayerData,

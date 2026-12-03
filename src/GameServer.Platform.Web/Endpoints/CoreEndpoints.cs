@@ -104,7 +104,7 @@ internal static class CoreEndpoints
                     Operation = receipt.Operation,
                     RequestId = receipt.RequestId,
                     ResultCode = receipt.ResultCode,
-                    Result = ByteString.FromBase64(receipt.ResultCompact),
+                    Result = ByteString.CopyFrom(ReceiptResultEncoding.Decode(receipt.ResultCompact)),
                     ConfigVersion = receipt.ConfigVersion,
                     CommittedAtUtcMs = receipt.CommittedAt.ToUnixTimeMilliseconds(),
                     ServerTimeUtcMs = services.GetRequiredService<IClock>().UtcNow.ToUnixTimeMilliseconds(),

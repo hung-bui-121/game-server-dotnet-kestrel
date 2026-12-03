@@ -63,9 +63,9 @@ public sealed class AnalyticsSeamTests
         custom["userID"]!.GetValue<string>().ShouldBe(player.PlayerId);
         custom["level"]!.GetValue<int>().ShouldBe(3);
 
-        // payment, login, resume and the custom event: the same bytes in both sinks.
+        // the purchase's ledger record, payment, login, resume and the custom event: the same bytes in both sinks.
         host.Analytics.Records.Select(r => r["event"]!.GetValue<string>() + "/" + (r["source"]?.GetValue<string>() ?? "-")).Order()
-            .ShouldBe(["login/login", "login/resume", "payment/-", "test_event/-"]);
+            .ShouldBe(["ledger/-", "login/login", "login/resume", "payment/-", "test_event/-"]);
         second.Lines.ShouldBe(host.Analytics.Lines);
     }
 

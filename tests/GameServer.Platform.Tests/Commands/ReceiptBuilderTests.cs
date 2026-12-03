@@ -18,14 +18,13 @@ public sealed class ReceiptBuilderTests : IDisposable
     private const string RequestId = "00000000-0000-4000-8000-0000000000aa";
 
     /// <summary>
-    /// Field order of a receipt document before this slice (ReceiptDocument declaration order; the computed
-    /// <c>committedAt</c> is serialized too, last).
+    /// Field order of a receipt as committed (slice 019 FR-002: no receipt id, game, environment or computed time; the correlation
+    /// id because it differs from the request id here; relay fields only after a failure).
     /// </summary>
     private static readonly string[] FieldOrder =
     [
-        "receiptId", "gameId", "environmentId", "actorId", "actorType", "playerId", "operation", "requestId", "bodyHash", "resultCode",
-        "resultCompact", "configVersion", "schemaVersions", "aggregates", "claimKeys", "committedAtUtc", "outbox", "outboxPending",
-        "correlationId", "outboxAttempts", "outboxNextAttemptAtUtc", "outboxDeadLetter", "committedAt",
+        "actorId", "actorType", "playerId", "operation", "requestId", "bodyHash", "resultCode", "resultCompact", "configVersion",
+        "schemaVersions", "aggregates", "claimKeys", "committedAtUtc", "correlationId", "outbox", "outboxPending",
     ];
 
     // Inline relay off: the stored receipt keeps outboxPending as committed (the relay would rewrite it after the commit).
@@ -43,7 +42,7 @@ public sealed class ReceiptBuilderTests : IDisposable
     public async Task The_stored_receipt_equals_the_builder_output_byte_for_byte(string operation, string body)
     {
         var stored = await RunAndReadReceiptAsync(operation, body);
-        var committed = ReceiptDocument.FromJson(stored);
+        var committed = ReceiptDocument.FromJson(Key(operation), stored);
 
         var built = ReceiptBuilder.Build(Inputs(operation, body, committed)).ToJson();
 
@@ -56,17 +55,21 @@ public sealed class ReceiptBuilderTests : IDisposable
     [Fact]
     public async Task The_three_commands_record_what_they_did()
     {
-        var nochange = ReceiptDocument.FromJson(await RunAndReadReceiptAsync("probe.nochange", "{}"));
+        var nochange = ReceiptDocument.FromJson(Key("probe.nochange"), await RunAndReadReceiptAsync("probe.nochange", "{}"));
         nochange.Aggregates.ShouldBeEmpty();
         nochange.SchemaVersions.Keys.ShouldBe(["counter"]);
 
-        var claim = ReceiptDocument.FromJson(await RunAndReadReceiptAsync("probe.claim", """{"Key":"gift-1","RejectAfterClaim":false}"""));
+        var claim = ReceiptDocument.FromJson(Key("probe.claim"), await RunAndReadReceiptAsync("probe.claim", """{"Key":"gift-1","RejectAfterClaim":false}"""));
         claim.Aggregates.ShouldBe([new ReceiptAggregate("probe", 1)]);
         claim.ClaimKeys.ShouldHaveSingleItem().ShouldStartWith("probe_claims/");
 
-        var outbox = ReceiptDocument.FromJson(await RunAndReadReceiptAsync("probe.outboxflood", "3"));
+        var outbox = ReceiptDocument.FromJson(Key("probe.outboxflood"), await RunAndReadReceiptAsync("probe.outboxflood", "3"));
         outbox.Outbox.ShouldHaveSingleItem().Kind.ShouldBe("probe_log");
         outbox.OutboxPending.ShouldBeTrue();
+
+        // Every receipt is committed pending, also without entries: the relay finishes it and sets its expiry (slice 019 FR-004).
+        nochange.OutboxPending.ShouldBeTrue();
+        nochange.Outbox.ShouldBeEmpty();
     }
 
     public void Dispose() => _h.Dispose();
@@ -85,8 +88,6 @@ public sealed class ReceiptBuilderTests : IDisposable
         var actor = RunnerHarness.Player("p1");
         return new ReceiptInputs(
             ReceiptIds.Compute(actor.ActorId, "p1", operation, RequestId),
-            _h.Options.GameId,
-            _h.Options.EnvironmentId,
             actor.ActorId,
             actor.ActorType,
             "p1",
@@ -103,6 +104,9 @@ public sealed class ReceiptBuilderTests : IDisposable
             actor.CorrelationId,
             _h.Clock.UtcNow);
     }
+
+    private static DocumentKey Key(string operation) =>
+        ReceiptDocument.KeyFor(ReceiptIds.Compute(RunnerHarness.Player("p1").ActorId, "p1", operation, RequestId));
 
     private static string Serialize(JsonObject json) => json.ToJsonString(GameServerJson.Options);
 }
