@@ -23,7 +23,7 @@ holds 017 + 018 (GM) without a tag: the round's tag carries them too.
 
 | # | Slice | FG | Status |
 | --- | --- | --- | --- |
-| 019 | storage-footprint (E) | FG-050, FG-051, FG-052, FG-053, FG-040, FG-017 audit part | IN PROGRESS: spec `9a31602`; B sessions `0b33a8e`, A receipts+ledger `4500ef4`, merged `321f28e` (3073 tests, 0 fail in-memory; Couchbase NOT run — no Couchbase on this machine, owner installing 2026-12-03); next: C envelope+compact, GM ledger tab/LoadTest follow-up, D docs+measurement, review |
+| 019 | storage-footprint (E) | FG-050, FG-051, FG-052, FG-053, FG-040, FG-017 audit part | CODE DONE, review r3 running: spec `9a31602`; A/B/C/D + GM ledger tab/LoadTest merged; review r1 CONDITIONAL (7M+6m, fixed 4c1831f..cdecf03), r2 CONDITIONAL (1M session-token regression + 5m, fixed 247f126..43b0751: HMAC self-authenticating tokens). 3163 tests 0 fail in-memory + File. Footprint sample account 17988 B → 6276 B → 1182 B after expiry. **Gate before tag: Couchbase runs** (no Couchbase on this machine; owner installing 2026-12-03) — list in `release-notes-draft.md` + tasks.md (receipt expiry 5 tests, 12003 mapping, sessions, provisioning, EXPLAIN, footprint, full suite, LoadTest p99). Not merged to main yet |
 | 020 | query-route (F) | FG-048, FG-014, FG-047c | — |
 | 021 | ops-devtools (G) | FG-039 (security), FG-037, FG-038, FG-009, FG-005, FG-008 | — |
 | 022 | sdk-testkit (H) | FG-033, FG-034, FG-032, FG-035, FG-036, FG-031 | — |
