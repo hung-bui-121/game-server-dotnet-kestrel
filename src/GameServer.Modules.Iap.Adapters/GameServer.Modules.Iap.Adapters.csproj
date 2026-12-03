@@ -13,4 +13,8 @@
   <ItemGroup>
     <Protobuf Include="Protos\iap.proto" GrpcServices="None" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- FakeStoreReceiptVerifier's constructor is internal (slice 023 FR-023): only the framework's own tests build one. -->
+    <InternalsVisibleTo Include="SampleGame.Tests" />
+  </ItemGroup>
 </Project>

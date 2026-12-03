@@ -5,15 +5,21 @@ namespace GameServer.Modules.Iap;
 /// <c>valid:{reference}</c> → valid purchase with that external reference (order <c>GPA.{reference}</c>);
 /// <c>noorder:{reference}</c> → valid purchase without an order id (exercises the Google <c>google:h:</c> transaction id);
 /// <c>unavailable</c> → transient store failure; anything else → invalid receipt. Every valid result is a test purchase
-/// (<see cref="VerifiedPurchase.IsTest"/> true) without a store purchase time.
+/// (<see cref="VerifiedPurchase.IsTest"/> true) without a store purchase time. Only the module builds it (internal constructor, slice
+/// 023 FR-023), and only where <see cref="IapOptions.AllowsFakeVerifier"/>; a game reaches it through <see cref="IStoreReceiptVerifiers"/>.
 /// </summary>
-public sealed class FakeStoreReceiptVerifier(string store) : IStoreReceiptVerifier
+public sealed class FakeStoreReceiptVerifier : IStoreReceiptVerifier
 {
     public const string ValidPrefix = "valid:";
     public const string NoOrderPrefix = "noorder:";
     public const string UnavailablePayload = "unavailable";
 
-    public string Store { get; } = store;
+    internal FakeStoreReceiptVerifier(string store)
+    {
+        Store = store;
+    }
+
+    public string Store { get; }
 
     public Task<VerifiedPurchase> VerifyAsync(string productId, string receiptPayload, CancellationToken cancellationToken)
     {

@@ -1,3 +1,5 @@
+using GameServer.Platform;
+
 namespace GameServer.Modules.Iap;
 
 /// <summary>IAP settings (section <c>Iap</c>). Secrets (Google service account key) come from the secret provider (OPS-08).</summary>
@@ -10,6 +12,23 @@ public sealed class IapOptions
     /// Defaults to true there and false elsewhere.
     /// </summary>
     public bool? UseFakeVerifier { get; set; }
+
+    /// <summary>
+    /// Where the fake verifiers may serve: <see cref="GameServerOptions.AllowsDevelopmentTools"/> (Development/Test). Never widened by
+    /// <c>GameServer:Staging:AllowCheatModule</c> (slice 021): Staging always verifies with the stores.
+    /// </summary>
+    public static bool AllowsFakeVerifier(GameServerOptions gameServer)
+    {
+        ArgumentNullException.ThrowIfNull(gameServer);
+        return gameServer.AllowsDevelopmentTools;
+    }
+
+    /// <summary>
+    /// The one fake/real rule of the module (slice 023 FR-037): <see cref="UseFakeVerifier"/> when set, else
+    /// <see cref="AllowsFakeVerifier"/>. The startup validator and <see cref="IStoreReceiptVerifiers"/> both call it; a fake answer
+    /// outside <see cref="AllowsFakeVerifier"/> fails the start.
+    /// </summary>
+    public bool UsesFakeVerifier(GameServerOptions gameServer) => UseFakeVerifier ?? AllowsFakeVerifier(gameServer);
 
     public AppleOptions Apple { get; set; } = new();
 

@@ -38,7 +38,7 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
         // IapCatalog is a declared catalog (IapModuleDefinition): the platform builds and registers it (FG-018).
         services.AddHttpClient(GooglePlayReceiptVerifier.HttpClientName, (sp, client) =>
             client.Timeout = TimeSpan.FromSeconds(sp.GetRequiredService<IOptions<IapOptions>>().Value.StoreTimeoutSeconds));
-        services.AddSingleton<StoreVerifiers>();
+        services.AddSingleton<IStoreReceiptVerifiers, StoreVerifiers>();
         services.TryAddSingleton<IapMetrics>();
         services.TryAddSingleton<IIapReporter, IapReporter>();
         services.AddAggregateWireMapper<IapState, Wire.IapState>(IapAggregates.Iap, IapWireMapping.State);
@@ -62,24 +62,14 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
             .WithSummary("Discard a parked purchase of the player after refunding it in the store console (grants nothing).")
             .WithGmConfirm(GmConfirm.Typed);
 
-    private static async Task<IapPurchaseCommand> VerifyAsync(Wire.IapPurchaseRequest request, HttpContext http)
-    {
-        if (string.IsNullOrEmpty(request.ProductId) || request.ProductId.Length > 128 || string.IsNullOrEmpty(request.ReceiptPayload))
-        {
-            throw new GameServerException(CoreErrorCodes.BadRequest, "product_id and receipt_payload are required.");
-        }
-
-        var verifier = http.RequestServices.GetRequiredService<StoreVerifiers>().Find(request.Store)
-            ?? throw new GameServerException(CoreErrorCodes.BadRequest, $"Unknown store '{request.Store}'.");
-        try
-        {
-            return new IapPurchaseCommand(await verifier.VerifyAsync(request.ProductId, request.ReceiptPayload, http.RequestAborted));
-        }
-        catch (StoreUnavailableException ex)
-        {
-            throw new GameServerException(IapErrors.StoreUnavailable, ex.Message, ex) { RetryAfterMs = 2000 };
-        }
-    }
+    /// <summary>The <c>toDomainAsync</c> of the purchase route: verification before the runner (IAP-01, slice 022).</summary>
+    private static async Task<IapPurchaseCommand> VerifyAsync(Wire.IapPurchaseRequest request, HttpContext http) =>
+        new(await IapVerification.VerifyAsync(
+            http.RequestServices.GetRequiredService<IStoreReceiptVerifiers>(),
+            request.Store,
+            request.ProductId,
+            request.ReceiptPayload,
+            http.RequestAborted));
 }
 
 /// <summary>
@@ -88,15 +78,19 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
 /// </summary>
 public sealed record DiscardParkedBody([property: Required] string? ParkedId, string? Reason) : IGmCommandBody;
 
-/// <summary>Resolves the verifier per store: fakes in Development/Test (default there), real adapters elsewhere.</summary>
-internal sealed class StoreVerifiers : IDisposable
+/// <summary>
+/// <see cref="IStoreReceiptVerifiers"/> of the module: fakes where <see cref="IapOptions.UsesFakeVerifier"/> is true (Development/Test,
+/// the default there), the real adapters elsewhere. A fake outside <see cref="IapOptions.AllowsFakeVerifier"/> is refused here too,
+/// besides the startup validator (FR-021).
+/// </summary>
+internal sealed class StoreVerifiers : IStoreReceiptVerifiers, IDisposable
 {
     private readonly Dictionary<string, IStoreReceiptVerifier> _verifiers = new(StringComparer.Ordinal);
 
     public StoreVerifiers(IServiceProvider services, IOptions<IapOptions> options, GameServerOptions gameServer)
     {
-        var useFake = options.Value.UseFakeVerifier ?? gameServer.AllowsDevelopmentTools;
-        if (useFake && !gameServer.AllowsDevelopmentTools)
+        var useFake = options.Value.UsesFakeVerifier(gameServer);
+        if (useFake && !IapOptions.AllowsFakeVerifier(gameServer))
         {
             throw new GameServerStartupException(
                 $"[module iap] Iap:UseFakeVerifier is true in '{gameServer.DeploymentEnvironment}'. Fix: configure the Apple/Google verifiers (IAP-01).");
@@ -109,7 +103,14 @@ internal sealed class StoreVerifiers : IDisposable
         {
             _verifiers[verifier.Store] = verifier;
         }
+
+        UsesFakeVerifiers = useFake;
+        Stores = [.. _verifiers.Keys.Order(StringComparer.Ordinal)];
     }
+
+    public IReadOnlyCollection<string> Stores { get; }
+
+    public bool UsesFakeVerifiers { get; }
 
     public IStoreReceiptVerifier? Find(string store) => _verifiers.GetValueOrDefault(store);
 

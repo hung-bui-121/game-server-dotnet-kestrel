@@ -2413,3 +2413,13 @@ answer (`OK`, `PURCHASE_PARKED`) and for `ALREADY_GRANTED`, false for every reje
 A parked purchase is never delivered automatically. Keep UX rules that avoid parking (for example hide "Remove Ads" once owned); a
 second Remove Ads bought with a new token parks and becomes a support case (refund in the store console, then GM
 `iap.discard_parked`, PCR iap "Quy trình support").
+
+### 17.2 A game route that verifies a purchase
+
+Resolve `IStoreReceiptVerifiers` (registered by `IapModule`; fakes only in Development/Test, real Google/Apple verifiers elsewhere,
+also in Staging with `GameServer:Staging:AllowCheatModule`) and call `IapVerification.VerifyAsync` in the `toDomainAsync` of
+`MapPlayerCommand`, never in a handler: the helper answers `BAD_REQUEST` and `STORE_UNAVAILABLE` (503, `retry_after_ms` 2000) exactly
+like the framework's purchase route, and both mean "nothing committed" only because the runner has not started. The rule itself is
+public: `iapOptions.UsesFakeVerifier(gameServerOptions)` (`UseFakeVerifier ?? IapOptions.AllowsFakeVerifier(gameServerOptions)`), so
+a host check needs no copy of it. `FakeStoreReceiptVerifier` can no longer be constructed outside the framework. PCR iap "Verifier"
+has the recipe.

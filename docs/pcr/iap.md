@@ -56,6 +56,31 @@ app; App Store không có acknowledge và không tự hoàn tiền: `finish()` c
 | Apple JWS | Staging/Production | ES256, chuỗi `x5c` tới `Iap:Apple:RootCertificateBase64` (Apple Root CA G3), OID Apple, `bundleId`, `productId`, `environment` (Production chỉ nhận Production), không `revocationDate` — [VERIFY] V21 |
 | Google Play | Staging/Production | service account JWT → token (cache), `purchases.products.get`, `purchaseState = 0`, test purchase bị từ chối ở Production — [VERIFY] V20; timeout `Iap:StoreTimeoutSeconds` = 10 s |
 
+**Lựa chọn verifier là public (slice 023 — FG-044, FR-020..FR-025).**
+
+| Phần | Project | Ý nghĩa |
+| --- | --- | --- |
+| `IStoreReceiptVerifiers` | business (`GameServer.Modules.Iap`) | singleton do `IapModule` đăng ký: `Find(store)`, `Stores` (`apple`, `google`), `UsesFakeVerifiers`. Implementation `StoreVerifiers` internal; endpoint `iap.purchase` dùng nó |
+| `iapOptions.UsesFakeVerifier(GameServerOptions)` | adapter (`IapOptions`) | luật duy nhất: `UseFakeVerifier ?? IapOptions.AllowsFakeVerifier(gameServer)`; validator và `StoreVerifiers` cùng gọi |
+| `IapOptions.AllowsFakeVerifier(GameServerOptions)` | adapter | = `AllowsDevelopmentTools` (Development/Test); **không** mở rộng bởi `GameServer:Staging:AllowCheatModule` (slice 021): Staging luôn dùng store thật, `Iap:UseFakeVerifier=true` ở Staging làm start fail (test `StoreVerifierChoiceTests`) |
+| `FakeStoreReceiptVerifier` | adapter | constructor **internal** (BC-4); hằng payload vẫn public. Chỉ module tạo, chỉ ở Development/Test |
+| `IapVerification.VerifyAsync(verifiers, store, productId, receiptPayload, ct)` | business | `BAD_REQUEST` (product id rỗng / > 128, payload rỗng, store lạ) và `StoreUnavailableException` → `STORE_UNAVAILABLE` 503 với `retry_after_ms` = `IapVerification.StoreRetryAfterMs` (2000), y như route purchase (route gọi chính hàm này) |
+
+**Route game tự verify** (ví dụ `tests/SampleGame.Tests/StoreVerifierChoiceTests.cs`, `VerifyProbeModule`): gọi helper **chỉ trong
+`toDomainAsync`** của `MapPlayerCommand` — trước runner — để `STORE_UNAVAILABLE` vẫn nghĩa là "không commit gì" (slice 022):
+
+```csharp
+routes.MapPlayerCommand<IapPurchaseRequest, MyCommand, MyResult>(
+    MyRoutes.Redeem,
+    async (request, http) => new MyCommand(await IapVerification.VerifyAsync(
+        http.RequestServices.GetRequiredService<IStoreReceiptVerifiers>(),
+        request.Store, request.ProductId, request.ReceiptPayload, http.RequestAborted)),
+    MyWire.ToWire);
+```
+
+Không gọi helper trong handler (I/O trong transaction, và `STORE_UNAVAILABLE` sau khi đã có thể commit sẽ sai nghĩa). Nơi duy nhất
+ném `STORE_UNAVAILABLE` trong `src/` là `IapVerification` (grep, slice 023 T025).
+
 ## Kiểm khi khởi động (slice 011, T055)
 
 `IapOptionsValidator` (`ValidateOnStart`, gộp vào báo cáo khởi động duy nhất; chế độ `--provision` không chạy):

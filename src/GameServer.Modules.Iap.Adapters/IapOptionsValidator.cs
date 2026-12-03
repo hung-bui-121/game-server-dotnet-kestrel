@@ -19,10 +19,9 @@ internal sealed class IapOptionsValidator(GameServerOptions gameServer) : IValid
     {
         ArgumentNullException.ThrowIfNull(options);
         var errors = new List<string>();
-        var useFake = options.UseFakeVerifier ?? gameServer.AllowsDevelopmentTools;
-        if (useFake)
+        if (options.UsesFakeVerifier(gameServer))
         {
-            if (!gameServer.AllowsDevelopmentTools)
+            if (!IapOptions.AllowsFakeVerifier(gameServer))
             {
                 errors.Add(
                     $"{Prefix}Iap:UseFakeVerifier is true in '{gameServer.DeploymentEnvironment}'. Fix: remove it and configure the Apple/Google " +

@@ -112,26 +112,59 @@ SampleGame, Client and Architecture tests green.
 
 ## Phase 2 — Public verifier choice (US3, FG-044)
 
-- [ ] T020 `IapOptions.UsesFakeVerifier(GameServerOptions)` public static (FR-037); `StoreVerifiers` and `IapOptionsValidator`
+- [x] T020 `IapOptions.UsesFakeVerifier(GameServerOptions)` public static (FR-037); `StoreVerifiers` and `IapOptionsValidator`
   call it (no other copy of the rule; grep `AllowsDevelopmentTools` in `GameServer.Modules.Iap.Adapters` = the method only).
   Done when: `IapStartupValidationTests` green unchanged.
-- [ ] T021 `IStoreReceiptVerifiers` public (business project) + internal implementation registered as singleton; endpoint uses
+  — Deviation: `UsesFakeVerifier(GameServerOptions)` is an **instance** method of `IapOptions` (the rule reads this instance's
+  `UseFakeVerifier`; a static one-argument method cannot), plus public static `IapOptions.AllowsFakeVerifier(GameServerOptions)`
+  (= `AllowsDevelopmentTools`) for the construction-time and validator refusals. grep `AllowsDevelopmentTools` in the adapter: the
+  body of `AllowsFakeVerifier` and its XML doc only. `IapStartupValidationTests` green unchanged.
+- [x] T021 `IStoreReceiptVerifiers` public (business project) + internal implementation registered as singleton; endpoint uses
   it (FR-020, FR-021). Done when: a test resolves it from a Development host (`UsesFakeVerifiers` true, `Stores` = google, apple)
   and from a Staging host with secrets (`StagingSecrets`) (false).
-- [ ] T022 Staging rule test (FR-022): Staging + `GameServer:Staging:AllowCheatModule=true`: unset → real; `=true` → the existing
+  — `src/GameServer.Modules.Iap/IapVerification.cs`; `StoreVerifiers : IStoreReceiptVerifiers` registered with
+  `AddSingleton<IStoreReceiptVerifiers, StoreVerifiers>()` (the container disposes it). `Stores` is ordinal (`apple`, `google`).
+  Tests `StoreVerifierChoiceTests` (Development: fakes; Staging with and without the cheat switch: `GooglePlayReceiptVerifier`,
+  `AppleJwsReceiptVerifier`).
+- [x] T022 Staging rule test (FR-022): Staging + `GameServer:Staging:AllowCheatModule=true`: unset → real; `=true` → the existing
   startup line. Done when: green (extends `StagingCheatSwitchTests` or `IapStartupValidationTests`).
-- [ ] T023 `FakeStoreReceiptVerifier` constructor internal (FR-023); `InternalsVisibleTo` for the framework test projects that
+  — in `StoreVerifierChoiceTests` (new file next to both): switch on + unset → real verifiers and `AllowsDevProfile` true; switch on
+  + `Iap:UseFakeVerifier=true` → exactly the existing `[module iap] Iap:UseFakeVerifier is true in 'Staging'. …` line; a truth table
+  of the rule (Development/Test/Staging/Production × unset/true/false).
+- [x] T023 `FakeStoreReceiptVerifier` constructor internal (FR-023); `InternalsVisibleTo` for the framework test projects that
   build it. Done when: build green; `StoreVerifierTests.Fake_verifier_…` green.
-- [ ] T024 `IapVerification.VerifyAsync` (FR-024): argument checks and 503 mapping moved from `IapModule.VerifyAsync`
+  — `InternalsVisibleTo SampleGame.Tests` (the only test project that builds one); constants stay public.
+- [x] T024 `IapVerification.VerifyAsync` (FR-024): argument checks and 503 mapping moved from `IapModule.VerifyAsync`
   (`IapModule.cs:48-65`) into it; the endpoint calls it. Test: a test-only game route mapped with `MapPlayerCommand(…,
   toDomainAsync)` using the helper answers 503 `STORE_UNAVAILABLE` with `retry_after_ms` 2000 on payload `unavailable`, and
   `BAD_REQUEST` for an unknown store. Done when: green; `IapTests.Store_outage_…` and `Unknown_store_is_400` unchanged.
-- [ ] T025 022 classification re-check (FR-025): `STORE_UNAVAILABLE` is thrown only in `IapVerification` (grep in `src/`), which
+  — business project (it needs Core only); `IapVerification.StoreRetryAfterMs` = 2000; the module's `toDomainAsync` is one call
+  to it. Test module `VerifyProbeModule` (`probe.verify`, `POST /api/v1/probe/verify`, reuses the IAP wire messages): 503 with
+  `retry_after_ms` 2000 equal to the purchase route's, 400 for an unknown store, an empty and a 129-character product id, OK for a
+  valid payload. `IapTests` unchanged and green.
+- [x] T025 022 classification re-check (FR-025): `STORE_UNAVAILABLE` is thrown only in `IapVerification` (grep in `src/`), which
   only `toDomainAsync` paths call; record the throw site here. Done when: `LoginCommitSemanticsTests` green unchanged.
-- [ ] T026 Docs (FR-026): PCR `iap` "Verifier" (public pieces, game route recipe, "before the runner" rule), consumer guide IAP
+  — grep `IapErrors.StoreUnavailable` in `src/`: the declaration (`IapModel.cs:70`) and the one throw
+  `src/GameServer.Modules.Iap/IapVerification.cs:58`; its only caller in `src/` is `IapModule.VerifyAsync`, the purchase route's
+  `toDomainAsync`. `LoginCommitSemanticsTests` green unchanged.
+- [x] T026 Docs (FR-026): PCR `iap` "Verifier" (public pieces, game route recipe, "before the runner" rule), consumer guide IAP
   section. Done when: both name `IStoreReceiptVerifiers` and the rule method.
+  — PCR iap "Lựa chọn verifier là public" (table + recipe + the throw-site rule); consumer guide §17.2.
+
+Checkpoint 2 result: in-memory 3601 / 3467 / 133 skipped with 1 failure not related to IAP (see "Flaky tests seen"), File 3601 /
+3468 / 133 / 0 failed; SampleGame.Tests alone 3 × green.
 
 Checkpoint 2: commit `feat(iap): public verifier choice and verification helper (FG-044)`; SampleGame, Platform.Web, Client tests green.
+
+## Flaky tests seen during the slice (not changed: outside the slice)
+
+- `SampleGame.Tests.AnalyticsContractTests.The_guides_rules_give_ul_per_local_month_and_active_days_per_player` — failed once in a
+  full in-memory run at checkpoint 2 (timing test: `DeliveryTimeoutMs` 50 and a slow sink), green in every other run; the message
+  of that run was not captured (the summary filter dropped it).
+- `SampleGame.Tests.ShopTests.Two_concurrent_purchases_on_two_instances_with_funds_for_one` — failed 2 of 3 repeated full in-memory
+  runs at checkpoint 2: `Shouldly.ShouldAssertException : first.LedgerSum(player.PlayerId, "gold") should be 0L but was 60L`
+  (`ShopTests.cs:104`). Cause: the test sums the ledger of the `first` host only, but the purchase that wins the race may run on
+  `other`, whose analytics sink then holds the −60 record; the assertion holds only when `first` wins.
 
 ## Phase 3 — Google service-account key file (US4, FG-045)
 
