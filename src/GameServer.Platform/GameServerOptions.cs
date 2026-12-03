@@ -157,6 +157,9 @@ public sealed class CommandSettings
     internal const int MinMaxAggregatesPerGame = 1;
     internal const int MaxMaxAggregatesPerGame = 16;
 
+    /// <summary>One year: receipts are for replay, not history (slice 019 FR-001, review r1 m1).</summary>
+    internal const int MaxReceiptRetentionHours = 8760;
+
     /// <summary>
     /// Receipt bytes besides the encoded result that the largest allowed result must leave room for: every other field of a
     /// receipt at commit, with an empty outbox (slice 019 FR-005; the test kit measures the outbox on top, CMD-03).
@@ -174,8 +177,9 @@ public sealed class CommandSettings
 
     /// <summary>
     /// <c>GameServer:Commands:ReceiptRetentionHours</c> (slice 019 FR-001): a receipt expires this long after its commit, once
-    /// the relay delivered its outbox. Unset = <see cref="ReplayWindowHours"/> + 1 (a margin for clock skew between instances);
-    /// a value below <see cref="ReplayWindowHours"/> fails startup, since a receipt must outlive the window that replays it.
+    /// the relay delivered its outbox. Unset = <see cref="ReplayWindowHours"/> + 1 (a margin for clock skew between instances).
+    /// A value not above <see cref="ReplayWindowHours"/> fails startup, since a receipt must outlive the window that replays it by
+    /// that margin, and so does one above <see cref="MaxReceiptRetentionHours"/> (review r1 m1).
     /// </summary>
     public int? ReceiptRetentionHours { get; set; }
 
@@ -208,11 +212,12 @@ public sealed class CommandSettings
         AddRange(lines, nameof(ReceiptMaxBytes), ReceiptMaxBytes, MinReceiptMaxBytes, MaxReceiptMaxBytes, "CMD-03");
         AddRange(lines, nameof(ResultCompactMaxBytes), ResultCompactMaxBytes, MinResultCompactMaxBytes, MaxResultCompactMaxBytes, "CMD-03");
 
-        if (ReceiptRetentionHours is { } retention && retention < ReplayWindowHours)
+        if (ReceiptRetentionHours is { } retention && (retention <= ReplayWindowHours || retention > MaxReceiptRetentionHours))
         {
             lines.Add(
-                $"[deployment] GameServer:Commands:ReceiptRetentionHours is {retention}, below ReplayWindowHours {ReplayWindowHours}: a receipt would " +
-                $"expire while a resend must still replay it. Fix: set it to at least {ReplayWindowHours} (default ReplayWindowHours + 1) or leave it unset.");
+                $"[deployment] GameServer:Commands:ReceiptRetentionHours is {retention}; allowed {ReplayWindowHours + 1}..{MaxReceiptRetentionHours}: a " +
+                "receipt must outlive the replay window by a margin for clock skew between instances, and it is no history (FR-001). " +
+                "Fix: set it in that range or leave it unset (ReplayWindowHours + 1).");
         }
 
         // The largest allowed result must fit its own receipt: stored as unpadded base64url, which JSON never escapes (FG-040).

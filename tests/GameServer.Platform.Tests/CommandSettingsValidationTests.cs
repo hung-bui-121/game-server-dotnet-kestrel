@@ -131,17 +131,27 @@ public sealed class CommandSettingsValidationTests
         new CommandSettings { ReplayWindowHours = 48, ReceiptRetentionHours = 72 }.EffectiveReceiptRetentionHours.ShouldBe(72);
     }
 
-    /// <summary>Slice 019 FR-001: a retention shorter than the replay window would lose receipts a resend must still replay.</summary>
-    [Fact]
-    public void A_receipt_retention_below_the_replay_window_is_one_line()
-    {
-        new CommandSettings { ReceiptRetentionHours = 24 }.Validate().ShouldBeEmpty();
-        new CommandSettings { ReceiptRetentionHours = 23 }.Validate().ShouldBe(
+    /// <summary>
+    /// Slice 019 FR-001, review r1 m1: a retention not above the replay window would lose receipts a resend on a skewed clock must
+    /// still replay; one above a year keeps receipts as history.
+    /// </summary>
+    [Theory]
+    [InlineData(23)]
+    [InlineData(24)]
+    [InlineData(8761)]
+    public void A_receipt_retention_outside_the_window_plus_one_to_a_year_is_one_line(int retention) =>
+        new CommandSettings { ReceiptRetentionHours = retention }.Validate().ShouldBe(
         [
-            "[deployment] GameServer:Commands:ReceiptRetentionHours is 23, below ReplayWindowHours 24: a receipt would expire while a resend " +
-            "must still replay it. Fix: set it to at least 24 (default ReplayWindowHours + 1) or leave it unset.",
+            $"[deployment] GameServer:Commands:ReceiptRetentionHours is {retention}; allowed 25..8760: a receipt must outlive the replay window " +
+            "by a margin for clock skew between instances, and it is no history (FR-001). Fix: set it in that range or leave it unset " +
+            "(ReplayWindowHours + 1).",
         ]);
-    }
+
+    [Theory]
+    [InlineData(25)]
+    [InlineData(8760)]
+    public void A_receipt_retention_above_the_window_up_to_a_year_is_valid(int retention) =>
+        new CommandSettings { ReceiptRetentionHours = retention }.Validate().ShouldBeEmpty();
 
     [Fact]
     public void The_registry_reports_the_settings_lines_after_the_initializer_block()
