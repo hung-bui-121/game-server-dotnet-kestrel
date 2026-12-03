@@ -24,7 +24,7 @@ Tên collection `identities` công bố ở `IdentityCollections.Identities` (mo
 | --- | --- | --- | --- |
 | `identities` | `guest:{localId}` | `{playerId, linkedAtUtc, providerAttributes.secretHash}` (ghi KV) | không |
 | `identities` | `{provider}:{subject}` (`pgs:{playerId}`, `gamecenter:{teamPlayerId}`, adapter của game) | login lần đầu: `{playerId, linkedAtUtc, attributes}`; link: claim marker `{receiptId, playerId, attributes?}` — đều có `playerId`; **chỉ ghi trong transaction** (`ClaimStore` / claim của command) | không |
-| `sessions` | player id (slice 019) | `{playerId, tokenHash, epoch, createdAtUtc, lastTouchAtUtc}` — một document mỗi player | `min(lastTouch + 30 d, created + 90 d)` |
+| `sessions` | player id (slice 019) | `{playerId, tokenHash, previousTokenHash?, epoch, createdAtUtc, lastTouchAtUtc}` — một document mỗi player | `min(lastTouch + 30 d, created + 90 d)` |
 
 Slice 019 (FR-023): mapping và claim marker không còn ghi bản sao của key (`mappingKey`, `claimKey`), `gameId`,
 `environmentId`, cũng không ghi giờ của claim marker (`createdAtUtc`); document `v0.7.0` còn các field đó vẫn đọc như cũ (không
@@ -80,7 +80,7 @@ của profile thiếu key cho tới lần login provider kế tiếp (login thê
 | `playerId` | `p_` + 26 ký tự base32 (128-bit ngẫu nhiên) |
 | Token | 256-bit, base64url, chỉ ở `Authorization: Bearer`; không log, không lưu dạng gốc |
 | Session | một document session/player (key = player id, slice 019); login sau ghi đè; takeover qua epoch; touch lười khi > 24 h (CAS) |
-| Thứ tự kiểm tra | token sai định dạng/không có session/hết hạn → `UNAUTHENTICATED` (401); document của player giữ token khác → `SESSION_REPLACED` (401, slice 019: trước kiểm tra ban/xoá); rồi `ACCOUNT_DELETED` (401, `details.purgeAfter` khi đang chờ/đang purge) → `ACCOUNT_SUSPENDED` (403, `details.until`) → epoch cũ hơn profile → `SESSION_REPLACED` (401) |
+| Thứ tự kiểm tra | token sai định dạng/không có session/hết hạn → `UNAUTHENTICATED` (401); token là token mà session hiện tại đã thay (`previousTokenHash`) → `SESSION_REPLACED` (401, slice 019: trước kiểm tra ban/xoá); token khác (cũ hơn, giả) → `UNAUTHENTICATED` (review r1 M3); rồi `ACCOUNT_DELETED` (401, `details.purgeAfter` khi đang chờ/đang purge) → `ACCOUNT_SUSPENDED` (403, `details.until`) → epoch cũ hơn profile → `SESSION_REPLACED` (401) |
 | Login provider (slice 010, đổi thứ tự) | kiểm tra tài khoản của player **được map** (`ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED`) chạy **trước** kiểm tra `SWITCH_ACCOUNT` (trước đây `SWITCH_ACCOUNT` được trả trước) |
 | Ban theo nhóm | `scope` chứa nhóm command (phần trước dấu chấm của operation) → command nhóm đó bị `ACCOUNT_SUSPENDED`; session giữ nguyên; retry của command đã commit vẫn replay |
 | Recovery bằng `localId` | không có (IDN-12) |
@@ -229,9 +229,9 @@ Section (mapper typed `AddAggregateWireMapper<ProfileState, Wire.ProfileState>` 
 | Mục | Giá trị (semantic) |
 | --- | --- |
 | Token | `{playerId}.{secret}`: player id (`p_` + 26 ký tự Crockford base32) + `.` + 32 byte ngẫu nhiên base64url không padding (43 ký tự) = **72 ký tự** (bearer handler nhận ≤ 128). Không lưu token, chỉ lưu `tokenHash` = hex SHA-256 của cả token |
-| Document | `sessions/{playerId}` = `{playerId, tokenHash, epoch, createdAtUtc, lastTouchAtUtc}`, expiry `min(lastTouch + 30 d, created + 90 d)`. `playerId` giữ lại vì purge tìm session theo field này (kể cả document `sessions/{hash}` cũ của `v0.7.0`); không có `gameId`/`environmentId` |
-| Login | đọc document rồi Insert (chưa có) hoặc Replace CAS; document có `epoch` **cao hơn** epoch của login này (một login sau đã thắng) được giữ, token vừa cấp sinh ra đã bị thay. Đua CAS thử lại tối đa 5 lần, quá thì login lỗi (retry login lại) |
-| Kiểm tra token | tách player id (sai định dạng → `UNAUTHENTICATED`); đọc `sessions/{playerId}`: không có, hoặc hết hạn → `UNAUTHENTICATED`; `tokenHash` khác (so sánh constant-time) → `SESSION_REPLACED` + `session_replaced_total`, **trước** kiểm tra ban/xoá (holder của token cũ không biết chi tiết ban/ngày xoá); khớp → kiểm tra profile như cũ (epoch, ban, xoá) |
+| Document | `sessions/{playerId}` = `{playerId, tokenHash, previousTokenHash?, epoch, createdAtUtc, lastTouchAtUtc}`, expiry `min(lastTouch + 30 d, created + 90 d)`. `previousTokenHash` = hash của token mà login gần nhất đã thay (review r1 M3). `playerId` giữ lại vì purge tìm session theo field này (kể cả document `sessions/{hash}` cũ của `v0.7.0`); không có `gameId`/`environmentId` |
+| Login | đọc document rồi Insert (chưa có) hoặc Replace CAS, chuyển `tokenHash` đang có thành `previousTokenHash`; document có `epoch` **cao hơn** epoch của login này (một login sau đã thắng) được giữ, token vừa cấp không bao giờ được lưu (token đó trả `UNAUTHENTICATED`). Đua CAS thử lại tối đa 5 lần, quá thì login lỗi (retry login lại) |
+| Kiểm tra token | tách player id (sai định dạng → `UNAUTHENTICATED`); đọc `sessions/{playerId}`: không có, hoặc hết hạn → `UNAUTHENTICATED`; hash bằng `tokenHash` → kiểm tra profile như cũ (epoch, ban, xoá); bằng `previousTokenHash` → `SESSION_REPLACED` + `session_replaced_total`, **trước** kiểm tra ban/xoá (holder của token cũ không biết chi tiết ban/ngày xoá); khác cả hai → `UNAUTHENTICATED`. So sánh constant-time. Token giả `{playerId}.{random}` vì thế không biết player có session hay không (review r1 M3: trước đó mọi hash khác đều trả `SESSION_REPLACED`) |
 | Touch | lười (> `TouchAfterHours`), Replace CAS trên document đã đọc: session đã bị thay không bao giờ được touch |
 | Logout | Remove CAS (`IKeyValueStore.RemoveAsync(StoredDocument)`) chỉ khi document còn `tokenHash` của token gửi lên; token đã bị thay → không xoá gì |
 | Cache | theo `tokenHash` như trước (`Identity:CacheSeconds`); session bị thay ở instance khác bị từ chối chậm nhất sau thời gian cache (như kiểm tra epoch) |
@@ -242,6 +242,9 @@ Section (mapper typed `AddAggregateWireMapper<ProfileState, Wire.ProfileState>` 
 
 - Token cũ trả `UNAUTHENTICATED` (một lần login lại). Game nào tự lưu token (vd. trong save local) phải chấp nhận token mới
   dài 72 ký tự có dấu `.`.
+- Chỉ token ngay trước token hiện tại trả `SESSION_REPLACED`; token cũ hơn (login thứ hai trở lên trước đó) trả
+  `UNAUTHENTICATED` (review r1 M3). Client xử lý hai mã như nhau (login lại); chỉ thông báo "đăng nhập ở thiết bị khác" có thể
+  không hiện với token rất cũ.
 - `SessionService`: key là player id (`KeyOf(playerId)`), `ValidateAsync` trả `SessionValidation` (Valid/Replaced/Unknown),
   `RemoveAsync(playerId, tokenHash, …)` trả `bool`. Claim session của bearer giữ `tokenHash` thay vì key document.
 - Store tự viết phải cài `IKeyValueStore.RemoveAsync(StoredDocument existing, …)` (CAS remove, PCR platform mục 25).

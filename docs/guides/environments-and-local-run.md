@@ -519,8 +519,12 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
   SET r.outboxDeadLetter = false, r.outboxAttempts = 0
   UNSET r.outboxNextAttemptAtUtc
   WHERE r.outboxPending = true AND r.outboxDeadLetter = true
-    AND ANY e IN r.outbox SATISFIES e.kind = "analytics" END;
+    AND ANY e IN r.outbox SATISFIES e.kind IN ["analytics", "ledger"] END;
   ```
+
+  `ledger`: entry của receipt `v0.7.0` (projection ledger cũ). Dead letter `v0.7.0` chỉ có entry `ledger` (collection `ledger`
+  lỗi lúc đó) cũng được re-drive: từ slice 019 consumer tương thích `LegacyLedgerOutboxConsumer` giao chúng thành event
+  analytics `ledger` (PCR economy).
 
   Sweeper sau đó relay chúng; projection insert-if-absent và bản sao analytics (payment, ledger) bị dedupe ở downstream theo
   `eventId`. Câu lệnh chỉ chạm các field bookkeeping mà relay tự cập nhật ngoài transaction, và chỉ trên receipt dead-letter

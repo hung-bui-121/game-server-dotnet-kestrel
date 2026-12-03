@@ -54,3 +54,22 @@ Legend: `[P]` parallel-safe with the other stream. Stream letters match `plan.md
 - [ ] T050 Full build 0 warnings; full suite in-memory + File + Couchbase green
 - [ ] T051 tech-lead-reviewer pass; fix; second pass if needed
 - [ ] T052 Update `AgentMemories/features/improve-r2/00_summary.md`
+
+## Review r1 (tech-lead, 2026-12-03)
+
+Every finding fixed on the branch (after `bd49458`); the code was checked against each claim first. Build 0 warnings; full
+suite in-memory and File: 3144 tests, 3013 passed, 131 skipped (Couchbase), 0 failed. Couchbase runs pending (release note).
+
+- [x] R1-M1 Late `MarkOutboxFailedAsync` marks only while `outboxPending` (both stores); `ReceiptMarkOutcome`; test: finish, then a failure mark leaves the receipt unchanged — `4c1831f`
+- [x] R1-M2 Explicit no expiry on the failure and pending paths (Couchbase expiry 0 + `PreserveTtl(false)`); a commit over a finished receipt clears an inherited expiry right after the commit (`IOutboxRelay.KeepPendingAsync` → `ClearPendingReceiptExpiryAsync`); `CouchbaseReceiptExpiryTests` assert (5 tests); residual window (crash between commit and clear) documented — `4c1831f`
+- [x] R1-M3 `previousTokenHash`; `SESSION_REPLACED` only for that hash (constant-time), any other token `UNAUTHENTICATED`; tests, PCR identity, release note — `bc9d1cd`
+- [x] R1-M4 Retired deletion entry `(ledger, Anonymize)` with its verify step (`RetiredCollections`, `RetiredDeletionPlan()`); never provisioned; missing collection = `CollectionNotProvisionedException` (Couchbase 12003, in-memory/File undeclared) and the step is skipped — `f5cde4e`
+- [x] R1-M5 `DurabilityLevel.None` for the finish of a pending receipt; checked for the expiry (same mutation) and `TryRefinishAsync` (keeps `Majority`: nothing repeats it). Open: Couchbase p99 with `tools/GameServer.LoadTest` before the tag — `4c1831f`
+- [x] R1-M6 Compact round trip (`CompactStorageCheck`, moved to `GameServer.Platform` with `StateMembers`/`SampleStates`) at startup for every compact aggregate, one line per member with a Fix; unsampleable types are a line, never a crash; per-type cache; kit delegates — `945934b`
+- [x] R1-M7 `DueTimeFormat.UnixMilliseconds` (numbers, then legacy ISO strings); the maintenance store refuses a `state.*` field of a `pa_*` collection in the wrong format (`IStateFormatAwareStore`, wired at startup; refusal at the job's run: queries are built at run time). Correction: the old effect was "never due", not "everything due" (`IS_STRING` guard) — `453a367`
+- [x] R1-m1 Retention must be > `ReplayWindowHours` and ≤ 8760 — `fdfad9e`
+- [x] R1-m2 A finish skips a receipt whose `committedAtUtc` differs from the relayed one — `4c1831f`
+- [x] R1-m3 CAS-less `TouchAsync` replaced by a CAS `MutateIn` rewriting `committedAtUtc` (not-found = `Missing`); `TryRefinishAsync` logs each outcome — `4c1831f`
+- [x] R1-m4 GM player view serializes the loaded state with `GameServerJson.Options` (GM OpenAPI unchanged: `state` stays a JSON node) — `d8b0f00`
+- [x] R1-m5 Release note: summary item removed, batched `LIMIT 10000` operator statement; guide §7.3 re-drive also matches `ledger` entries — docs commit
+- [x] R1-m6 `InMemoryDocumentStore` removes expired entries (once per store minute, on a write; File persists it); fake-clock tests — `4c1831f`

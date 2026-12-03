@@ -80,8 +80,12 @@ vì receipt hết hạn và ledger nằm ngoài database). Result `{balanceBefor
 ## Xoá tài khoản (slice 010 — PRIV-01, FR-019)
 
 Deletion treatment: `extref_claims` = `Anonymize` (index `ix_extref_claims_player_ref` do platform tạo): purge ghi đè `playerId`
-bằng anonymous id, marker vẫn chặn cấp lại. Từ slice 019 purge không còn bước `ledger` (collection không còn); record analytics
-`ledger` nằm ngoài purge — người vận hành xử lý yêu cầu xoá với file analytics theo `docs/guides/analytics.md` mục 8.
+bằng anonymous id, marker vẫn chặn cấp lại. Từ slice 019 economy không còn collection `ledger`, nhưng purge vẫn giữ một mục
+**retired** `(ledger, Anonymize)` có bước verify (review r1 M4): database provision bởi `v0.7.0` còn document ledger mang player
+id tới khi người vận hành drop collection. Mục này không phải collection bắt buộc: `--provision` không tạo collection hay index
+cho nó; database không có collection (mới, hoặc đã drop) → reference query ném `CollectionNotProvisionedException` (Couchbase
+N1QL 12003) và purge bỏ qua bước. Record analytics `ledger` nằm ngoài purge — người vận hành xử lý yêu cầu xoá với file
+analytics theo `docs/guides/analytics.md` mục 8.
 `economy.adjust` trên player đang chờ xoá/đang purge → 404 (`IGmTargetValidator`).
 
 ## Kiểm `resources.json` khi khởi động (slice 015 — FG-018, ECO-07)
@@ -167,8 +171,8 @@ là của entry `ledger` cũ; entry analytics nhỏ hơn và receipt mất outbo
 | IAP | `externalReference` = transaction id của record `payment` (`{store}:{orderId}` hoặc digest), **không** bao giờ là token của store (LOG-05); claim `extref_claims` vẫn dùng reference của store |
 | Receipt `v0.7.0` còn chờ | entry outbox kind `ledger` (payload `LedgerEntry`) được consumer tương thích `LegacyLedgerOutboxConsumer` giao thành event `ledger` (cùng entry id → cùng event id), reference cũ ghi dạng digest `h:{32 hex}`; payload hỏng → retry rồi dead-letter. Bỏ ở một round sau |
 | Startup (FR-012) | economy đăng ký, deployment ngoài Development/Test, analytics không active → một lỗi trong startup report: `[economy] the ledger is written to analytics, which is not active in '{deployment}' (deployment {environmentId}): every resource change would commit without a ledger record. Fix: call AddAnalyticsFiles() on the game server builder (or register an IAnalyticsSink) and keep GameServer:Analytics:Enabled=true.` (validator của `AnalyticsOptions`, chỉ chế độ serve; `--provision` không kiểm) |
-| Đã bỏ | outbox kind `ledger` (ghi mới), `OutboxProjection` của economy, collection `ledger`, index `ix_ledger_player`, bước anonymize của purge, route GM `economy.ledger` (`GET /gm/v1/players/{playerId}/ledger`) và tab Ledger của GM console |
-| Database cũ | `--provision` không tạo `ledger`; collection `ledger` có sẵn được báo `unused` (dòng log `… is no longer used (…); it is left in place.`), không bị xoá — document cũ để người vận hành xử lý |
+| Đã bỏ | outbox kind `ledger` (ghi mới), `OutboxProjection` của economy, collection `ledger`, index `ix_ledger_player`, route GM `economy.ledger` (`GET /gm/v1/players/{playerId}/ledger`) và tab Ledger của GM console |
+| Database cũ | `--provision` không tạo `ledger`; collection `ledger` có sẵn được báo `unused` (dòng log `… is no longer used (…); it is left in place.`), không bị xoá — document cũ để người vận hành xử lý; purge vẫn anonymize chúng (mục "Xoá tài khoản") |
 | Đối soát | tổng `delta` theo player/resource trong file analytics = số dư (helper test `LedgerSum` của SampleGame); load test ACC-06 đối soát receipt với revision của aggregate (`docs/guides/local-real-env-testing.md`) |
 
 ### Breaking (slice 019 — so với `v0.7.0`)

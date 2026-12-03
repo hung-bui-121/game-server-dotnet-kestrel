@@ -595,7 +595,12 @@ partial không phục vụ mọi tham chiếu; index lịch sử `(player, time,
   trong record khi đang purging, bị xoá khi `purged`; **không bao giờ log** (log purge chỉ có player id, step, kiểu exception).
 - **Receipt outbox đang chờ**: sau khi viết lại receipt, purge tự relay outbox còn pending (`IOutboxRelay`) để projection mang
   anonymous id. Receipt đã relay bị transaction viết lại mất expiry: purge đặt lại expiry (`IOutboxRelay.TryRefinishAsync`, slice
-  019); thất bại chỉ log Error (receipt đó ở lại tới khi xoá tay).
+  019; mutation CAS, receipt đã bị xoá hoặc bị commit đè là bình thường); xung đột CAS hoặc lỗi chỉ log Error (receipt đó ở lại
+  tới khi xoá tay).
+- **Collection retired** (slice 019 review r1 M4): `RetiredCollections.All` = `(ledger, Anonymize)`. Purge và `PurgeTargets`
+  dùng `DeletionPlan()` + `ModuleRegistry.RetiredDeletionPlan()`; mục retired không nằm trong `RequiredCollections()` (không
+  provision collection hay index). Collection không tồn tại → `CollectionNotProvisionedException` → bước được bỏ qua (chỉ cho
+  mục retired; collection bắt buộc thiếu vẫn là lỗi provisioning).
 - **Module step**: nhận `IPlayerDataEraser` (`PlayerId`, `AnonymousId`, `BatchSize`, `FindAsync`, `RewriteAsync` — trả null =
   xoá, `ScrubOutboxAsync` cho projection kind của chính module), chỉ trên collection của chính module; `pa_*`, `receipts`,
   `gm_audit`, collection module khác → từ chối. `FindAsync` trả tối đa `min(limit, BatchSize)` key; `RewriteAsync` > `BatchSize`
@@ -1574,7 +1579,7 @@ giá trị mặc định đều hợp lệ.
 | Giới hạn | Mặc định | Setting hay hằng số | Khoảng | Chi phí khi nâng | Khi vượt |
 | --- | --- | --- | --- | --- | --- |
 | `GameServer:Commands:ReplayWindowHours` | 24 | setting | 1..168 | receipt giữ lâu hơn (dung lượng `receipts`); retry muộn hơn vẫn replay | ngoài window: command chạy như mới, receipt cũ bị thay (mục 3) |
-| `GameServer:Commands:ReceiptRetentionHours` | `ReplayWindowHours` + 1 (25) | setting (slice 019) | ≥ `ReplayWindowHours` | receipt giữ lâu hơn (dung lượng `receipts`) | dưới `ReplayWindowHours`: startup fail; receipt đã relay hết hạn `committedAt` + giá trị này rồi bị xoá |
+| `GameServer:Commands:ReceiptRetentionHours` | `ReplayWindowHours` + 1 (25) | setting (slice 019) | `ReplayWindowHours` + 1..8760 | receipt giữ lâu hơn (dung lượng `receipts`) | ngoài khoảng (≤ `ReplayWindowHours` hoặc > 8760, review r1 m1): startup fail; receipt đã relay hết hạn `committedAt` + giá trị này rồi bị xoá |
 | `GameServer:Commands:PerPlayerQueueLimit` | 2 | setting | 0..16 | nhiều request chờ hơn mỗi player mỗi instance (bộ nhớ, latency) | 429 `RATE_LIMITED` |
 | `GameServer:Commands:ReceiptMaxBytes` | 4096 | setting | 1110..65536, và luật chéo bên dưới | receipt lớn hơn: lưu suốt replay window, đọc ở mỗi replay | `COMMAND_OUTPUT_TOO_LARGE` part `receipt` (HTTP 200, không commit); tạo tài khoản: `INTERNAL` |
 | `GameServer:Commands:ResultCompactMaxBytes` | 512 | setting | 64..16384 | result lưu base64url trong receipt và replay byte-identical; cần `ReceiptMaxBytes` lớn hơn | `COMMAND_OUTPUT_TOO_LARGE` part `result` |
@@ -1673,7 +1678,7 @@ Sau dòng command, theo thứ tự: khối account initializer, rồi khối com
 [deployment] GameServer:Commands:PerPlayerQueueLimit is {v}; allowed 0..16 (CMD-06).
 [deployment] GameServer:Commands:ReceiptMaxBytes is {v}; allowed 1110..65536 (CMD-03).
 [deployment] GameServer:Commands:ResultCompactMaxBytes is {v}; allowed 64..16384 (CMD-03).
-[deployment] GameServer:Commands:ReceiptRetentionHours is {v}, below ReplayWindowHours {w}: a receipt would expire while a resend must still replay it. Fix: set it to at least {w} (default ReplayWindowHours + 1) or leave it unset.
+[deployment] GameServer:Commands:ReceiptRetentionHours is {v}; allowed {w+1}..8760: a receipt must outlive the replay window by a margin for clock skew between instances, and it is no history (FR-001). Fix: set it in that range or leave it unset (ReplayWindowHours + 1).
 [deployment] GameServer:Commands:ResultCompactMaxBytes {r} needs {need} receipt bytes (base64url + 1024) but ReceiptMaxBytes is {v}. Fix: raise ReceiptMaxBytes or lower ResultCompactMaxBytes.
 [deployment] GameServer:Commands:MaxAggregatesPerGame is {v}; allowed 1..16 (DAT-09).
 ```
@@ -1968,8 +1973,11 @@ PCR identity; route GM: PCR gm. Số đo trước/sau: `specs/019-storage-footpr
 | Mục đích | chỉ để phát hiện command trùng và replay result (kể cả command client-predicted sau này); không phải lịch sử |
 | Field lưu (sau relay) | `actorId`, `actorType`, `playerId`, `operation`, `requestId`, `bodyHash`, `resultCode`, `resultCompact`, `configVersion`, `schemaVersions`, `aggregates`, `claimKeys`, `committedAtUtc`, `correlationId` chỉ khi khác `requestId`. Không lưu `receiptId` (= key), `gameId`, `environmentId`, `committedAt` (tính từ `committedAtUtc`). `actorId`/`playerId`/`operation` giữ vì GM list và purge đọc |
 | Lúc commit | thêm `outbox` (entry còn phải giao) và `outboxPending = true` — **mọi** receipt, kể cả không có entry (relay là nơi duy nhất đặt expiry; transaction Couchbase không đặt được expiry, research R1). Field `outboxAttempts`/`outboxNextAttemptAtUtc`/`outboxDeadLetter` chỉ xuất hiện sau một lần relay lỗi |
-| Hoàn tất (relay inline hoặc sweeper) | giao hết entry → **một** mutation CAS (Couchbase `MutateIn` + `Expiry`; in-memory/File: expiry của entry) bỏ `outbox`, `outboxPending`, `outboxAttempts`, `outboxNextAttemptAtUtc`, `outboxDeadLetter`, các field cũ `receiptId`/`gameId`/`environmentId`/`committedAt` và `correlationId` bằng `requestId`; đặt expiry = `committedAt + ReceiptRetentionHours` (thời gian còn lại, tối thiểu 1 s) |
-| `ReceiptRetentionHours` | `GameServer:Commands:ReceiptRetentionHours`, mặc định `ReplayWindowHours + 1` (25 h; 1 h bù lệch đồng hồ giữa instance); `< ReplayWindowHours` → startup fail (mục 22). Không có `maxTTL` của collection |
+| Hoàn tất (relay inline hoặc sweeper) | giao hết entry → **một** mutation CAS (Couchbase `MutateIn` + `Expiry`; in-memory/File: expiry của entry) bỏ `outbox`, `outboxPending`, `outboxAttempts`, `outboxNextAttemptAtUtc`, `outboxDeadLetter`, các field cũ `receiptId`/`gameId`/`environmentId`/`committedAt` và `correlationId` bằng `requestId`; đặt expiry = `committedAt + ReceiptRetentionHours` (thời gian còn lại, tối thiểu 1 s). Chỉ áp dụng cho receipt có cùng `committedAtUtc` với receipt relay đã giao (review r1 m2). Couchbase: `DurabilityLevel.None` khi receipt còn pending (mất write → receipt vẫn pending, sweeper relay lại, consumer dedupe; expiry đi cùng mutation), `Majority` khi re-finish receipt đã xong (không ai làm lại) — review r1 M5 |
+| Đánh dấu lỗi | relay lỗi → `outboxAttempts`, `outboxNextAttemptAtUtc`, `outboxDeadLetter` ghi bằng mutation CAS **chỉ khi** `outboxPending` còn true và `committedAtUtc` khớp (review r1 M1): lỗi tới muộn sau khi receipt đã hoàn tất hoặc bị commit đè không đổi gì. Document ghi **không expiry** tường minh (Couchbase expiry 0 + `PreserveTtl(false)`, review r1 M2) |
+| Commit đè receipt cũ | resend sau replay window commit receipt mới cùng key đè receipt đã hoàn tất; replace trong transaction có thể giữ expiry cũ → ngay sau commit, trước relay inline, runner gọi `IOutboxRelay.KeepPendingAsync` (store `ClearPendingReceiptExpiryAsync`, CAS, không expiry). Còn một cửa sổ: crash giữa commit và lệnh xoá expiry → receipt có thể hết hạn trước relay (lệnh xoá lỗi → log Error) |
+| Kết quả đánh dấu | `ReceiptMarkOutcome`: `Applied`, `Missing` (receipt không còn), `Skipped` (receipt khác: đã hoàn tất, commit lại), `Conflict` (thua CAS 5 lần liên tiếp; relay log Warning/Error + metric) |
+| `ReceiptRetentionHours` | `GameServer:Commands:ReceiptRetentionHours`, mặc định `ReplayWindowHours + 1` (25 h; 1 h bù lệch đồng hồ giữa instance); ngoài `ReplayWindowHours + 1`..8760 → startup fail (mục 22). Không có `maxTTL` của collection |
 | Dead letter | relay thất bại `MaxRelayAttempts` lần → `outboxDeadLetter = true`, giữ outbox, **không** expiry, ra khỏi hàng đợi sweeper. Vận hành xử lý: sửa nguyên nhân rồi đặt `outboxDeadLetter = false`, `outboxAttempts = 0` (document edit) → sweeper relay lại và đặt expiry; hoặc xoá receipt khi đã giao tay |
 | Result | `resultCompact` = base64url không padding (FG-040). Reader nhận cả base64 chuẩn có padding của receipt `v0.7.0` (`ReceiptResultEncoding.Decode`) |
 | Receipt `v0.7.0` | đọc được (cả hai dạng result, có/không outbox, có `gameId`/`environmentId`/`committedAt`). Receipt cũ còn pending được relay rồi nhận dạng mới + expiry; entry kind `ledger` cũ đi qua consumer tương thích (PCR economy). Receipt cũ **đã relay** (`outboxPending = false`) không bao giờ được chạm lại → ở lại mãi; release note có câu N1QL tuỳ chọn đặt expiry cho chúng |
@@ -1996,17 +2004,30 @@ PCR identity; route GM: PCR gm. Số đo trước/sau: `specs/019-storage-footpr
 | Đọc | nhận cả số và chuỗi ISO → đổi sang compact không cần bump schema, không upgrader; lần ghi sau lưu dạng mới. So sánh thay đổi (canonical JSON) theo đúng format của aggregate |
 | Điều kiện | member vắng mặt phải đọc lại đúng bằng default của kiểu: không initializer/default của constructor khác default (`int Level { get; init; } = 1` đọc lại 1 khi lưu 0), không member `required` |
 | Startup (member `required`) | aggregate compact có member `required`/`[JsonRequired]` (cả kiểu lồng) → một dòng: `[module {m}] aggregate '{id}' is stored compact but {Type} has required member(s) {Members}: compact storage leaves a default value out and reading it back would fail. Fix: drop 'required' (give the member its type's default) or keep StateFormat.Standard (FR-032).` Kiểu không có contract STJ → `… has no System.Text.Json contract ({message}). Fix: make the state type serializable (FR-030).` |
+| Startup (round trip, review r1 M6) | `ModuleRegistry.Validate` chạy cùng round trip với kit (`CompactStorageCheck` trong `GameServer.Platform`, cache theo kiểu state) cho mọi aggregate compact; mỗi member hỏng một dòng: `[module {m}] aggregate '{id}' is stored compact but {Type}.{Member} does not survive it: set to its default ({json}), the member is left out of the compact document and reads back as {json}. Fix: remove the member initializer or constructor default (the type's default must be the member's default), or keep StateFormat.Standard (FR-032).` Kiểu check không dựng được sample (member kiểu không có giá trị mẫu, vd. `DateOnly`) → `… but the startup check cannot build a sample of {Type} ({reason}), so its compact round trip is unverified. Fix: keep StateFormat.Standard, or use member types StorageConformance.Check<TState>() can fill (FR-032).` — không bao giờ ném exception |
+| Due query (review r1 M7) | thời điểm trong state compact là số: `DueQuery` trên `state.*` của `pa_*` phải dùng `DueTimeFormat.UnixMilliseconds` (state standard: `DueTimeFormat.Json`; `DueQuery.StateTimeFormat(descriptor.StateFormat)`). `UnixMilliseconds` so số (`IS_NUMBER`, tham số ms) rồi chuỗi ISO mà document ghi trước khi chuyển sang compact còn giữ: số trước, mỗi nhóm cũ nhất trước (Couchbase: hai range scan). Lúc startup maintenance store nhận state format của mọi `pa_*` (`IStateFormatAwareStore`) và từ chối format sai bằng `ArgumentException` (`Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but the aggregate's state is stored {s} and writes its times as {expected}: the compare would never match. Fix: …`) ở lần chạy đầu của job — job dựng query lúc chạy nên không có chỗ khai báo sớm hơn. Trước đó query so khác kiểu JSON và **không bao giờ** khớp |
+| GM (review r1 m4) | view player của GM hiện state theo format standard (đủ member, thời điểm ISO) cho cả aggregate compact |
 | Kit | `StorageConformance.Check<TState>(sample?)` → `StorageConformanceReport` (`Passed`, `Findings`, `ThrowIfFailed()`): đặt từng member về default, ghi/đọc qua format compact, báo member đọc lại khác (initializer trap) và mọi member `required`. Chạy trong test của game ở mỗi build, trước khi bật compact |
-| Framework | `wallet`, `inventory` compact; `profile` giữ standard (truy vấn due của purge so `state.deleted.purgeAfterUtc` như chuỗi ISO); SampleGame `progression` (Level/Stage = 1) và `battle` (member `required`) giữ standard |
+| Framework | `wallet`, `inventory` compact; `profile` giữ standard (truy vấn due của purge so `state.deleted.purgeAfterUtc` với `DueTimeFormat.Json`; đổi sang compact phải đổi query theo `DueQuery.StateTimeFormat`); SampleGame `progression` (Level/Stage = 1) và `battle` (member `required`) giữ standard |
 
 ### Store (semantic với store tự viết)
 
 - `IKeyValueStore.RemoveAsync(StoredDocument existing, CancellationToken)`: xoá khi document chưa đổi từ lúc đọc (CAS); `false`
   khi CAS lệch hoặc không còn. Dùng cho logout (PCR identity). Store tự viết phải cài.
-- `ITransactionalDocumentStore.MarkOutboxRelayedAsync(receiptKey, expiry, …)`: bỏ outbox + field relay + field cũ và đặt expiry
-  trong một mutation, có CAS của một lần đọc mới; chỉ gọi khi mọi entry đã giao (receipt dead letter không bao giờ tới đây). Receipt
-  không còn gì để bỏ chỉ nhận expiry (đường của `TryRefinishAsync`).
-- Collection `ledger` của database cũ: `--provision` không tạo, báo `unused`, không xoá (PCR economy).
+- `ITransactionalDocumentStore.MarkOutboxRelayedAsync(receiptKey, committedAt, expiry, …)`: bỏ outbox + field relay + field cũ
+  và đặt expiry trong một mutation, có CAS của một lần đọc mới; chỉ gọi khi mọi entry đã giao (receipt dead letter không bao giờ
+  tới đây); bỏ qua receipt có `committedAtUtc` khác. Receipt không còn gì để bỏ ghi lại `committedAtUtc` của chính nó kèm expiry
+  (đường của `TryRefinishAsync`; không touch thiếu CAS).
+- `MarkOutboxFailedAsync(receiptKey, committedAt, attempts, nextAttemptAt, deadLetter, …)`: chỉ khi `outboxPending` còn true và
+  `committedAtUtc` khớp; không expiry. `ClearPendingReceiptExpiryAsync(receiptKey, committedAt, …)`: bỏ expiry của receipt pending
+  (đường của `KeepPendingAsync`). Ba lệnh trả `ReceiptMarkOutcome` (review r1 M1, M2, m2).
+- Collection chưa provision: `CollectionNotProvisionedException` (con của `InvalidOperationException`, property `Collection`) —
+  in-memory/File khi collection không khai báo, Couchbase khi query gặp N1QL 12003 (review r1 M4).
+- `IStateFormatAwareStore.UseAggregateStateFormats(IReadOnlyDictionary<string, StateFormat>)`: store maintenance tự viết cài nó
+  để từ chối due query sai format (tuỳ chọn; không cài thì chỉ kiểm hình dạng query).
+- `InMemoryDocumentStore` (cả File) xoá entry đã hết hạn, tối đa một lần mỗi phút thời gian store, lúc ghi; File ghi việc xoá
+  xuống đĩa (review r1 m6). Test dùng fake clock nên vẫn tất định.
+- Collection `ledger` của database cũ: `--provision` không tạo, báo `unused`, không xoá; purge vẫn anonymize (PCR economy).
 
 ### Document framework khác (FR-023)
 
@@ -2031,5 +2052,8 @@ ngay sau lệnh → 8 / 1 182 B sau khi receipt hết hạn.
 | 3 | `ReceiptMaxBytes` tối thiểu 1110 (trước 1112); luật chéo đo base64url | startup | không cần |
 | 4 | Envelope `{schemaVersion, rev, updatedAtUtc, state}` | document `pa_*`, kit đo kích thước | test ghim byte count đo lại |
 | 5 | `AggregateDocumentSerializer`: constructor không còn `GameServerOptions`; `BuildDocument` là static; `SerializeState`/`DeserializeState` nhận `PlayerAggregateDescriptor` thay vì `Type`; `LoadedAggregate.CreatedAtUtc` bị bỏ | code gọi thẳng serializer | sửa lời gọi |
-| 6 | `IKeyValueStore.RemoveAsync(StoredDocument)`; `IOutboxRelay.TryRefinishAsync` | store/relay tự viết | cài thêm |
+| 6 | `IKeyValueStore.RemoveAsync(StoredDocument)`; chữ ký mới của `MarkOutboxRelayedAsync`/`MarkOutboxFailedAsync` + `ClearPendingReceiptExpiryAsync` (trả `ReceiptMarkOutcome`); `IOutboxRelay.TryRefinishAsync`, `KeepPendingAsync` | store/relay tự viết | cài thêm |
 | 7 | `TestKit` đo receipt/envelope mới | test ghim kích thước | cập nhật số |
+| 8 | Startup chạy round trip compact cho mọi aggregate compact (review r1 M6) | game có aggregate compact với initializer/default của constructor hoặc member kiểu check không điền được | bỏ default hoặc giữ `StateFormat.Standard` |
+| 9 | `DueQuery` trên state phải dùng format aggregate ghi (review r1 M7) | job truy vấn state aggregate | `DueQuery.StateTimeFormat(descriptor.StateFormat)` |
+| 10 | `ReceiptRetentionHours` phải > `ReplayWindowHours` và ≤ 8760 (review r1 m1) | deployment đặt bằng window | bỏ setting hoặc đặt trong khoảng |

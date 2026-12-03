@@ -3,13 +3,14 @@
 Framework `0.7.0` + `main` (017 + 018, untagged) + branch `019-storage-footprint` (unreleased). First slice of the "Đợt tối ưu
 DB" round (019 storage-footprint → 020 query-route → 021 ops-devtools → 022 sdk-testkit → 023 iap); one tag at the end of the
 round, so this draft is an input of that round note. Written in T042 (2026-12-03, framework `679f593`), after the measurement
-T040 and the docs T041. Source of the friction entries: zh-pvp-server's `docs/framework-feedback/FRICTION_LOG.md`.
+T040 and the docs T041; updated after the round-1 tech-lead review (M1..M7, m1..m6, section "Review r1"). Source of the
+friction entries: zh-pvp-server's `docs/framework-feedback/FRICTION_LOG.md`.
 
 **Fixed:** FG-051 (receipts hold only what replay needs and expire), FG-052 (the money ledger is an analytics stream, not a
 growing collection), FG-050 (aggregate documents carry no envelope field nobody reads; an aggregate can opt in to a compact
 state format), FG-053 (one session document per player), FG-040 (the receipt size rule holds at run time). **Guidance only:**
 FG-017 audit part (game audit trails move from projections to analytics events; the framework documents the path, the game
-moves). **Breaking:** BC-1 to BC-13 (table below); every player logs in once more after the upgrade.
+moves). **Breaking:** BC-1 to BC-15 (table below); every player logs in once more after the upgrade.
 
 **Measured (research R7 results, in-memory and File):** one sample account (guest login, 8 SampleGame commands, 5 logins)
 goes from 30 documents / 17 988 B on `v0.7.0` to 17 / 6 276 B right after the commands and 8 / 1 182 B once its receipts
@@ -27,12 +28,28 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   `outbox`, `outboxPending`, `outboxAttempts`, `outboxNextAttemptAtUtc`, `outboxDeadLetter` and sets the document expiry to
   `committedAt + ReceiptRetentionHours`. A receipt finished after its retention (sweeper after an outage) gets a 1 s expiry,
   never "no expiry". Couchbase transactions cannot set an expiry, so the expiry is set outside the transaction (research R1).
+- **Every relay mark is guarded** (review r1 M1, m2): the store reads the committed receipt and applies a mark with the CAS of
+  that read only when the receipt is still the one the relay worked on (same `committedAtUtc`). A failure mark applies only
+  while `outboxPending` is true, so a late failure after the finish (or after a superseding commit) changes nothing; a finish
+  skips a receipt committed again since. The store answers `ReceiptMarkOutcome` (`Applied`, `Missing`, `Skipped`, `Conflict`
+  after five CAS losses in a row); the relay logs and counts each.
+- **"No expiry" is explicit** (review r1 M2): the failure mark and the dead-letter mark write the document with no expiry
+  (Couchbase: expiry 0 and `PreserveTtl(false)` on the `MutateIn`); a receipt committed over a finished one under the same key
+  (a resend after the replay window) may keep the old document's expiry through the transactional replace, so the runner clears
+  it right after the commit (`IOutboxRelay.KeepPendingAsync`, CAS on the new receipt) and before the inline relay. A crash
+  between the commit and that clear leaves the window open: the receipt can expire before its relay (logged as Error when the
+  clear fails; the outbox entries are then lost). Accepted: it needs a resend after the window, a crash in a few milliseconds,
+  and an old receipt whose expiry had not passed.
+- **Durability** (review r1 M5): finishing a pending receipt uses `DurabilityLevel.None`: a lost write leaves it pending, the
+  sweeper relays it again and consumers dedupe, and the expiry travels in the same mutation, so nothing is lost but a retry.
+  Re-finishing a finished receipt (purge) and the failure and clear marks keep `Majority`: nothing would repeat them.
 - **Dead letters keep their outbox and never expire** until an operator re-drives them (`docs/guides/environments-and-local-run.md`
-  §7); a re-driven receipt is then finished like any other.
-- **New setting `GameServer:Commands:ReceiptRetentionHours`** (default `ReplayWindowHours + 1` = 25). A value below
-  `ReplayWindowHours` stops startup: `[deployment] GameServer:Commands:ReceiptRetentionHours is {n}, below ReplayWindowHours
-  {w}: a receipt would expire while a resend must still replay it. Fix: set it to at least {w} (default ReplayWindowHours + 1)
-  or leave it unset.`
+  §7.3, which also matches `v0.7.0` dead letters holding only `ledger` entries); a re-driven receipt is then finished like any
+  other.
+- **New setting `GameServer:Commands:ReceiptRetentionHours`** (default `ReplayWindowHours + 1` = 25, allowed
+  `ReplayWindowHours + 1`..8760). Outside that range startup stops: `[deployment] GameServer:Commands:ReceiptRetentionHours is
+  {n}; allowed {w+1}..8760: a receipt must outlive the replay window by a margin for clock skew between instances, and it is no
+  history (FR-001). Fix: set it in that range or leave it unset (ReplayWindowHours + 1).`
 - **Stored shape (relayed):** `requestId`, `bodyHash`, `operation`, `actorId`, `actorType`, `playerId`, `resultCode`,
   `resultCompact`, `configVersion`, `schemaVersions`, `aggregates`, `claimKeys`, `committedAtUtc`, and `correlationId` only
   when it differs from `requestId`; no `gameId`, `environmentId`, `receiptId` (= the key) and no null members. Readers accept
@@ -47,7 +64,9 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
 - **GM:** `gm.player_receipts` and `gm.receipt` cover the last `ReceiptRetentionHours` only (route descriptions and GM OpenAPI
   say so); `gm.receipt` returns the stored JSON, so a slim receipt shows no outbox.
 - **Purge:** a purge rewrite of a finished receipt (anonymization) replaces the document, which drops its expiry; the purge
-  re-finishes it through the new `IOutboxRelay.TryRefinishAsync`, so a rewritten receipt still expires.
+  re-finishes it through the new `IOutboxRelay.TryRefinishAsync`, so a rewritten receipt still expires. The re-finish rewrites
+  `committedAtUtc` with its own value in a CAS mutation (no CAS-less touch that could give the expiry to a receipt committed
+  over it since, review r1 m3); a receipt removed or superseded in between is fine, a CAS conflict is logged as Error.
 - **Measured:** the 9 receipts of the sample account are 5 094 B before expiry against 10 514 B on `v0.7.0` (−51.5 %, SC-002)
   and 0 after it.
 
@@ -61,8 +80,13 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   token (analytics carries no token, LOG-05); `orderId` is left out when the store gave none. The claim marker keeps the store
   reference.
 - **Removed:** outbox kind `ledger` (new writes), the economy `OutboxProjection`, collection `ledger`, index `ix_ledger_player`,
-  the purge's ledger treatment, the GM route `economy.ledger` (`GET /gm/v1/players/{playerId}/ledger`) and the GM console's
-  Ledger tab.
+  the GM route `economy.ledger` (`GET /gm/v1/players/{playerId}/ledger`) and the GM console's Ledger tab.
+- **The purge still anonymizes the `v0.7.0` `ledger` collection** (review r1 M4): a database provisioned by `v0.7.0` keeps
+  ledger documents with the player id until the operator drops the collection, so the purge keeps a retired deletion entry
+  `(ledger, Anonymize)` with its verify step (`RetiredCollections.All`, `ModuleRegistry.RetiredDeletionPlan()`). It is not a
+  required collection: provisioning creates neither the collection nor an index for it (and still reports an existing one
+  unused). On a database without it (new, or dropped), the reference query fails with the new
+  `CollectionNotProvisionedException` (Couchbase N1QL 12003; in-memory/File: undeclared collection) and the purge skips the step.
 - **Compatibility consumer:** `LegacyLedgerOutboxConsumer` delivers `ledger` outbox entries of `v0.7.0` receipts still pending
   across the upgrade as the `ledger` event (same entry id, so the same event id on retry); a `v0.7.0` external reference
   becomes its digest `h:{first 32 hex of SHA-256}`. Remove it once no such receipt can be pending.
@@ -91,26 +115,47 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   longer used and is left in place (operator step below).
 - **Compact state (opt-in):** `PlayerAggregateDescriptor.StateFormat = StateFormat.Compact` stores the state with
   `WhenWritingDefault` and `DateTimeOffset` as Unix milliseconds (`GameServerJson.CompactStorage`). The reader accepts numbers
-  and ISO strings, so switching an aggregate needs no schema bump and no upgrader. Startup refuses a compact aggregate whose
-  state type has a `required` member (`[module {m}] aggregate '{id}' is stored compact but {Type} has required member(s) …`).
-  Test kit: `StorageConformance.Check<TState>()` returns a `StorageConformanceReport` (`Passed`, `Findings`,
-  `ThrowIfFailed()`) listing every member that reads back different after a compact round-trip (initializer or constructor
-  default) and every `required` member. Run it before opting in.
-- **Framework aggregates:** `wallet` and `inventory` are compact. `profile` passes the check but stays standard: the purge due
-  query compares `state.deleted.purgeAfterUtc` as an ISO string. The SampleGame aggregates stay standard.
+  and ISO strings, so switching an aggregate needs no schema bump and no upgrader. Test kit:
+  `StorageConformance.Check<TState>()` returns a `StorageConformanceReport` (`Passed`, `Findings`, `ThrowIfFailed()`) listing
+  every member that reads back different after a compact round-trip (initializer or constructor default) and every `required`
+  member. Run it before opting in.
+- **Startup runs the same round trip** for every compact aggregate (review r1 M6; the check moved from the kit to
+  `GameServer.Platform`, the kit delegates; results are cached per state type). Each problem is one line of the startup report,
+  with its fix: `[module {m}] aggregate '{id}' is stored compact but {Type} has required member(s) {list}: …`,
+  `… but {Type}.{Member} does not survive it: set to its default ({json}), the member is left out of the compact document and
+  reads back as {json}. Fix: remove the member initializer or constructor default (the type's default must be the member's
+  default), or keep StateFormat.Standard (FR-032).`, and for a state type the check cannot build a sample of (a member type
+  without a sample value, e.g. `DateOnly`): `… but the startup check cannot build a sample of {Type} ({reason}), so its compact
+  round trip is unverified. Fix: keep StateFormat.Standard, or use member types StorageConformance.Check<TState>() can fill
+  (FR-032).` It never throws: an unverifiable type is a line, not a crash.
+- **Due queries on compact state** (review r1 M7): `DueTimeFormat.UnixMilliseconds` compares the numbers a compact aggregate
+  writes, then the ISO strings documents written before the switch still hold (numbers first, each oldest first; Couchbase runs
+  two range scans). At startup the maintenance store learns the state format of every `pa_*` collection
+  (`IStateFormatAwareStore`) and refuses a `state.*` due field queried in another format (`DueQuery.StateTimeFormat(format)`
+  gives the right one): `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but the aggregate's state is stored {s} and
+  writes its times as {expected}: the compare would never match. Fix: …` (`ArgumentException` on the job's first run; jobs build
+  their queries at run time, so nothing declares them earlier). Before, such a query silently never found a document (the
+  type test excludes the other JSON type).
+- **GM player view** (review r1 m4) shows every aggregate's state in the standard format (all members, ISO times), also for a
+  compact one.
+- **Framework aggregates:** `wallet` and `inventory` are compact. `profile` passes the check but stays standard (its purge due
+  query uses `DueTimeFormat.Json`; switching it would need `DueQuery.StateTimeFormat`). The SampleGame aggregates stay
+  standard.
 - **Measured:** every aggregate document of the sample account is 146–151 B smaller than on `v0.7.0` (SC-003).
 
 ## FG-053 — one session document per player
 
-- **Key = player id**, document `{playerId, tokenHash, epoch, createdAtUtc, lastTouchAtUtc}`, expiry `min(lastTouch + 30 d,
-  created + 90 d)`. `playerId` stays: the purge finds sessions by it (also the old documents keyed by token hash).
+- **Key = player id**, document `{playerId, tokenHash, previousTokenHash?, epoch, createdAtUtc, lastTouchAtUtc}`, expiry
+  `min(lastTouch + 30 d, created + 90 d)`. `playerId` stays: the purge finds sessions by it (also the old documents keyed by
+  token hash). `previousTokenHash` is the hash of the token the last login replaced (review r1 M3).
 - **Token** `{playerId}.{secret}`: the 28-character player id, a `.`, 43 base64url characters (256 random bits) = 72
   characters; the server stores only its SHA-256.
 - **Login** reads the player's session and writes it with Insert or CAS Replace, keeping a session with a higher epoch (two
   racing logins never let the older one win). **Check order:** malformed token, no session or expired → `UNAUTHENTICATED`;
-  the player's session holds another hash (constant-time compare) → `SESSION_REPLACED` (401) + `session_replaced_total`,
-  **before** the ban and deletion checks (the holder of an old token learns nothing about a ban); then the profile checks as
-  before (deleted, suspended, epoch). The touch is a CAS; logout removes the document with a CAS remove
+  the token is the one the current session replaced (`previousTokenHash`, constant-time compare) → `SESSION_REPLACED` (401) +
+  `session_replaced_total`, **before** the ban and deletion checks (the holder of an old token learns nothing about a ban); any
+  other token (older, forged, or one whose login lost a race) → `UNAUTHENTICATED`, so a forged `{playerId}.{random}` cannot
+  tell whether the player has a session (review r1 M3); then the profile checks as before (deleted, suspended, epoch). The touch is a CAS; logout removes the document with a CAS remove
   (`IKeyValueStore.RemoveAsync(StoredDocument)`) only while it still holds the token sent.
 - **Old tokens** (no `.`) answer `UNAUTHENTICATED`. The SDK has no code change: it keeps the token in memory
   (`InMemorySessionStore`) and hands `UNAUTHENTICATED` to the game like an expired session; the game logs in again with its
@@ -159,6 +204,33 @@ version provisioned it (game collections are the game's to drop). Staff actions 
   13.4 limits and the FG-040 fix, bump checklist), module authoring, environments and local run (§7), gm-console,
   local-real-env-testing; HTML pages 01, 02, 03.
 
+## Review r1 (tech-lead, 2026-12-03)
+
+Every finding was fixed; commits on the branch after `bd49458`. Two findings were corrected while checking them against the
+code (the fix stands):
+
+- **M7** said a number field compared with an ISO string makes "everything due" (numbers sort before strings). The Couchbase
+  statement has `IS_STRING(due)` and the in-memory store reads strings only, so the effect was the opposite and as silent: such
+  a query **never** finds a document.
+- **m3** asked `TouchAsync` to catch not-found. The CAS-less touch is gone (it could give the expiry to a receipt committed over
+  the one it re-finished); the re-finish is a CAS `MutateIn` that answers `Missing` when the receipt is gone.
+
+| Finding | Fix |
+| --- | --- |
+| M1 | failure mark only while `outboxPending` (both stores); `ReceiptMarkOutcome` |
+| M2 | explicit no-expiry on the failure/pending paths; `KeepPendingAsync` after a commit over a finished receipt; Couchbase expiry tests assert |
+| M3 | `previousTokenHash`; `SESSION_REPLACED` only for that token, anything else `UNAUTHENTICATED` |
+| M4 | retired `(ledger, Anonymize)` entry and verify step in the purge, never provisioned; missing collection handled |
+| M5 | `DurabilityLevel.None` for the finish of a pending receipt (reasoning checked for the expiry and `TryRefinishAsync`, which keeps `Majority`); Couchbase p99 measurement before the tag |
+| M6 | compact round trip at startup for every compact aggregate, one line per member |
+| M7 | `DueTimeFormat.UnixMilliseconds`; the store refuses a state field in the wrong format |
+| m1 | retention > `ReplayWindowHours`, ≤ 8760 |
+| m2 | a finish skips a receipt with another `committedAtUtc` |
+| m3 | see above; `TryRefinishAsync` logs each outcome accurately |
+| m4 | GM view in the standard format |
+| m5 | this note and the guide (§7.3 re-drive, batched statement, summary item removed) |
+| m6 | `InMemoryDocumentStore` removes expired entries (at most once a minute of store time, on a write; File persists the removal) |
+
 ## Breaking changes
 
 "How it surfaces" quotes the real lines and codes. None of these was run against zh-pvp-server in this slice (no temp-clone
@@ -166,18 +238,20 @@ check like 016 T078); the first-consumer checklist below is written from the spe
 
 | Id | Change | Who is affected | How it surfaces | Fix |
 | --- | --- | --- | --- | --- |
-| BC-1 | Session token `{playerId}.{secret}` and one session document per player (FG-053) | Every player once; code or tests that store, parse or pin tokens; code reading `sessions` by token hash | A `v0.7.0` token answers 401 `UNAUTHENTICATED`; an older token of the same player 401 `SESSION_REPLACED` (now before ban/deletion checks); tokens are 72 characters with a `.` | Log in again (the SDK hands `UNAUTHENTICATED` to the game); treat the token as opaque; keep only the last one |
+| BC-1 | Session token `{playerId}.{secret}` and one session document per player (FG-053) | Every player once; code or tests that store, parse or pin tokens; code reading `sessions` by token hash | A `v0.7.0` token answers 401 `UNAUTHENTICATED`; the token the player's last login replaced 401 `SESSION_REPLACED` (now before ban/deletion checks), any older one 401 `UNAUTHENTICATED`; tokens are 72 characters with a `.` | Log in again (the SDK hands `UNAUTHENTICATED` to the game); treat the token as opaque; keep only the last one |
 | BC-2 | The economy module needs active analytics outside Development/Test (FR-012) | Hosts with economy and `GameServer:Analytics:Enabled=false` or no sink in beta/uat/live | Startup exit 1: `[economy] the ledger is written to analytics, which is not active in '{deployment}' …` | `AddAnalyticsFiles()` (or an `IAnalyticsSink`) and `GameServer:Analytics:Enabled=true` |
 | BC-3 | No `ledger` collection: the ledger is the analytics event `ledger` v1 (FG-052); GM route `economy.ledger` and the console Ledger tab removed; `EconomyOperations.LedgerKind`/`LedgerCollection`, `EconomyRoutes.Ledger`/`LedgerTemplate` and `EconomyModule.LedgerRoute` removed | Readers of the `ledger` collection or the GM ledger route; code using the constants; route lists pinned in tests | `GET /gm/v1/players/{playerId}/ledger` 404; `CS0117` on the constants; no `economy.ledger` in the GM OpenAPI; provisioning reports an existing `ledger` collection unused | Read the analytics `ledger` stream; drop the route from pinned lists; drop the old collection and `ix_ledger_player` once their data is exported or no longer needed |
-| BC-4 | Receipts expire `ReceiptRetentionHours` (default 25 h) after commit and lose their outbox once relayed (FG-051) | GM users reading old receipts; tools that read receipts later (audits, reconciliations); tests that read stored receipts | GM receipt lists cover the retention only; a stored receipt has no `outbox`/`outboxPending`/`gameId`/`environmentId` after relay; a resend after the retention runs as a new command | Use `gm_audit` and analytics for history; verify against receipts right after a run; set `ReceiptRetentionHours` if 25 h is too short (≥ `ReplayWindowHours`) |
-| BC-5 | New setting `GameServer:Commands:ReceiptRetentionHours` validated at startup; cross rule on base64url, minimum `ReceiptMaxBytes` 1110 (was 1112) | Deployments that set it below `ReplayWindowHours` | Startup exit 1: `[deployment] GameServer:Commands:ReceiptRetentionHours is {n}, below ReplayWindowHours {w}: …`; cross-rule line now says `(base64url + 1024)` | Leave it unset or ≥ `ReplayWindowHours` |
+| BC-4 | Receipts expire `ReceiptRetentionHours` (default 25 h) after commit and lose their outbox once relayed (FG-051) | GM users reading old receipts; tools that read receipts later (audits, reconciliations); tests that read stored receipts | GM receipt lists cover the retention only; a stored receipt has no `outbox`/`outboxPending`/`gameId`/`environmentId` after relay; a resend after the retention runs as a new command | Use `gm_audit` and analytics for history; verify against receipts right after a run; set `ReceiptRetentionHours` if 25 h is too short (`ReplayWindowHours + 1`..8760) |
+| BC-5 | New setting `GameServer:Commands:ReceiptRetentionHours` validated at startup (`ReplayWindowHours + 1`..8760); cross rule on base64url, minimum `ReceiptMaxBytes` 1110 (was 1112) | Deployments that set it to `ReplayWindowHours` or less, or above 8760 | Startup exit 1: `[deployment] GameServer:Commands:ReceiptRetentionHours is {n}; allowed {w+1}..8760: …`; cross-rule line now says `(base64url + 1024)` | Leave it unset or set it in the range |
 | BC-6 | Receipt document API: `ReceiptDocument` members are no longer `required`, `GameId`/`EnvironmentId` removed, `CorrelationId` nullable (`EffectiveCorrelationId`), `FromJson(DocumentKey, JsonObject)` (+ `FromStored`); result stored as base64url (`ReceiptResultEncoding`) | Code or tests that build or parse receipts | `CS0117`/`CS7036` at compile time; tests decoding `resultCompact` with `Convert.FromBase64String` fail on `-`/`_` | Use `ReceiptDocument.FromStored` and `ReceiptResultEncoding.Decode` (accepts both alphabets) |
 | BC-7 | Aggregate envelope `{schemaVersion, rev, updatedAtUtc, state}` (FG-050); `LoadedAggregate.CreatedAtUtc` removed; `AggregateDocumentSerializer` constructors take no `GameServerOptions`, `BuildDocument` is static, `SerializeState`/`DeserializeState` take the `PlayerAggregateDescriptor` instead of the state `Type` | Code that constructs the serializer or calls these members; N1QL that filters `pa_*` by envelope `playerId`/`gameId`; tests that read `createdAtUtc` | `CS1729`/`CS1503` (constructor, descriptor argument), `CS0176` (static `BuildDocument` through an instance), `CS1061` (`CreatedAtUtc`); queries on the envelope fields find only not-yet-rewritten documents | `new AggregateDocumentSerializer(metrics[, failures])`, `AggregateDocumentSerializer.BuildDocument(…)`, pass the descriptor; filter by key or `state.*`; account creation time is in the `login` analytics record |
-| BC-8 | `IKeyValueStore.RemoveAsync(StoredDocument existing, CancellationToken)` (CAS remove, `true` when removed) and `ITransactionalDocumentStore.MarkOutboxRelayedAsync(DocumentKey, TimeSpan expiry, CancellationToken)` | Custom store implementations (none outside this repository known) | `CS0535` (interface member not implemented) | Implement them: remove only while the CAS matches; strip the relay fields and set the expiry in one mutation |
-| BC-9 | `IOutboxRelay.TryRefinishAsync(DocumentKey, ReceiptDocument, CancellationToken)` | Custom `IOutboxRelay` implementations and test doubles | `CS0535` | Re-finish a rewritten finished receipt (strip + expiry); a double may return `true` |
+| BC-8 | `IKeyValueStore.RemoveAsync(StoredDocument existing, CancellationToken)` (CAS remove, `true` when removed); `ITransactionalDocumentStore.MarkOutboxRelayedAsync(DocumentKey, DateTimeOffset committedAt, TimeSpan expiry, CancellationToken)`, `MarkOutboxFailedAsync(DocumentKey, DateTimeOffset committedAt, int attempts, DateTimeOffset nextAttemptAt, bool deadLetter, CancellationToken)` and the new `ClearPendingReceiptExpiryAsync(DocumentKey, DateTimeOffset committedAt, CancellationToken)` return `ReceiptMarkOutcome`; a missing collection is `CollectionNotProvisionedException` (an `InvalidOperationException`) | Custom store implementations (none outside this repository known) | `CS0535` (interface member not implemented), `CS1503`/`CS0029` on the changed signatures | Implement them as the two stores do: CAS on a fresh read, apply only to the receipt committed at `committedAt`, a failure mark only while `outboxPending`, explicit no expiry on the failure and clear marks |
+| BC-9 | `IOutboxRelay.TryRefinishAsync(DocumentKey, ReceiptDocument, CancellationToken)` and `KeepPendingAsync(DocumentKey, ReceiptDocument, CancellationToken)` | Custom `IOutboxRelay` implementations and test doubles | `CS0535` | Re-finish a rewritten finished receipt (strip + expiry); clear the expiry of a receipt committed over a finished one; a double may return `true` / do nothing |
 | BC-10 | `SessionService`: constructor without `GameServerOptions`; `KeyOf(playerId)` returns a `DocumentKey`; `ValidateAsync` returns `SessionValidation` (`Valid`/`Replaced`/`Unknown`); `RemoveAsync(playerId, tokenHash)` returns `bool`; `SessionRecord.Key` → `TokenHash`; new `SessionTokens` | Code and tests that use the session service directly | `CS1729`, `CS1503`, `CS1061` | Use the new members |
 | BC-11 | Claim markers `{receiptId, playerId}` and identity mappings without `mappingKey`/`gameId`/`environmentId`/`createdAtUtc` (FR-023) | Tools or tests that read those fields from stored documents | The fields are missing on new documents; old documents keep them | Read the key and the scope instead |
 | BC-12 | `economy.adjust` audit `before`/`after` = `{resource, balance}` (FR-013) | GM frontends and tools that parse `gm_audit` payloads | Non-null `before`/`after` where they were null | Show or parse the new members |
+| BC-14 | Startup runs the compact round trip of `StorageConformance` for every compact aggregate (review r1 M6) | Games with a compact aggregate whose state has an initializer or constructor default, or a member type the check cannot fill | Startup exit 1, one line per member (`… {Type}.{Member} does not survive it: …`) or `… the startup check cannot build a sample of {Type} …` | Remove the default or keep `StateFormat.Standard` |
+| BC-15 | `DueQuery` on a `state.*` field of a `pa_*` collection must use the format the aggregate writes; new `DueTimeFormat.UnixMilliseconds`, `IStateFormatAwareStore` (review r1 M7) | Jobs querying aggregate state with `DueQuery`; custom maintenance stores | `ArgumentException` `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but …` on the job's run (before: the query silently found nothing) | `DueQuery.StateTimeFormat(descriptor.StateFormat)` |
 | BC-13 | Test kit and pinned sizes: receipts, envelopes and claim documents are smaller; `CheckCommit`/`CheckAccountCreation` measure the new shapes; ledger events in `context.Outbox` are kind `analytics` with payload `{event, schemaVersion, timeField, fields}` | Tests that pin byte counts or assert the ledger outbox payload | Assertion failures on byte counts and on `Payload["sourceType"]` | Re-measure; assert `Payload["fields"]["sourceType"]` |
 
 ## Operator steps
@@ -195,8 +269,10 @@ check like 016 T078); the first-consumer checklist below is written from the spe
 A `v0.7.0` receipt the relay had already finished has `outboxPending = false` and no expiry; 019 never touches it again, so it
 stays until the purge of its player. Pending `v0.7.0` receipts need nothing: the 019 relay finishes them and sets their expiry.
 The statement below sets `committedAt + 25 h` (or 60 s from now when that is already past) on finished, non-dead-letter
-receipts without an expiry; it filters on `playerId` so it can use `ix_receipts_player`. Try it on a copy first, check the
-count with the `SELECT` form, and adjust `90000` (seconds) when `ReceiptRetentionHours` is not 25:
+receipts without an expiry; it filters on `playerId` so it can use `ix_receipts_player`. It works in batches of 10 000 so one
+statement never holds the whole collection: run it again until its `mutationCount` is 0 (a receipt it changed no longer has
+`expiration = 0`, so every run takes the next batch). Try it on a copy first, check the count with the `SELECT` form, and
+adjust `90000` (seconds) when `ReceiptRetentionHours` is not 25:
 
 ```sql
 UPDATE `{bucket}`.`{scope}`.`receipts` AS r
@@ -206,7 +282,9 @@ SET META(r).expiration = GREATEST(
 WHERE r.playerId IS NOT MISSING
   AND r.outboxPending = false
   AND IFMISSINGORNULL(r.outboxDeadLetter, false) = false
-  AND META(r).expiration = 0;
+  AND META(r).expiration = 0
+LIMIT 10000;
+-- Repeat until the result's metrics.mutationCount is 0.
 
 -- Count first:
 SELECT COUNT(*) AS receipts FROM `{bucket}`.`{scope}`.`receipts` AS r
@@ -265,8 +343,13 @@ Do not mix `v0.7.0` and 019 instances; stop the old ones first (read from the co
 
 | Spec | As built | Why |
 | --- | --- | --- |
-| FR-040: the session document holds `tokenHash`, `epoch`, `createdAtUtc`, `lastTouchAtUtc`; login upserts it | It also keeps `playerId`; login reads, then Inserts or CAS-Replaces, and keeps a session with a higher epoch (T020: no store upsert added; a CAS `IKeyValueStore.RemoveAsync(StoredDocument)` instead, for FR-043) | The purge finds sessions by `playerId` (old hash-keyed ones too); a blind upsert would let an older racing login win |
-| FR-041: replaced → `SESSION_REPLACED` | Checked before the ban and deletion checks | The server knows only the current hash; the old token's holder learns nothing about a ban |
+| FR-040: the session document holds `tokenHash`, `epoch`, `createdAtUtc`, `lastTouchAtUtc`; login upserts it | It also keeps `playerId` and `previousTokenHash` (the hash the last login replaced); login reads, then Inserts or CAS-Replaces, and keeps a session with a higher epoch (T020: no store upsert added; a CAS `IKeyValueStore.RemoveAsync(StoredDocument)` instead, for FR-043) | The purge finds sessions by `playerId` (old hash-keyed ones too); a blind upsert would let an older racing login win; `previousTokenHash` closes the presence oracle (review r1 M3) |
+| FR-041: replaced → `SESSION_REPLACED` | Only for the token the current session replaced; older and forged tokens answer `UNAUTHENTICATED`; checked before the ban and deletion checks | Answering `SESSION_REPLACED` for any other hash told a forged `{playerId}.{random}` that the player has a session (review r1 M3); the old token's holder learns nothing about a ban |
+| FR-001: retention ≥ `ReplayWindowHours` | Retention > `ReplayWindowHours` and ≤ 8760 | Equal to the window leaves no margin for clock skew; receipts are no history (review r1 m1) |
+| FR-015 / breaking list: the purge's ledger step goes with the collection | The purge keeps anonymizing a `v0.7.0` `ledger` collection (retired entry, never provisioned, skipped when absent) | Ledger documents of a database provisioned by `v0.7.0` still hold player ids until the operator drops the collection (review r1 M4) |
+| FR-032: startup refuses `required` members; the kit checks the round trip | Startup runs the kit's round trip too, one line per member; a type it cannot sample fails startup | An initializer default corrupted compact state silently when the game skipped the kit test (review r1 M6) |
+| FR-030 (compact times as Unix ms) and maintenance queries | `DueTimeFormat.UnixMilliseconds`; the store refuses a state field queried in another format | A due query on compact state compared across JSON types and never matched (review r1 M7) |
+| FR-006 / GM-02: the GM view shows the state | In the standard format for every aggregate | A compact aggregate's stored JSON leaves members out and holds Unix milliseconds (review r1 m4) |
 | Breaking changes list (spec): ledger collection only | The GM route `economy.ledger` and the console Ledger tab are removed with it | The route read the collection |
 | FR-010: `externalReference?` | For IAP it is the payment transaction id, not the purchase token | Analytics never carries a token (LOG-05) |
 | FR-003/FR-004: the relay sets the expiry | Also `IOutboxRelay.TryRefinishAsync`, used by the purge after it rewrites a finished receipt | A replace drops the document expiry |
@@ -274,7 +357,7 @@ Do not mix `v0.7.0` and 019 instances; stop the old ones first (read from the co
 | FR-005: overhead re-measured for the new shape | `ReceiptOverheadBytes` stays 1024; `MinReceiptMaxBytes` 1110 | The relayed receipt is smaller, but the receipt at commit (with its outbox) is what the rule bounds; keeping 1024 keeps the margin |
 | FR-006: GM receipt views show what is stored | `gm.receipt` returns the stored JSON as is (no typed view) | Both shapes, no mapping to maintain |
 | FR-020/R3: no reader of envelope fields | The GM display-name search ordered by the envelope `playerId`; it now orders by `state.displayName` then the key on the new index `ix_profile_display_name_key` | R3 missed one reader |
-| T036: framework aggregates opt in where the check passes | `profile` passes but stays standard | The purge due query compares `state.deleted.purgeAfterUtc` as an ISO string |
+| T036: framework aggregates opt in where the check passes | `profile` passes but stays standard | The purge due query compares `state.deleted.purgeAfterUtc` as an ISO string (`DueTimeFormat.Json`); switching needs the query to follow (`DueQuery.StateTimeFormat`) |
 | FR-023: drop fields no reader uses | `linkedAtUtc` kept on mappings, `receiptId` kept on claim markers; the `gm_audit` projection wrapper unchanged | Only stored record of link time (no code reader); marker ↔ command link; the GM audit view returns the whole document |
 | FR-004 "verified on Couchbase EE 7.6" | Not verified: the Couchbase tests are written, not run | No Couchbase on the implementing machines |
 | FR-050 / T040: one Couchbase-only test run on a `v0.7.0` worktree | One helper, two tests (default store and Couchbase); the creation receipt id read from the account-creation log line; `v0.7.0` measured in-memory with a throwaway adapted copy in a `git archive` export | The default-store test runs everywhere; the creation receipt id is not on the wire |
@@ -287,15 +370,19 @@ cluster (EE 7.6) before the round tag:
 
 | Task | Test | Proves |
 | --- | --- | --- |
-| T006 | `CouchbaseReceiptExpiryTests` (3 tests) | A transaction-committed receipt is stripped and given an expiry by a sub-document mutation and is gone after it; a dead letter keeps outbox and no expiry; a transactionally rewritten finished receipt gets its expiry back |
+| T006, r1 M2 | `CouchbaseReceiptExpiryTests` (5 tests) | A transaction-committed receipt is stripped and given an expiry by a sub-document mutation and is gone after it; a dead letter keeps outbox and no expiry (asserted); a failure mark clears an expiry the pending receipt carries (`MutateIn` with expiry 0 and `PreserveTtl(false)`); a receipt committed over an expiring one keeps no expiry after `KeepPendingAsync` (whether the transactional replace keeps the old expiry is what this run shows); a transactionally rewritten finished receipt gets its expiry back and a late failure mark is `Skipped` |
+| r1 M1, m2, M7 | `CouchbaseStoreConformanceTests` (the shared `StoreConformanceTests`: receipt marks on missing, finished and superseded receipts; due query in Unix milliseconds, mixed numbers and strings; format refusal) | The guards and the two-range due query on N1QL |
+| r1 M4 | `CouchbaseStoreConformanceTests.A_reference_query_on_a_missing_collection_throws_collection_not_provisioned` | N1QL error 12003 maps to `CollectionNotProvisionedException` (the code reads `IQueryErrorContext.Errors[].Code`; the error shape is from the SDK 3.10 types, not from a cluster) |
 | T015 | `CouchbaseProvisioningTests.An_existing_ledger_collection_is_reported_unused_and_left_in_place` | FR-014 report on a real cluster |
-| T024 | `CouchbaseSessionTests.Five_logins_leave_one_document_and_logout_removes_it` | SC-004 and the CAS logout on Couchbase |
+| T024, r1 M3 | `CouchbaseSessionTests.Five_logins_leave_one_document_and_logout_removes_it` | SC-004, the CAS logout and `previousTokenHash` (only the last replaced token answers `SESSION_REPLACED`) on Couchbase |
 | T030 | `CouchbaseLeaseAndPurgeTests.The_gm_display_name_search_reads_its_index_in_order` | EXPLAIN uses `ix_profile_display_name_key`, no sort |
 | T021 | `CouchbaseLeaseAndPurgeTests.Reference_queries_of_every_anonymized_or_removed_collection_use_a_player_index` (existing test, not changed in 019) | EXPLAIN of the purge's session lookup by `playerId` on the new player-keyed documents (and the other reference queries) |
 | T040 | `StorageFootprintMeasurement` (Couchbase project) | The R7 table on Couchbase (stored sizes) |
 | SC-005 | full suite with `COUCHBASE_CONNSTR` | — |
+| r1 M5 | `tools/GameServer.LoadTest` against Couchbase (EE 7.6, the replica count of the deployment), p99 of the command routes with the relay finish at `DurabilityLevel.None`, compared with the `v0.7.0` run | The finish no longer waits for replication on the request path; required before the tag |
 
-Also unverified: the optional operator statement above.
+Also unverified: the optional operator statement above (now batched), the numeric due-query EXPLAIN (`IS_NUMBER(due)` range
+on the due index; no Couchbase test pins its plan yet).
 
 ## Known before the tag / follow-ups
 
@@ -303,5 +390,10 @@ Also unverified: the optional operator statement above.
 - **`gm_audit` projection wrapper** still writes `gameId`/`environmentId` (and the job lease and staff audit documents keep
   theirs). A later slice can slim the wrapper together with the GM audit view.
 - **`v0.7.0` receipts without expiry** stay until the purge unless the operator runs the statement above.
-- **`LegacyLedgerOutboxConsumer`** can be removed one release after no `v0.7.0` receipt can still be pending.
-- **`samples/SampleGame/SampleGame/SampleGameModel.cs`** has a `// <summary>` comment that should be `///` (stream C; cosmetic).
+- **`LegacyLedgerOutboxConsumer`** can be removed one release after no `v0.7.0` receipt can still be pending; the retired
+  `ledger` purge entry once no deployment keeps the `v0.7.0` collection.
+- **Residual window of `KeepPendingAsync`** (review r1 M2): a crash between the commit of a receipt over a finished one and the
+  expiry clear may let that receipt expire before its relay. Removing it would need the transaction to set "no expiry", which
+  Couchbase transactions cannot do.
+- **Couchbase p99 with `DurabilityLevel.None` on the finish** (review r1 M5): measure with `tools/GameServer.LoadTest` before the
+  tag (above).
