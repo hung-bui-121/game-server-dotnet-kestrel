@@ -208,14 +208,25 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
 
 ## Phase 6 — Release and verify
 
-- [ ] T060 `release-notes-draft.md` (like 021): fixed list, BC-1..BC-4 with zh-pvp migration (handler null guard; `Load()`
+- [x] T060 `release-notes-draft.md` (like 021): fixed list, BC-1..BC-4 with zh-pvp migration (handler null guard; `Load()`
   kept, `SectionsReset` optional; delete `CommitSizes.cs` + FG-035 marker; replace the Editor copy of the folder rule; switch
   `ChestHandlerTests` to the preview; optional auto-retry with `IsDefinitelyNotCommitted`), correction of `v0.7.0` 016/BC-10
   text, "unchanged" list (no route/wire/proto/document change, versions stay `0.7.0`). zh-pvp list read against the game repo
   (read-only). Done when: every BC of the spec has a row and a migration line.
-- [ ] T061 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
+  — read against zh-pvp-server `103a88a` and zh-pvp-client `97d0bc2fc` (both read-only). Facts found: `PlayerReadModel.Read`
+  already returns null and `OnSectionChanged` refreshes from it (the risk is in `Changed` subscribers); the folder-rule copy is
+  the private `OnlineSettings.FolderNameProblem` (the friction log calls it `EnvironmentNameProblem`); `CommitSizes.cs` parses a
+  `ReceiptMaxBytes = 0` line and keeps working until it is replaced (22 files use it); `OnlineSession.LoginAsync` retries only
+  no-answer. `v0.7.0.md` not edited: the 016/BC-10 correction is a section of the draft.
+- [x] T061 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
   Architecture.Tests. Done when: totals recorded here (expected: baseline + new tests, 0 failed).
+  — at `b7d0df4`: build 0 warnings / 0 errors; in-memory 3484 / 3351 passed / 0 failed / 133 skipped; File 3484 / 3351 / 0 /
+  133 (baseline 3370 / 3237 / 133: +114 tests, same skips); `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99. First run
+  each; no flaky test seen in any run of the slice.
 - [ ] T062 Round gate (Couchbase, not run here): Couchbase integration suite; VERIFY an expired transaction never committed
   (research R2) and that the docs' Local ↔ Couchbase read statement holds (R7). Done when: listed in the release notes VERIFY
   table with the command to run.
+  — open: no Couchbase or Docker on this machine. What must run is in the release-notes draft, "VERIFY on Couchbase" (V1
+  integration suite, V2 expired login transaction leaves profile/epoch unchanged, V3 ambiguity as documented, V4 parallel
+  multi-key reads).
 - [ ] T063 tech-lead review; fix; re-review.
