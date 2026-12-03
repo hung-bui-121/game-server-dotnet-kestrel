@@ -22,6 +22,7 @@ public sealed class QueryRunner(
     ModuleRegistry registry,
     PlayerSnapshotReader reader,
     IPlayerStatusSource statuses,
+    IHiddenStateMembers hidden,
     IGameConfig config,
     IClock clock,
     PerPlayerQueryLimiter limiter,
@@ -66,11 +67,34 @@ public sealed class QueryRunner(
     }
 
     /// <summary>
-    /// Codes that end the client's own session or lock it out (the SDK clears its session on them): the query pipeline never
-    /// answers them, whoever they are about (FR-024).
+    /// Codes the SDK acts on for the whole client (<c>GameServerClient.Notify</c>): <c>SESSION_REPLACED</c>, <c>ACCOUNT_DELETED</c>,
+    /// <c>ACCOUNT_SUSPENDED</c>, <c>SWITCH_ACCOUNT</c> (session cleared or account blocked) and <c>MAINTENANCE</c>,
+    /// <c>UPDATE_REQUIRED</c> (app-wide gate events). Authentication and the gate answer them before a query runs; a query
+    /// handler or its request mapping never does, whoever they are about (FR-024, review r1 m1).
     /// </summary>
-    internal static bool IsAccountCode(ErrorCode code) =>
-        code == CoreErrorCodes.AccountDeleted || code == CoreErrorCodes.AccountSuspended || code == CoreErrorCodes.SessionReplaced;
+    internal static bool IsClientEventCode(ErrorCode code) =>
+        code == CoreErrorCodes.SessionReplaced
+        || code == CoreErrorCodes.AccountDeleted
+        || code == CoreErrorCodes.AccountSuspended
+        || code == CoreErrorCodes.SwitchAccount
+        || code == CoreErrorCodes.Maintenance
+        || code == CoreErrorCodes.UpdateRequired;
+
+    /// <summary>
+    /// FR-024: a client event code from a query handler or its request mapping is a module bug, answered INTERNAL with one Error line
+    /// (logged under <see cref="LogCategory"/>).
+    /// </summary>
+    internal static GameServerException ClientEventCodeRefused(ILogger logger, string operation, string actorId, ErrorCode code, Exception? inner)
+    {
+        logger.LogError(
+            "Query {Operation} of actor {ActorId} answered {Code}; a query never answers SESSION_REPLACED, ACCOUNT_DELETED, ACCOUNT_SUSPENDED, " +
+            "SWITCH_ACCOUNT, MAINTENANCE or UPDATE_REQUIRED (the client would end its own session or stop the app), so the answer is INTERNAL. " +
+            "Fix: reject with a code of the game, e.g. a 'player unavailable' code (FR-024).",
+            operation,
+            actorId,
+            code.Name);
+        return ReportedFailure.Mark(new GameServerException(CoreErrorCodes.Internal, $"Query {operation} answered {code.Name}.", inner));
+    }
 
     private async Task<QueryExecution> ExecuteCoreAsync(QueryInvocation invocation, CancellationToken requestAborted)
     {
@@ -93,7 +117,8 @@ public sealed class QueryRunner(
             descriptor,
             descriptor.Reads.Distinct(StringComparer.Ordinal).ToDictionary(id => id, registry.GetAggregate, StringComparer.Ordinal),
             statuses.GetStatusAsync,
-            ReadAsync);
+            ReadAsync,
+            hidden);
 
         IQueryOutcome outcome;
         byte[] result = [];
@@ -106,9 +131,9 @@ public sealed class QueryRunner(
                 result = invocation.EncodeResult(outcome.Result!);
             }
         }
-        catch (GameServerException ex) when (IsAccountCode(ex.Code))
+        catch (GameServerException ex) when (IsClientEventCode(ex.Code))
         {
-            throw AccountCodeRefused(descriptor.Operation, actor, ex.Code, ex);
+            throw ClientEventCodeRefused(_logger, descriptor.Operation, actor.ActorId, ex.Code, ex);
         }
         catch (GameServerException)
         {
@@ -127,9 +152,19 @@ public sealed class QueryRunner(
         }
 
         var code = outcome.Error ?? CoreErrorCodes.Internal;
-        if (IsAccountCode(code))
+        if (IsClientEventCode(code))
         {
-            throw AccountCodeRefused(descriptor.Operation, actor, code, inner: null);
+            throw ClientEventCodeRefused(_logger, descriptor.Operation, actor.ActorId, code, inner: null);
+        }
+
+        if (code == CoreErrorCodes.Ok)
+        {
+            // A rejection must not read as success with an empty result (review r1 m6).
+            _logger.LogError(
+                "Query {Operation} of actor {ActorId} rejected with OK; the answer is INTERNAL. Fix: return QueryOutcome.Ok(result), or reject with a code of the game.",
+                descriptor.Operation,
+                actor.ActorId);
+            throw ReportedFailure.Mark(new GameServerException(CoreErrorCodes.Internal, $"Query {descriptor.Operation} rejected with OK."));
         }
 
         if (code.HttpStatus != 200)
@@ -149,18 +184,6 @@ public sealed class QueryRunner(
                 CoreErrorCodes.Forbidden,
                 $"Actor {actor.ActorType} may not run query {descriptor.Operation} ({descriptor.Profile}).");
         }
-    }
-
-    /// <summary>FR-024: an account code from a query handler is a module bug, answered INTERNAL with one Error line.</summary>
-    private GameServerException AccountCodeRefused(string operation, ActorContext actor, ErrorCode code, Exception? inner)
-    {
-        _logger.LogError(
-            "Query {Operation} of actor {ActorId} answered {Code}; a query never answers ACCOUNT_DELETED, ACCOUNT_SUSPENDED or SESSION_REPLACED " +
-            "(the client would end its own session), so the answer is INTERNAL. Fix: reject with a code of the game, e.g. a 'player unavailable' code (FR-024).",
-            operation,
-            actor.ActorId,
-            code.Name);
-        return ReportedFailure.Mark(new GameServerException(CoreErrorCodes.Internal, $"Query {operation} answered {code.Name}.", inner));
     }
 
     private Task<LoadedAggregate> ReadAsync(string playerId, PlayerAggregateDescriptor descriptor, bool otherPlayer, CancellationToken cancellationToken) =>

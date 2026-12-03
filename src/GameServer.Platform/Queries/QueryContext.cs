@@ -20,7 +20,8 @@ internal delegate Task<LoadedAggregate> QueryAggregateReader(
 /// <summary>
 /// <see cref="IQueryContext"/> of one query (slice 020, FR-020..FR-023): the declared-reads rule, the target rule and the player status
 /// rule, over readers the runner (store) or the test kit's double (seeds) gives. Each (player, aggregate) is read once per query and
-/// each other player's status asked once; every read returns a fresh copy of the state. Safe for parallel calls of one handler.
+/// each other player's status asked once; every read returns a fresh copy of the state, and another player's state comes without
+/// its hidden members (FG-027, review r1 M1). Safe for parallel calls of one handler.
 /// </summary>
 internal sealed class QueryContext : IQueryContext
 {
@@ -32,9 +33,13 @@ internal sealed class QueryContext : IQueryContext
     private readonly QueryStatusReader _status;
     private readonly QueryAggregateReader _read;
     private readonly ConcurrentDictionary<string, PlayerStatus> _statuses = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<(string PlayerId, string AggregateId), LoadedAggregate> _loaded = new();
+    private readonly IHiddenStateMembers _hidden;
+
+    // The state JSON the handler may see: another player's without its hidden members (review r1 M1).
+    private readonly ConcurrentDictionary<(string PlayerId, string AggregateId), byte[]> _loaded = new();
 
     /// <param name="reads">The descriptors of <see cref="QueryDescriptor.Reads"/>, by aggregate id.</param>
+    /// <param name="hidden">Members removed from another player's state before the handler sees it (FG-027, review r1 M1).</param>
     public QueryContext(
         ActorContext actor,
         DateTimeOffset now,
@@ -42,7 +47,8 @@ internal sealed class QueryContext : IQueryContext
         QueryDescriptor descriptor,
         IReadOnlyDictionary<string, PlayerAggregateDescriptor> reads,
         QueryStatusReader status,
-        QueryAggregateReader read)
+        QueryAggregateReader read,
+        IHiddenStateMembers hidden)
     {
         Actor = actor;
         Now = now;
@@ -51,6 +57,7 @@ internal sealed class QueryContext : IQueryContext
         _reads = reads;
         _status = status;
         _read = read;
+        _hidden = hidden;
     }
 
     public ActorContext Actor { get; }
@@ -72,13 +79,14 @@ internal sealed class QueryContext : IQueryContext
         }
 
         var key = (playerId, aggregateId);
-        if (!_loaded.TryGetValue(key, out var loaded))
+        if (!_loaded.TryGetValue(key, out var json))
         {
-            loaded = await _read(playerId, descriptor, other, cancellationToken);
-            loaded = _loaded.GetOrAdd(key, loaded);
+            var loaded = await _read(playerId, descriptor, other, cancellationToken);
+            json = other ? HiddenStateStripper.Strip(loaded.StateJson, descriptor.StateType, _hidden.For(aggregateId)) : loaded.StateJson;
+            json = _loaded.GetOrAdd(key, json);
         }
 
-        return QueryRead<TState>.Available((TState)AggregateDocumentSerializer.DeserializeState(loaded.StateJson, descriptor));
+        return QueryRead<TState>.Available((TState)AggregateDocumentSerializer.DeserializeState(json, descriptor));
     }
 
     public async ValueTask<PlayerStatus> GetPlayerStatusAsync(string playerId, CancellationToken cancellationToken = default)

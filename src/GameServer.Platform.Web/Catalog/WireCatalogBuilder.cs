@@ -2,6 +2,7 @@ using GameServer.Modules;
 using GameServer.Platform.Registry;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Routing;
+using GameServer.Queries;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace GameServer.Platform.Web.Catalog;
@@ -39,7 +40,13 @@ internal static class WireCatalogBuilder
             mappers.TryGetContract(aggregate.AggregateId, out var contract);
             if (contract is not null)
             {
-                contracts[aggregate.AggregateId] = new WireContractEntry(contract, aggregate.StateType, (contract as IWireMapperReplacement)?.ReplacedMessage);
+                var otherPlayerQueries = registry.Queries.Values
+                    .Where(q => q.Descriptor.Target == QueryTarget.AnyPlayer && q.Descriptor.Reads.Contains(aggregate.AggregateId, StringComparer.Ordinal))
+                    .Select(q => q.Descriptor.Operation)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+                contracts[aggregate.AggregateId] = new WireContractEntry(
+                    contract, aggregate.StateType, (contract as IWireMapperReplacement)?.ReplacedMessage, otherPlayerQueries);
             }
 
             sections.Add(new SectionEntry(

@@ -193,6 +193,21 @@ internal static partial class WireCatalogRules
                 $"[aggregate {id}] hidden member '{path}' does not exist on {contract.StateType.Name}. Fix: use C# member names joined by '.' (FG-027).");
         }
 
+        // A query removes hidden members from another player's state before deserializing it: each must come back as its default.
+        if (entry.OtherPlayerQueries.Count > 0)
+        {
+            foreach (var path in contract.HiddenMembers)
+            {
+                if (HiddenStateStripper.Unstrippable(entry.AggregateStateType, path) is { } reason)
+                {
+                    errors.Add(
+                        $"[aggregate {id}] hidden member '{path}' {reason}, and query {string.Join(", ", entry.OtherPlayerQueries.Select(q => $"'{q}'"))} " +
+                        "reads the aggregate of other players without its hidden members. Fix: give the member a default (an optional property, " +
+                        "or a nullable or defaulted constructor parameter), or read the aggregate with QueryTarget.Self (FG-027, review r1 M1).");
+                }
+            }
+        }
+
         foreach (var path in contract.MayStayDefaultFields.Where(path => !ResolvesField(contract.Message, path)))
         {
             errors.Add($"[aggregate {id}] field '{path}' does not exist on {contract.Message.FullName}. Fix: use proto field names joined by '.' (FG-027).");

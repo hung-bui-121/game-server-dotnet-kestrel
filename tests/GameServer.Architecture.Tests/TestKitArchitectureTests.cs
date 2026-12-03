@@ -65,6 +65,9 @@ public sealed class TestKitArchitectureTests
         "GameServer.Platform.Queries.QueryContext",
         "GameServer.Platform.Queries.QueryStatusReader",
         "GameServer.Platform.Queries.QueryAggregateReader",
+
+        // Review r1 M1: the double removes hidden members as the runner does and runs the same startup rule.
+        "GameServer.Platform.Aggregates.HiddenStateStripper",
     ];
 
     private static readonly string[] AllowedInternalMembers =
@@ -81,8 +84,12 @@ public sealed class TestKitArchitectureTests
         "GameServer.Platform.Registry.ModuleRegistry::get_AccountInitializers",
         "GameServer.Platform.Commands.AccountCreation::InitializerOperation",
 
-        // QueryCheck (slice 020 T030): the account codes the runner answers INTERNAL (FR-024).
-        "GameServer.Platform.Queries.QueryRunner::IsAccountCode",
+        // QueryCheck (slice 020 T030): the client event codes the runner answers INTERNAL (FR-024, review r1 m1).
+        "GameServer.Platform.Queries.QueryRunner::IsClientEventCode",
+
+        // QueryContextDouble (review r1 m2): the startup rules of one query and the server-only refusal of the runner's reader.
+        "GameServer.Platform.Registry.ModuleRegistry::QueryFaults",
+        "GameServer.Platform.Aggregates.PlayerSnapshotReader::ServerOnlyMessage",
     ];
 
     /// <summary>

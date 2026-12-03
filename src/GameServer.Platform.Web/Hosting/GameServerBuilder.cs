@@ -195,6 +195,7 @@ public static class GameServerBuilderExtensions
         services.AddSingleton<PerPlayerQueryLimiter>();
         services.AddSingleton<IQueryRunner, QueryRunner>();
         services.TryAddSingleton<IPlayerStatusSource, ProfileDocumentStatusSource>();
+        services.TryAddSingleton<IHiddenStateMembers, WireMapperHiddenMembers>();
         services.AddSingleton<IOutboxRelay, OutboxRelay>();
         AddAnalytics(services);
         services.AddSingleton<OutboxSweeper>();

@@ -43,7 +43,7 @@ public sealed class QueryPipelineTests : IAsyncLifetime
         var response = await QueryAsync(QueryProbeModule.Request(_target.PlayerId));
 
         response.Code.ShouldBe("OK");
-        Result(response).ShouldBe("Bob|42");
+        Result(response).ShouldBe("|42", "the card's Name is hidden (FG-027): removed from another player's state (review r1 M1)");
         response.ServerTimeUtcMs.ShouldBe(_host.Clock.UtcNow.ToUnixTimeMilliseconds());
         _counts.Writes.ShouldBe(0, "SC-001: a query writes nothing");
         _counts.Transactions.ShouldBe(0, "SC-001: a query opens no transaction");
@@ -62,8 +62,8 @@ public sealed class QueryPipelineTests : IAsyncLifetime
         await QueryProbeModule.SeedAsync(_host, _target.PlayerId, "Bob", 2);
         var second = await QueryAsync(QueryProbeModule.Request(_target.PlayerId));
 
-        Result(first).ShouldBe("Bob|1");
-        Result(second).ShouldBe("Bob|2", "nothing replays a query");
+        Result(first).ShouldBe("|1");
+        Result(second).ShouldBe("|2", "nothing replays a query");
         _host.Store.Count(ReceiptDocument.Collection).ShouldBe(0);
     }
 
@@ -153,13 +153,17 @@ public sealed class QueryPipelineTests : IAsyncLifetime
         await writer.UpdateAsync<ProfileState>(_caller.PlayerId, IdentityAggregates.Profile,
             p => p with { Ban = new BanInfo { Scope = ["qprobe"] } }, CancellationToken.None);
 
-        Result(await QueryAsync(QueryProbeModule.Request(_target.PlayerId))).ShouldBe("Bob|5");
+        Result(await QueryAsync(QueryProbeModule.Request(_target.PlayerId))).ShouldBe("|5");
     }
 
     [Theory]
     [InlineData(ProbeMode.RejectAccountDeleted, "ACCOUNT_DELETED")]
     [InlineData(ProbeMode.ThrowSessionReplaced, "SESSION_REPLACED")]
-    public async Task An_account_code_from_a_handler_is_answered_internal_with_one_error_line(ProbeMode mode, string code)
+    [InlineData(ProbeMode.RejectSwitchAccount, "SWITCH_ACCOUNT")]
+    [InlineData(ProbeMode.ThrowMaintenance, "MAINTENANCE")]
+    [InlineData(ProbeMode.RejectUpdateRequired, "UPDATE_REQUIRED")]
+    [InlineData(ProbeMode.MapAccountDeleted, "ACCOUNT_DELETED")]
+    public async Task A_client_event_code_from_a_handler_or_its_mapping_is_answered_internal_with_one_error_line(ProbeMode mode, string code)
     {
         var http = await PostAsync(QueryProbeModule.Request(_target.PlayerId, mode));
 
@@ -228,6 +232,110 @@ public sealed class QueryPipelineTests : IAsyncLifetime
         entry.Properties["ResultCode"].ShouldBe("QPROBE_UNAVAILABLE");
         entry.Properties["Replayed"].ShouldBe(false);
         entry.Properties.ShouldContainKey("DurationMs");
+    }
+
+    [Fact]
+    public async Task Another_players_state_comes_without_its_hidden_members_and_the_callers_own_keeps_them()
+    {
+        var writer = _host.Services.GetRequiredService<GameServer.Platform.Aggregates.IPlayerAggregateWriter>();
+        await writer.UpdateAsync<ProfileState>(_target.PlayerId, IdentityAggregates.Profile,
+            p => p with { DisplayName = "Bob", Ban = new BanInfo { Scope = ["qprobe"], Reason = "secret reason" } }, CancellationToken.None);
+        await writer.UpdateAsync<ProfileState>(_caller.PlayerId, IdentityAggregates.Profile,
+            p => p with { DisplayName = "Me", Ban = new BanInfo { Scope = ["qprobe"] } }, CancellationToken.None);
+        await QueryProbeModule.SeedAsync(_host, _caller.PlayerId, "MyName", 1);
+
+        // Review r1 M1: profile hides Ban, Deleted and Identities (IdentityModule's mapper); another player's come back as defaults.
+        Result(await QueryAsync(QueryProbeModule.Request(_target.PlayerId, ProbeMode.Profile))).ShouldBe("Bob|ban:False|ids:0");
+        Result(await QueryAsync(QueryProbeModule.Request(_caller.PlayerId, ProbeMode.Profile))).ShouldBe("Me|ban:True|ids:1");
+        Result(await QueryAsync(QueryProbeModule.Request(_caller.PlayerId, ProbeMode.SelfCardName), QueryProbeModule.SelfRoute.Template))
+            .ShouldBe("MyName", "a Self query reads the caller's own state whole");
+    }
+
+    [Fact]
+    public async Task No_failing_query_path_writes_or_opens_a_transaction()
+    {
+        QueryProbeModule.SeedBrokenCard(_host, _target.PlayerId);
+        var deleted = await LoginAsync();
+        await _host.Services.GetRequiredService<GameServer.Platform.Aggregates.IPlayerAggregateWriter>().UpdateAsync<ProfileState>(
+            deleted.PlayerId,
+            IdentityAggregates.Profile,
+            p => p with { Deleted = new DeletionInfo { RequestedAtUtc = _host.Clock.UtcNow, PurgeAfterUtc = _host.Clock.UtcNow.AddDays(30) } },
+            CancellationToken.None);
+        _counts.Reset();
+
+        // Review r1 m4: unavailable (unknown, deleted), broken aggregate, INTERNAL (undeclared read, exception, OK rejection) and the
+        // client-event-code guard of the handler and of the mapping.
+        (await QueryAsync(QueryProbeModule.Request("p_00000000000000000000000000"))).Code.ShouldBe("QPROBE_UNAVAILABLE");
+        (await QueryAsync(QueryProbeModule.Request(deleted.PlayerId))).Code.ShouldBe("QPROBE_UNAVAILABLE");
+        (await (await PostAsync(QueryProbeModule.Request(_target.PlayerId))).ReadErrorAsync()).Code.ShouldBe("AGGREGATE_UNREADABLE");
+        foreach (var mode in new[] { ProbeMode.Undeclared, ProbeMode.Throw, ProbeMode.RejectOk, ProbeMode.RejectAccountDeleted, ProbeMode.MapAccountDeleted })
+        {
+            (await (await PostAsync(QueryProbeModule.Request(_target.PlayerId, mode))).ReadErrorAsync()).Code.ShouldBe("INTERNAL", mode.ToString());
+        }
+
+        _counts.Writes.ShouldBe(0);
+        _counts.Transactions.ShouldBe(0);
+        _counts.Queries.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_status_read_after_the_profile_cache_expired_fills_it_with_a_read_and_writes_nothing()
+    {
+        (await QueryAsync(QueryProbeModule.Request(_target.PlayerId, ProbeMode.Status))).Result.ShouldBe(Wire("Active"));
+        _host.Clock.Advance(TimeSpan.FromSeconds(61));
+        _counts.Reset();
+
+        (await QueryAsync(QueryProbeModule.Request(_target.PlayerId, ProbeMode.Status))).Result.ShouldBe(Wire("Active"));
+
+        _counts.Reads.ShouldBeGreaterThan(0, "the expired entry is read again");
+        _counts.Writes.ShouldBe(0);
+        _counts.Transactions.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_target_profile_that_cannot_be_read_is_unavailable_like_an_unknown_player(bool versionAhead)
+    {
+        // Review r1 m3: AGGREGATE_UNREADABLE / AGGREGATE_VERSION_AHEAD here would tell the caller that the player exists.
+        _host.Store.Seed(
+            new DocumentKey(IdentityAggregates.ProfileDescriptor.Collection, _target.PlayerId),
+            new System.Text.Json.Nodes.JsonObject
+            {
+                ["schemaVersion"] = versionAhead ? 99 : 1,
+                ["rev"] = 9,
+                ["updatedAtUtc"] = "2026-12-01T00:00:00.000Z",
+                ["state"] = versionAhead
+                    ? new System.Text.Json.Nodes.JsonObject()
+                    : new System.Text.Json.Nodes.JsonObject { ["sessionEpoch"] = new System.Text.Json.Nodes.JsonObject() },
+            });
+        _host.Clock.Advance(TimeSpan.FromSeconds(61));
+
+        (await QueryAsync(QueryProbeModule.Request(_target.PlayerId, ProbeMode.Status))).Result.ShouldBe(Wire("Unavailable"));
+        (await QueryAsync(QueryProbeModule.Request(_target.PlayerId))).Code.ShouldBe("QPROBE_UNAVAILABLE");
+    }
+
+    [Fact]
+    public async Task A_rejection_with_ok_is_answered_internal_with_one_error_line()
+    {
+        var http = await PostAsync(QueryProbeModule.Request(_target.PlayerId, ProbeMode.RejectOk));
+
+        http.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        (await http.ReadErrorAsync()).Code.ShouldBe("INTERNAL");
+        _host.LogEntries.Where(e => e.Category == QueryRunner.LogCategory && e.Level == LogLevel.Error).ShouldHaveSingleItem().Message
+            .ShouldStartWith($"Query qprobe.card of actor {_caller.PlayerId} rejected with OK; the answer is INTERNAL.");
+    }
+
+    [Fact]
+    public async Task A_client_visible_read_of_a_server_only_aggregate_throws_before_any_store_read()
+    {
+        var reader = _host.Services.GetRequiredService<GameServer.Platform.Aggregates.PlayerSnapshotReader>();
+        _counts.Reset();
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(() => reader.ReadClientVisibleAsync(_target.PlayerId, QueryProbeModule.Secret, CancellationToken.None));
+
+        ex.Message.ShouldStartWith("Aggregate 'qp_secret' is server-only: it is never read for another player's response (FG-014).");
+        _counts.Reads.ShouldBe(0, "review r1 m5: refused before the key-value read");
     }
 
     [Fact]

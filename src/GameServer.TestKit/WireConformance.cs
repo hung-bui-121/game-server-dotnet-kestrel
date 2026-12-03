@@ -83,7 +83,7 @@ public static class WireConformance
     }
 
     /// <summary>The modules' registrations in a bare collection; only the <see cref="IAggregateWireMapper"/> services are resolved.</summary>
-    private static AggregateWireMapperRegistry MappersOf(IEnumerable<IGameModule> modules)
+    internal static AggregateWireMapperRegistry MappersOf(IEnumerable<IGameModule> modules)
     {
         var services = new ServiceCollection();
         foreach (var module in modules)

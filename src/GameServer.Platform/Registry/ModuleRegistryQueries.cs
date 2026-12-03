@@ -1,5 +1,7 @@
 using GameServer.Actors;
+using GameServer.Aggregates;
 using GameServer.Errors;
+using GameServer.Platform.Queries;
 using GameServer.Queries;
 
 namespace GameServer.Platform.Registry;
@@ -18,7 +20,8 @@ public sealed partial class ModuleRegistry
 
     /// <summary>
     /// One line per fault: operation name, unique across commands and queries, profile Player, 1..<see cref="QueryDescriptor.MaxReads"/>
-    /// distinct registered aggregates, and only client-visible ones when another player may be read (FR-021).
+    /// distinct registered aggregates, only client-visible ones when another player may be read (FR-021), and a handler constructor
+    /// that cannot reach the store (review r1 M2).
     /// </summary>
     private void ValidateQueries(List<string> errors)
     {
@@ -58,33 +61,48 @@ public sealed partial class ModuleRegistry
                     errors.Add($"[module {owner}] query '{d.Operation}' is already registered by module '{seen[d.Operation]}'. Fix: register each query once.");
                 }
 
-                if (d.Profile != SecurityProfile.Player)
-                {
-                    errors.Add(
-                        $"[module {owner}] query '{d.Operation}' uses profile {d.Profile}. Fix: queries are Player only; GM reads use the GM API (FR-001).");
-                }
-
-                if (d.Reads.Count is < 1 or > QueryDescriptor.MaxReads || d.Reads.Distinct(StringComparer.Ordinal).Count() != d.Reads.Count)
-                {
-                    errors.Add(
-                        $"[module {owner}] query '{d.Operation}' reads {d.Reads.Count} aggregates. " +
-                        $"Fix: declare 1..{QueryDescriptor.MaxReads} distinct aggregates in Reads (FR-001).");
-                }
-
-                foreach (var id in d.Reads.Distinct(StringComparer.Ordinal))
-                {
-                    if (!aggregates.TryGetValue(id, out var aggregate))
-                    {
-                        errors.Add($"[module {owner}] query '{d.Operation}' reads unknown aggregate '{id}'. Fix: register the aggregate or fix Reads.");
-                    }
-                    else if (d.Target == QueryTarget.AnyPlayer && !aggregate.ClientVisible)
-                    {
-                        errors.Add(
-                            $"[module {owner}] query '{d.Operation}' may read any player but declares server-only aggregate '{id}'. " +
-                            "Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).");
-                    }
-                }
+                errors.AddRange(QueryFaults(owner, query, aggregates));
             }
+        }
+    }
+
+    /// <summary>
+    /// The rules of one query on its own (shared with the test kit's double): profile Player, 1..<see cref="QueryDescriptor.MaxReads"/>
+    /// distinct registered aggregates, only client-visible ones when another player may be read (FR-021), and a handler constructor that
+    /// cannot reach the store (review r1 M2).
+    /// </summary>
+    internal static IEnumerable<string> QueryFaults(string owner, QueryRegistration query, IReadOnlyDictionary<string, PlayerAggregateDescriptor> aggregates)
+    {
+        var d = query.Descriptor;
+        if (d.Profile != SecurityProfile.Player)
+        {
+            yield return $"[module {owner}] query '{d.Operation}' uses profile {d.Profile}. Fix: queries are Player only; GM reads use the GM API (FR-001).";
+        }
+
+        if (d.Reads.Count is < 1 or > QueryDescriptor.MaxReads || d.Reads.Distinct(StringComparer.Ordinal).Count() != d.Reads.Count)
+        {
+            yield return
+                $"[module {owner}] query '{d.Operation}' reads {d.Reads.Count} aggregates. " +
+                $"Fix: declare 1..{QueryDescriptor.MaxReads} distinct aggregates in Reads (FR-001).";
+        }
+
+        foreach (var id in d.Reads.Distinct(StringComparer.Ordinal))
+        {
+            if (!aggregates.TryGetValue(id, out var aggregate))
+            {
+                yield return $"[module {owner}] query '{d.Operation}' reads unknown aggregate '{id}'. Fix: register the aggregate or fix Reads.";
+            }
+            else if (d.Target == QueryTarget.AnyPlayer && !aggregate.ClientVisible)
+            {
+                yield return
+                    $"[module {owner}] query '{d.Operation}' may read any player but declares server-only aggregate '{id}'. " +
+                    "Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).";
+            }
+        }
+
+        foreach (var fault in QueryHandlerDependencies.Faults(owner, query))
+        {
+            yield return fault;
         }
     }
 

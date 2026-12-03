@@ -1,3 +1,4 @@
+using GameServer.Errors;
 using GameServer.Platform.Queries;
 using GameServer.Platform.Web.Auth;
 using GameServer.Platform.Web.Protobuf;
@@ -11,6 +12,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace GameServer.Platform.Web.Queries;
 
@@ -42,7 +44,8 @@ public static class QueryEndpointFactory
                 var body = await ProtobufBinding.ReadBodyAsync(http, options.Limits.PlayerBodyBytes);
                 var wire = ProtobufBinding.Parse<TWireRequest>(body);
                 var actor = services.GetRequiredService<ActorContextAccessor>().GetActor(http);
-                var invocation = new QueryInvocation(operation, actor, toDomain(wire), result => toWire((TResult)result).ToByteArray());
+                var request = ToDomain(services, operation, actor.ActorId, toDomain, wire);
+                var invocation = new QueryInvocation(operation, actor, request, result => toWire((TResult)result).ToByteArray());
                 var execution = await services.GetRequiredService<IQueryRunner>().ExecuteAsync(invocation, http.RequestAborted);
 
                 var outcome = http.RequestOutcome();
@@ -69,6 +72,21 @@ public static class QueryEndpointFactory
         }
 
         return response;
+    }
+
+    /// <summary>The request mapping is the module's code too: a client event code it throws is refused like the handler's (FR-024, review r1 m1).</summary>
+    private static TRequest ToDomain<TWireRequest, TRequest>(
+        IServiceProvider services, string operation, string actorId, Func<TWireRequest, TRequest> toDomain, TWireRequest wire)
+    {
+        try
+        {
+            return toDomain(wire);
+        }
+        catch (GameServerException ex) when (QueryRunner.IsClientEventCode(ex.Code))
+        {
+            var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger(QueryRunner.LogCategory);
+            throw QueryRunner.ClientEventCodeRefused(logger, operation, actorId, ex.Code, ex);
+        }
     }
 
     private static string RequireQueryOperation(RouteDeclaration route)

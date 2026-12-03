@@ -53,14 +53,17 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
         var descriptor = registry.GetAggregate(aggregateId);
         if (!descriptor.ClientVisible)
         {
-            throw new InvalidOperationException(
-                $"Aggregate '{aggregateId}' is server-only: it is never read for another player's response (FG-014). " +
-                "Fix: read it with ReadOneAsync for server use only, or make it client-visible.");
+            throw new InvalidOperationException(ServerOnlyMessage(aggregateId));
         }
 
         var document = await store.GetAsync(AggregateDocumentSerializer.KeyFor(descriptor, playerId), cancellationToken);
         return serializer.Load(descriptor, playerId, document);
     }
+
+    /// <summary>The refusal of <see cref="ReadClientVisibleAsync"/> for a server-only aggregate (shared with the test kit's query double).</summary>
+    internal static string ServerOnlyMessage(string aggregateId) =>
+        $"Aggregate '{aggregateId}' is server-only: it is never read for another player's response (FG-014). " +
+        "Fix: read it with ReadOneAsync for server use only, or make it client-visible.";
 
     /// <summary>
     /// Like <see cref="ReadAsync"/>, but a broken aggregate is listed (reported once) instead of failing the read. Unknown or

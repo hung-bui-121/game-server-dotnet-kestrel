@@ -18,7 +18,8 @@ public sealed record RecordedRead(string PlayerId, string AggregateId);
 /// the first <see cref="IQueryContext"/> call freezes the configuration.
 /// <para>
 /// Players: seed aggregates of any player with <see cref="Seed{TState}"/> (an aggregate not seeded reads as its default state) and
-/// break one with <see cref="Break"/>. The status of another player is the one given to <see cref="WithStatus"/>, else
+/// break one with <see cref="Break"/>. Another player's state comes without the members its wire mapper declares hidden, as in a host
+/// (review r1 M1). The status of another player is the one given to <see cref="WithStatus"/>, else
 /// <see cref="PlayerStatus.Active"/> when the player has a seed or a broken aggregate and <see cref="PlayerStatus.Unavailable"/>
 /// otherwise (an unknown player). The caller is always <see cref="PlayerStatus.Active"/>, as in a host.
 /// </para>
@@ -32,6 +33,7 @@ public sealed class QueryContextDouble : IQueryContext
     private static readonly DateTimeOffset DefaultNow = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private readonly Dictionary<string, PlayerAggregateDescriptor> _aggregates;
+    private readonly HiddenMembers _hidden;
     private readonly Dictionary<(string PlayerId, string AggregateId), object> _seeds = [];
     private readonly Dictionary<(string PlayerId, string AggregateId), AggregateReadFailureReason> _broken = [];
     private readonly Dictionary<string, PlayerStatus> _statuses = new(StringComparer.Ordinal);
@@ -43,15 +45,18 @@ public sealed class QueryContextDouble : IQueryContext
     private IGameConfig _config = TestGameConfig.Empty;
     private QueryContext? _inner;
 
-    private QueryContextDouble(QueryRegistration registration, Dictionary<string, PlayerAggregateDescriptor> aggregates)
+    private QueryContextDouble(
+        QueryRegistration registration, Dictionary<string, PlayerAggregateDescriptor> aggregates, Dictionary<string, IReadOnlyList<string>> hidden)
     {
         Registration = registration;
         _aggregates = aggregates;
+        _hidden = new HiddenMembers(hidden);
     }
 
     /// <summary>
-    /// Builds the double for <paramref name="operation"/> from the modules' descriptors (only <c>Describe()</c> runs). Throws
-    /// <see cref="ArgumentException"/> when no given module registers the query or an aggregate of its Reads.
+    /// Builds the double for <paramref name="operation"/> from the modules' descriptors and wire mappers (<c>Describe()</c>, and
+    /// <c>ConfigureServices</c> against a bare collection). Throws <see cref="ArgumentException"/> when no given module registers the
+    /// query or an aggregate of its Reads, or when the query would fail host startup (FR-021, handler constructor, hidden members).
     /// </summary>
     public static QueryContextDouble Create(string operation, params IGameModule[] modules)
     {
@@ -82,7 +87,18 @@ public sealed class QueryContextDouble : IQueryContext
                     nameof(modules));
         }
 
-        return new QueryContextDouble(registration, aggregates);
+        // The host's startup rules of this query (FR-021, handler constructor) and of the hidden members it removes (review r1 m2, M1).
+        var owner = registry.Modules.First(m => m.Descriptor.Queries.Contains(registration)).Descriptor.Name;
+        var hidden = HiddenMembersOf(modules, registration.Descriptor);
+        var faults = ModuleRegistry.QueryFaults(owner, registration, registry.Aggregates)
+            .Concat(UnstrippableHiddenMembers(registration.Descriptor, aggregates, hidden))
+            .ToArray();
+        if (faults.Length > 0)
+        {
+            throw new ArgumentException($"Query '{operation}' would fail host startup:{Environment.NewLine}{string.Join(Environment.NewLine, faults)}", nameof(operation));
+        }
+
+        return new QueryContextDouble(registration, aggregates, hidden);
     }
 
     public QueryRegistration Registration { get; }
@@ -202,7 +218,7 @@ public sealed class QueryContextDouble : IQueryContext
         }
     }
 
-    private QueryContext Inner => _inner ??= new QueryContext(_actor, _now, _config, Descriptor, _aggregates, StatusOf, LoadAsync);
+    private QueryContext Inner => _inner ??= new QueryContext(_actor, _now, _config, Descriptor, _aggregates, StatusOf, LoadAsync, _hidden);
 
     private void Violated(InvalidOperationException exception)
     {
@@ -220,6 +236,12 @@ public sealed class QueryContextDouble : IQueryContext
 
     private Task<LoadedAggregate> LoadAsync(string playerId, PlayerAggregateDescriptor descriptor, bool otherPlayer, CancellationToken cancellationToken)
     {
+        // As the runner's ReadClientVisibleAsync: before any read (review r1 m2).
+        if (otherPlayer && !descriptor.ClientVisible)
+        {
+            return Task.FromException<LoadedAggregate>(new InvalidOperationException(PlayerSnapshotReader.ServerOnlyMessage(descriptor.AggregateId)));
+        }
+
         lock (_lock)
         {
             _reads.Add(new RecordedRead(playerId, descriptor.AggregateId));
@@ -275,4 +297,42 @@ public sealed class QueryContextDouble : IQueryContext
 
     private static ActorContext PlayerActor(string playerId) =>
         new(playerId, ActorType.Player, playerId, TestScope, TestScope, new HashSet<string>(StringComparer.Ordinal), DefaultCorrelationId);
+
+    /// <summary>The hidden members the modules' wire mappers declare for the aggregates of Reads.</summary>
+    private static Dictionary<string, IReadOnlyList<string>> HiddenMembersOf(IEnumerable<IGameModule> modules, QueryDescriptor descriptor)
+    {
+        var mappers = WireConformance.MappersOf(modules);
+        return descriptor.Reads.Distinct(StringComparer.Ordinal).ToDictionary(
+            id => id,
+            id => mappers.TryGetContract(id, out var contract) ? contract.HiddenMembers : (IReadOnlyList<string>)[],
+            StringComparer.Ordinal);
+    }
+
+    /// <summary>The host's startup rule for hidden members of aggregates read for other players (review r1 M1), as lines.</summary>
+    private static IEnumerable<string> UnstrippableHiddenMembers(
+        QueryDescriptor descriptor, Dictionary<string, PlayerAggregateDescriptor> aggregates, Dictionary<string, IReadOnlyList<string>> hidden)
+    {
+        if (descriptor.Target != QueryTarget.AnyPlayer)
+        {
+            yield break;
+        }
+
+        foreach (var (id, paths) in hidden)
+        {
+            foreach (var path in paths)
+            {
+                if (aggregates.TryGetValue(id, out var aggregate) && HiddenStateStripper.Unstrippable(aggregate.StateType, path) is { } reason)
+                {
+                    yield return
+                        $"[aggregate {id}] hidden member '{path}' {reason}, and query '{descriptor.Operation}' reads the aggregate of other players " +
+                        "without its hidden members. Fix: give the member a default, or read the aggregate with QueryTarget.Self (FG-027, review r1 M1).";
+                }
+            }
+        }
+    }
+
+    private sealed class HiddenMembers(Dictionary<string, IReadOnlyList<string>> byAggregate) : IHiddenStateMembers
+    {
+        public IReadOnlyList<string> For(string aggregateId) => byAggregate.GetValueOrDefault(aggregateId) ?? [];
+    }
 }

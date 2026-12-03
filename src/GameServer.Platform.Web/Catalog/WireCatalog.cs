@@ -9,9 +9,11 @@ internal sealed record ModulePublicEndpoint(string Module, string Template);
 
 /// <summary>
 /// A typed mapper contract with the facts its rules compare it with (FG-021, API-10): the state type of the aggregate the
-/// mapper serves and, for a <c>ReplaceWireMapper</c> override of a typed mapper, the message of the mapper it replaced.
+/// mapper serves, for a <c>ReplaceWireMapper</c> override of a typed mapper the message of the mapper it replaced, and the queries
+/// that read the aggregate of other players (slice 020 review r1 M1: they remove its hidden members before the handler sees it).
 /// </summary>
-internal sealed record WireContractEntry(IAggregateWireContract Contract, Type AggregateStateType, string? ReplacedMessage);
+internal sealed record WireContractEntry(
+    IAggregateWireContract Contract, Type AggregateStateType, string? ReplacedMessage, IReadOnlyList<string> OtherPlayerQueries);
 
 /// <summary>
 /// Read-only route and section catalog of a host (FG-026, FG-028). DI singleton, available after Build() without starting:

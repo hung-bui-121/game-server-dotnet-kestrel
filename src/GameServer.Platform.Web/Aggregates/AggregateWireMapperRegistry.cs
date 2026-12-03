@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using GameServer.Platform.Aggregates;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
 using Microsoft.Extensions.DependencyInjection;
@@ -178,4 +179,14 @@ public static class AggregateWireMapperServiceCollectionExtensions
     [Obsolete("Use AddAggregateWireMapper<TState, TWire>(aggregateId, map) so the catalog and Unity know the section's message (FG-028). Kept through v0.7.x.")]
     public static IServiceCollection AddAggregateWireMapper<TState>(this IServiceCollection services, string aggregateId, Func<TState, IMessage> map) =>
         services.AddSingleton<IAggregateWireMapper>(new AggregateWireMapper<TState>(aggregateId, map));
+}
+
+/// <summary>
+/// The hidden members a query removes from another player's state (slice 020 review r1 M1): those the aggregate's typed wire mapper
+/// declares (FG-027); none for an aggregate without a mapper or with an untyped one.
+/// </summary>
+public sealed class WireMapperHiddenMembers(AggregateWireMapperRegistry mappers) : IHiddenStateMembers
+{
+    public IReadOnlyList<string> For(string aggregateId) =>
+        mappers.TryGetContract(aggregateId, out var contract) ? contract.HiddenMembers : [];
 }

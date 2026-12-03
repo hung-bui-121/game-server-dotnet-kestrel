@@ -1,9 +1,14 @@
 using System.Net;
 using GameServer.Actors;
+using GameServer.Aggregates;
+using GameServer.Config;
 using GameServer.Modules;
 using GameServer.Modules.Identity;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Commands;
+using GameServer.Platform.Persistence;
 using GameServer.Platform.Queries;
+using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Commands;
 using GameServer.Platform.Web.Queries;
 using GameServer.Platform.Web.Routing;
@@ -11,9 +16,11 @@ using GameServer.Protocol.Core.V1;
 using GameServer.Queries;
 using GameServer.Routing;
 using GameServer.Tests.Shared;
+using GameServer.Time;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 using CounterWire = Sample.Counter.Protocol.V1;
 using IdentityWire = GameServer.Modules.Identity.Protocol.V1;
@@ -155,12 +162,14 @@ public sealed class QueryStartupAndLimitTests
     [Fact]
     public async Task A_player_with_every_query_permit_taken_and_the_queue_full_gets_rate_limited()
     {
-        await using var host = await QueryProbeModule.StartAsync();
+        CountingStore counts = null!;
+        await using var host = await QueryProbeModule.StartAsync(services: s => counts = CountingStore.Install(s));
         var (client, playerId) = await LoginAsync(host);
         var limiter = host.Services.GetRequiredService<PerPlayerQueryLimiter>();
         using var cancel = new CancellationTokenSource();
         var running = new[] { await limiter.AcquireAsync(playerId, CancellationToken.None), await limiter.AcquireAsync(playerId, CancellationToken.None) };
         var queued = Enumerable.Range(0, 4).Select(_ => limiter.AcquireAsync(playerId, cancel.Token).AsTask()).ToArray();
+        counts.Reset();
 
         var http = await client.PostProtobufAsync(QueryProbeModule.CardRoute.Template, QueryProbeModule.Request(playerId, ProbeMode.Status));
 
@@ -168,6 +177,8 @@ public sealed class QueryStartupAndLimitTests
         var error = await http.ReadErrorAsync();
         error.Code.ShouldBe("RATE_LIMITED");
         error.RetryAfterMs.ShouldBe(500);
+        counts.Writes.ShouldBe(0, "review r1 m4: a refused query writes nothing");
+        counts.Transactions.ShouldBe(0);
 
         // Another player is not limited by this one's queue.
         var (other, otherId) = await LoginAsync(host);
@@ -222,6 +233,46 @@ public sealed class QueryStartupAndLimitTests
         }
     }
 
+    [Fact]
+    public async Task A_query_handler_that_takes_a_store_reader_writer_or_the_provider_fails_startup_one_line_per_parameter()
+    {
+        var ex = await StartFailsAsync(new HandlerShapes());
+
+        const string Rule =
+            ": a query reads only through IQueryContext (declared reads, target rule, hidden members, no writes). " +
+            "Fix: read through the context; inject only services that never reach the store (review r1 M2).";
+        ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.store' handler StoreHandler takes IKeyValueStore 'store'{Rule}");
+        ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.store' handler StoreHandler takes PlayerSnapshotReader 'reader'{Rule}");
+        ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.writer' handler WriterHandler takes IPlayerAggregateWriter 'writer'{Rule}");
+        ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.locator' handler LocatorHandler takes IServiceProvider 'services'{Rule}");
+        ex.Violations.ShouldContain(
+            "[module test.handler_shapes] query 'qhandler.wrapped' handler WrappedHandler takes CardLookup 'lookup', which reaches " +
+            $"ITransactionalDocumentStore through its constructor{Rule}");
+        ex.Violations.ShouldNotContain(v => v.Contains("qhandler.fine", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_hidden_member_that_cannot_come_back_as_its_default_fails_startup_when_other_players_read_it()
+    {
+        var ex = await StartFailsAsync(new RequiredHiddenModule(QueryTarget.AnyPlayer));
+
+        ex.Violations.ShouldContain(
+            "[aggregate qr_required] hidden member 'Secret' is required, and query 'qrequired.card' reads the aggregate of other players without its " +
+            "hidden members. Fix: give the member a default (an optional property, or a nullable or defaulted constructor parameter), or read the " +
+            "aggregate with QueryTarget.Self (FG-027, review r1 M1).");
+        ex.Violations.ShouldContain(v => v.StartsWith(
+            "[aggregate qr_positional] hidden member 'Secret' is a constructor parameter of a non-nullable reference type without a default value",
+            StringComparison.Ordinal));
+        ex.Violations.ShouldNotContain(v => v.Contains("'Note'", StringComparison.Ordinal), "a nullable constructor parameter comes back null");
+
+        // The same aggregates read by a Self query keep their hidden members: nothing is removed, the host starts.
+        await using var host = await SampleTestHost.StartAsync(modules: b =>
+        {
+            SampleTestHost.DefaultModules(b);
+            b.AddModule(new QueryProbeModule()).AddModule(new RequiredHiddenModule(QueryTarget.Self));
+        });
+    }
+
     private static async Task<(HttpClient Client, string PlayerId)> LoginAsync(TestHost host)
     {
         var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
@@ -237,6 +288,103 @@ public sealed class QueryStartupAndLimitTests
                 b.AddModule(new QueryProbeModule()).AddModule(shapes);
             });
         });
+
+    /// <summary>A concrete service of the game that reaches the store through its constructor.</summary>
+    public sealed class CardLookup(ITransactionalDocumentStore store)
+    {
+        public ITransactionalDocumentStore Store { get; } = store;
+    }
+
+    public sealed class StoreHandler(IKeyValueStore store, PlayerSnapshotReader reader) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{store}{reader}"));
+    }
+
+    public sealed class WriterHandler(IPlayerAggregateWriter writer) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{writer}"));
+    }
+
+    public sealed class LocatorHandler(IServiceProvider services) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{services}"));
+    }
+
+    public sealed class WrappedHandler(CardLookup lookup) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{lookup}"));
+    }
+
+    /// <summary>Clock, config and logger never reach the store: no fault.</summary>
+    public sealed class FineHandler(IClock clock, IGameConfig config, ILogger<FineHandler> logger) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{clock}{config}{logger}"));
+    }
+
+    /// <summary>Review r1 M2: one query per handler shape, no route.</summary>
+    private sealed class HandlerShapes : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "test.handler_shapes",
+            Queries =
+            [
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.store", [QueryProbeModule.Card])).HandledBy<StoreHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.writer", [QueryProbeModule.Card])).HandledBy<WriterHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.locator", [QueryProbeModule.Card])).HandledBy<LocatorHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.wrapped", [QueryProbeModule.Card])).HandledBy<WrappedHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.fine", [QueryProbeModule.Card])).HandledBy<FineHandler>(),
+            ],
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+        }
+    }
+
+    public sealed record RequiredHiddenState
+    {
+        public required string Secret { get; init; }
+
+        public long Score { get; init; }
+    }
+
+    public sealed record PositionalHiddenState(string Secret, string? Note, long Score);
+
+    /// <summary>Review r1 M1: client-visible aggregates whose mappers hide a member that cannot come back as its default.</summary>
+    private sealed class RequiredHiddenModule(QueryTarget target) : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "test.required_hidden",
+            Aggregates =
+            [
+                new PlayerAggregateDescriptor<RequiredHiddenState>("qr_required", 1, clientVisible: true, () => new RequiredHiddenState { Secret = string.Empty }),
+                new PlayerAggregateDescriptor<PositionalHiddenState>("qr_positional", 1, clientVisible: true, () => new PositionalHiddenState(string.Empty, null, 0)),
+            ],
+            Queries =
+            [
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qrequired.card", ["qr_required", "qr_positional"], target)).HandledBy<ProbeCardHandler>(),
+            ],
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+            services.AddAggregateWireMapper<RequiredHiddenState, CounterWire.CounterState>(
+                "qr_required",
+                s => new CounterWire.CounterState { Value = s.Score },
+                o => o.Hidden(nameof(RequiredHiddenState.Secret)).MayStayDefault("increments"));
+            services.AddAggregateWireMapper<PositionalHiddenState, CounterWire.CounterState>(
+                "qr_positional",
+                s => new CounterWire.CounterState { Value = s.Score },
+                o => o.Hidden(nameof(PositionalHiddenState.Secret), nameof(PositionalHiddenState.Note)).MayStayDefault("increments"));
+        }
+    }
 
     /// <summary>A module registering the given query descriptors (handler: the probe's), with no route.</summary>
     private sealed class QueryShapes(params QueryDescriptor[] descriptors) : IGameModule

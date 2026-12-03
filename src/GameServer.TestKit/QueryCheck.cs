@@ -10,9 +10,10 @@ namespace GameServer.TestKit;
 /// <param name="Outcome">The handler's outcome; null when it threw.</param>
 /// <param name="Code">
 /// The code the client would get: <c>OK</c>, the rejection code, the code of a thrown <see cref="GameServerException"/> (e.g.
-/// <c>AGGREGATE_UNREADABLE</c>), or <c>INTERNAL</c> for a module bug (a violation, another exception, an account code, FR-024).
+/// <c>AGGREGATE_UNREADABLE</c>), or <c>INTERNAL</c> for a module bug (a violation, another exception, a client event code such
+/// as <c>ACCOUNT_DELETED</c> (FR-024), or a rejection with <c>OK</c>).
 /// </param>
-/// <param name="Violations">The double's violations, then the account-code line when the handler answered one; empty when none.</param>
+/// <param name="Violations">The double's violations, then the client-event-code or reject-with-OK line; empty when none.</param>
 /// <param name="Reads">The aggregates read, in call order.</param>
 /// <param name="Exception">What the handler threw, if anything.</param>
 public sealed record QueryCheckReport<TResult>(
@@ -61,11 +62,17 @@ public static class QueryCheck
             GameServerException { Code: var thrown } => thrown,
             _ => CoreErrorCodes.Internal,
         };
-        if (QueryRunner.IsAccountCode(code))
+        if (QueryRunner.IsClientEventCode(code))
         {
             violations.Add(
-                $"Query '{context.Descriptor.Operation}' answered {code.Name}; a query never answers ACCOUNT_DELETED, ACCOUNT_SUSPENDED or SESSION_REPLACED " +
-                "(the client would end its own session), so the runner answers INTERNAL (FR-024).");
+                $"Query '{context.Descriptor.Operation}' answered {code.Name}; a query never answers SESSION_REPLACED, ACCOUNT_DELETED, " +
+                "ACCOUNT_SUSPENDED, SWITCH_ACCOUNT, MAINTENANCE or UPDATE_REQUIRED (the client would end its own session or stop the app), " +
+                "so the runner answers INTERNAL (FR-024).");
+            code = CoreErrorCodes.Internal;
+        }
+        else if (exception is null && !outcome!.Value.IsOk && code == CoreErrorCodes.Ok)
+        {
+            violations.Add($"Query '{context.Descriptor.Operation}' rejected with OK, so the runner answers INTERNAL (review r1 m6).");
             code = CoreErrorCodes.Internal;
         }
 

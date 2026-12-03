@@ -1,8 +1,10 @@
 using GameServer.Actors;
+using GameServer.Modules;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Aggregates;
 using GameServer.Queries;
 using GameServer.TestKit;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 
 namespace GameServer.Platform.Web.Tests;
@@ -57,7 +59,7 @@ public sealed class QueryContextDoubleTests
         var report = await RunCardAsync(context, ProbeMode.Card);
 
         report.IsOk.ShouldBeTrue();
-        report.Outcome!.Value.Result.ShouldBe("ann|7");
+        report.Outcome!.Value.Result.ShouldBe("|7", "the card's Name is hidden: removed from another player's state (review r1 M1)");
         report.Reads.ShouldBe([new RecordedRead(Other, IdentityAggregates.Profile), new RecordedRead(Other, QueryProbeModule.Card)]);
     }
 
@@ -69,7 +71,7 @@ public sealed class QueryContextDoubleTests
         var report = await RunCardAsync(context, ProbeMode.Card);
 
         report.Code.ShouldBe("OK");
-        report.Outcome!.Value.Result.ShouldBe("x|1");
+        report.Outcome!.Value.Result.ShouldBe("|1");
     }
 
     [Fact]
@@ -156,12 +158,14 @@ public sealed class QueryContextDoubleTests
     [Theory]
     [InlineData(ProbeMode.RejectAccountDeleted, "ACCOUNT_DELETED")]
     [InlineData(ProbeMode.ThrowSessionReplaced, "SESSION_REPLACED")]
-    public async Task An_account_code_is_a_violation_and_answers_internal(ProbeMode mode, string answered)
+    [InlineData(ProbeMode.RejectSwitchAccount, "SWITCH_ACCOUNT")]
+    [InlineData(ProbeMode.ThrowMaintenance, "MAINTENANCE")]
+    public async Task A_client_event_code_is_a_violation_and_answers_internal(ProbeMode mode, string answered)
     {
         var report = await RunCardAsync(Card(), mode);
 
         report.Code.ShouldBe("INTERNAL");
-        report.Violations.ShouldHaveSingleItem().ShouldStartWith($"Query 'qprobe.card' answered {answered}; a query never answers ACCOUNT_DELETED");
+        report.Violations.ShouldHaveSingleItem().ShouldStartWith($"Query 'qprobe.card' answered {answered}; a query never answers SESSION_REPLACED, ACCOUNT_DELETED");
     }
 
     [Fact]
@@ -188,5 +192,53 @@ public sealed class QueryContextDoubleTests
             .ShouldStartWith("Aggregate 'qp_secret' is not declared in Reads of 'qprobe.card' (profile, qp_card).");
         Should.Throw<ArgumentException>(() => context.Seed(Other, QueryProbeModule.Card, new QpSecretState())).Message
             .ShouldStartWith("Aggregate 'qp_card' has state type QpCardState, not QpSecretState.");
+    }
+
+    [Fact]
+    public async Task Another_players_hidden_members_are_removed_and_the_callers_own_are_kept()
+    {
+        var hidden = new ProfileState { DisplayName = "Bob", Ban = new BanInfo { Reason = "secret" }, Identities = ["guest:x"] };
+        var context = Card().Seed(Other, IdentityAggregates.Profile, hidden).Seed("p_test", IdentityAggregates.Profile, hidden with { DisplayName = "Me" });
+
+        (await RunCardAsync(context, ProbeMode.Profile)).Outcome!.Value.Result.ShouldBe("Bob|ban:False|ids:0", "review r1 M1, as the runner");
+        (await RunCardAsync(context, ProbeMode.Profile, "p_test")).Outcome!.Value.Result.ShouldBe("Me|ban:True|ids:1");
+    }
+
+    [Fact]
+    public void Create_refuses_a_query_that_would_fail_host_startup()
+    {
+        var ex = Should.Throw<ArgumentException>(() => QueryContextDouble.Create("qbad.leak", new IdentityModule(), new QueryProbeModule(), new BadQueries()));
+
+        ex.Message.ShouldContain(
+            "[module test.bad_queries] query 'qbad.leak' may read any player but declares server-only aggregate 'qp_secret'. " +
+            "Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).");
+        ex.Message.ShouldContain("[module test.bad_queries] query 'qbad.leak' handler StoreHandler takes IKeyValueStore 'store'");
+    }
+
+    [Fact]
+    public async Task A_rejection_with_ok_is_a_violation_and_answers_internal()
+    {
+        var report = await RunCardAsync(Card(), ProbeMode.RejectOk);
+
+        report.Code.ShouldBe("INTERNAL");
+        report.Violations.ShouldHaveSingleItem().ShouldBe("Query 'qprobe.card' rejected with OK, so the runner answers INTERNAL (review r1 m6).");
+    }
+
+    /// <summary>An AnyPlayer query over a server-only aggregate whose handler takes a store (review r1 m2).</summary>
+    private sealed class BadQueries : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "test.bad_queries",
+            Queries =
+            [
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qbad.leak", [QueryProbeModule.Secret], QueryTarget.AnyPlayer))
+                    .HandledBy<QueryStartupAndLimitTests.StoreHandler>(),
+            ],
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+        }
     }
 }

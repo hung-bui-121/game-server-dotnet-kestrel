@@ -49,6 +49,27 @@ public enum ProbeMode
 
     /// <summary>Returns the target's status only.</summary>
     Status = 8,
+
+    /// <summary>Reads the target's profile: display name and whether its hidden members (ban, identities) reached the handler.</summary>
+    Profile = 9,
+
+    /// <summary>Self query: the caller's own card name (a member hidden from other players).</summary>
+    SelfCardName = 10,
+
+    /// <summary>Rejects with <c>OK</c> (answered INTERNAL, review r1 m6).</summary>
+    RejectOk = 11,
+
+    /// <summary>Rejects with <c>SWITCH_ACCOUNT</c> (refused by the framework, review r1 m1).</summary>
+    RejectSwitchAccount = 12,
+
+    /// <summary>Throws <c>MAINTENANCE</c> (refused by the framework, review r1 m1).</summary>
+    ThrowMaintenance = 13,
+
+    /// <summary>Rejects with <c>UPDATE_REQUIRED</c> (refused by the framework, review r1 m1).</summary>
+    RejectUpdateRequired = 14,
+
+    /// <summary>The request mapping (<c>toDomain</c>) throws <c>ACCOUNT_DELETED</c> (refused by the framework, review r1 m1).</summary>
+    MapAccountDeleted = 15,
 }
 
 /// <summary>State of the client-visible probe aggregate <c>qp_card</c>.</summary>
@@ -99,6 +120,19 @@ public sealed class ProbeCardHandler : IQueryHandler<ProbeQuery, string>
                 throw new GameServerException(CoreErrorCodes.SessionReplaced, "probe");
             case ProbeMode.Throw:
                 throw new InvalidOperationException("probe handler failure");
+            case ProbeMode.RejectOk:
+                return QueryOutcome<string>.Reject(CoreErrorCodes.Ok);
+            case ProbeMode.RejectSwitchAccount:
+                return QueryOutcome<string>.Reject(CoreErrorCodes.SwitchAccount);
+            case ProbeMode.ThrowMaintenance:
+                throw new GameServerException(CoreErrorCodes.Maintenance, "probe");
+            case ProbeMode.RejectUpdateRequired:
+                return QueryOutcome<string>.Reject(CoreErrorCodes.UpdateRequired);
+            case ProbeMode.Profile:
+                var profile = await context.ReadAsync<ProfileState>(request.TargetId, IdentityAggregates.Profile, cancellationToken);
+                return profile.IsAvailable
+                    ? QueryOutcome<string>.Ok($"{profile.State.DisplayName}|ban:{profile.State.Ban is not null}|ids:{profile.State.Identities.Count}")
+                    : QueryOutcome<string>.Reject(QueryProbeCodes.Unavailable);
             case ProbeMode.Status:
                 return QueryOutcome<string>.Ok((await context.GetPlayerStatusAsync(request.TargetId, cancellationToken)).ToString());
             case ProbeMode.CatchUnreadable:
@@ -133,6 +167,11 @@ public sealed class ProbeSelfHandler : IQueryHandler<ProbeQuery, string>
 
     public async ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken)
     {
+        if (request.Mode == ProbeMode.SelfCardName)
+        {
+            return QueryOutcome<string>.Ok((await context.ReadAsync<QpCardState>(request.TargetId, QueryProbeModule.Card, cancellationToken)).State!.Name);
+        }
+
         var secret = await context.ReadAsync<QpSecretState>(request.TargetId, QueryProbeModule.Secret, cancellationToken);
         return QueryOutcome<string>.Ok(secret.State!.Secret);
     }
@@ -188,7 +227,9 @@ public sealed class QueryProbeModule(bool mapRoutes = true) : IGameModule, IPlay
         {
             routes.MapPlayerQuery<CounterWire.IncrementRequest, ProbeQuery, string>(
                 route,
-                request => new ProbeQuery(request.Note, (ProbeMode)request.By),
+                request => (ProbeMode)request.By == ProbeMode.MapAccountDeleted
+                    ? throw new GameServerException(CoreErrorCodes.AccountDeleted, "probe mapping")
+                    : new ProbeQuery(request.Note, (ProbeMode)request.By),
                 result => new IdentityWire.SetDisplayNameResult { DisplayName = result });
         }
     }
