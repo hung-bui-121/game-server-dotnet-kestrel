@@ -246,24 +246,38 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     }
 
     /// <summary>
-    /// One range scan of the due index; for <see cref="DueTimeFormat.UnixMilliseconds"/> the numbers first, then (while the limit
-    /// is not reached) the ISO strings of documents written before the aggregate switched to compact. Two statements rather than
-    /// one OR: numbers sort before strings, so a single range up to the ISO value would scan every number, due or not.
+    /// One range scan of the due index. For <see cref="DueTimeFormat.UnixMilliseconds"/>, range scans over the numbers and over the
+    /// ISO strings of documents written before the aggregate switched to compact (two statements rather than one OR: numbers sort
+    /// before strings, so a single range up to the ISO value would scan every number, due or not): first the strings' share
+    /// (<see cref="DueQuery.LegacyStringShare"/>, so a backlog of due numbers cannot starve them, review r2 m4), then the numbers up to
+    /// the rest of the limit, then, when the share was full and the numbers left room, the strings again up to that room (a superset
+    /// of the first strings scan, which it replaces). Returned numbers first, then strings, each oldest first.
     /// </summary>
     public async Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken)
     {
         query.Validate(_aggregateStates);
+        var strings = new List<StoredDocument>();
+        if (query.Format != DueTimeFormat.UnixMilliseconds)
+        {
+            await QueryDueRangeAsync(query, numbers: false, query.Limit, strings, cancellationToken);
+            return strings;
+        }
+
+        var share = query.LegacyStringShare;
+        await QueryDueRangeAsync(query, numbers: false, share, strings, cancellationToken);
         var rows = new List<StoredDocument>();
-        if (query.Format == DueTimeFormat.UnixMilliseconds)
+        if (strings.Count < query.Limit)
         {
-            await QueryDueRangeAsync(query, numbers: true, query.Limit, rows, cancellationToken);
+            await QueryDueRangeAsync(query, numbers: true, query.Limit - strings.Count, rows, cancellationToken);
         }
 
-        if (rows.Count < query.Limit)
+        if (strings.Count == share && rows.Count + strings.Count < query.Limit)
         {
-            await QueryDueRangeAsync(query, numbers: false, query.Limit - rows.Count, rows, cancellationToken);
+            strings.Clear();
+            await QueryDueRangeAsync(query, numbers: false, query.Limit - rows.Count, strings, cancellationToken);
         }
 
+        rows.AddRange(strings);
         return rows;
     }
 

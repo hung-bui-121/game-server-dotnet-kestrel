@@ -136,7 +136,9 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   also cover `DateOnly`, `TimeOnly`, `char`, `Int128`, `UInt128` and `Uri`.
 - **Due queries on compact state** (review r1 M7): `DueTimeFormat.UnixMilliseconds` compares the numbers a compact aggregate
   writes, then the ISO strings documents written before the switch still hold (numbers first, each oldest first; Couchbase runs
-  two range scans). At startup the maintenance store learns the state type and format of every `pa_*` collection
+  separate range scans). The strings get `DueQuery.LegacyStringShare` = `max(1, Limit / 10)` rows **before** the numbers, the
+  numbers the rest, and strings fill any room the numbers leave (review r2 m4): a backlog of due numbers at or above the limit no
+  longer starves the legacy strings, which are finite (compact writes only numbers) and drain at least one per batch. At startup the maintenance store learns the state type and format of every `pa_*` collection
   (`IStateFormatAwareStore.UseAggregateStates`, `AggregateStateStorage`) and refuses a due field that names a
   `DateTimeOffset`/`DateTimeOffset?` member of the state (JSON names) queried in another format (`DueQuery.StateTimeFormat(format)`
   gives the right one); a `string` member, a time the module formats itself, takes any format (review r2 m1): `Due query on '{collection}'.{field} uses DueTimeFormat.{f}, but the aggregate's state is stored {s} and

@@ -24,7 +24,8 @@ public enum DueTimeFormat
     /// <summary>
     /// Unix milliseconds (a JSON number): state of a <see cref="StateFormat.Compact"/> aggregate (slice 019 FR-030). The query also
     /// matches the <see cref="Json"/> strings a document written before its aggregate switched to compact still holds (FR-031):
-    /// numbers first, then those strings, each oldest first.
+    /// numbers first, then those strings, each oldest first. The strings get <see cref="DueQuery.LegacyStringShare"/> of the limit
+    /// before the numbers, so a backlog of due numbers cannot starve them (review r2 m4).
     /// </summary>
     UnixMilliseconds,
 }
@@ -45,6 +46,17 @@ public sealed record DueQuery(
 {
     /// <summary>Aggregate documents keep the serialized state under this member; the envelope around it is platform format.</summary>
     private const string StateFieldPrefix = "state.";
+
+    /// <summary><see cref="LegacyStringShare"/> = <see cref="Limit"/> / this, at least 1: a tenth of each batch.</summary>
+    private const int LegacyStringShareDivisor = 10;
+
+    /// <summary>
+    /// Rows of a <see cref="DueTimeFormat.UnixMilliseconds"/> query reserved for the legacy ISO strings, read before the numbers:
+    /// <c>max(1, Limit / 10)</c> (review r2 m4). The numbers take <see cref="Limit"/> minus the strings found; strings fill whatever
+    /// the numbers leave. Legacy strings are a finite set (a compact aggregate writes only numbers), so each batch drains at least
+    /// one of them, and the numbers get at least <c>Limit - max(1, Limit / 10)</c> rows of a full batch.
+    /// </summary>
+    public int LegacyStringShare => Math.Max(1, Limit / LegacyStringShareDivisor);
 
     /// <summary>
     /// Query value compared with a string field, in the field's own format; for <see cref="DueTimeFormat.UnixMilliseconds"/> the

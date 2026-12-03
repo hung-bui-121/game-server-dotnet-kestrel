@@ -74,6 +74,10 @@ public class CouchbaseFixture : IAsyncLifetime
                         new IndexSpec("ix_conf_docs_group_at", "`group`, `at`"),
                         new IndexSpec("ix_conf_docs_due", "`dueAt`", "`doneAt` IS NOT VALUED"),
                         new IndexSpec("ix_conf_docs_json_due", "`jsonDueAt`"),
+
+                        // Unix-millisecond due queries (review r1 M7, r2 m4): without them N1QL has no index for these fields.
+                        new IndexSpec("ix_conf_docs_ms_due", "`msDueAt`", "`doneAt` IS NOT VALUED"),
+                        new IndexSpec("ix_conf_docs_share_due", "`shareDueAt`", "`shareDone` IS NOT VALUED"),
                         new IndexSpec("ix_conf_docs_ref", "`ref`, META().id"),
                     ],
                     Deletion: DeletionTreatment.NoPlayerData),

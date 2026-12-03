@@ -500,6 +500,7 @@ public abstract class StoreConformanceTests
     /// <summary>
     /// Review r1 M7: a compact aggregate writes its times as Unix milliseconds; documents written before the switch to compact still
     /// hold the ISO string of the standard format. Numbers first, then those strings, each oldest first; other types never match.
+    /// Review r2 m4: with a limit below the due count the strings keep their share (here 1 of 2).
     /// </summary>
     [Fact]
     public async Task Due_query_in_unix_milliseconds_returns_due_numbers_then_iso_strings()
@@ -525,10 +526,61 @@ public abstract class StoreConformanceTests
         all.Select(d => d.Key.Key).ShouldBe([group + "-b", group + "-a", group + "-c", group + "-e"]);
 
         var limited = await maintenance.QueryDueAsync(new DueQuery(Docs, "msDueAt", now, 2, "doneAt", DueTimeFormat.UnixMilliseconds), CancellationToken.None);
-        limited.Select(d => d.Key.Key).ShouldBe([group + "-b", group + "-a"]);
+        limited.Select(d => d.Key.Key).ShouldBe([group + "-b", group + "-e"]);
 
         var strings = await maintenance.QueryDueAsync(new DueQuery(Docs, "msDueAt", now, 100, "doneAt", DueTimeFormat.Json), CancellationToken.None);
         strings.Select(d => d.Key.Key).ShouldBe([group + "-e"]);
+    }
+
+    /// <summary>
+    /// Review r2 m4: a backlog of due numbers at or above the limit no longer starves the legacy ISO strings: they get
+    /// <c>max(1, Limit / 10)</c> rows first, the numbers the rest; when the numbers leave room, the strings fill it.
+    /// </summary>
+    [Fact]
+    public async Task Due_query_in_unix_milliseconds_gives_legacy_strings_their_share_of_the_limit()
+    {
+        var maintenance = (IMaintenanceQueryStore)Store;
+        var group = "share-" + Guid.NewGuid().ToString("N");
+        var now = new DateTimeOffset(2026, 1, 1, 0, 1, 0, TimeSpan.Zero);
+        var nowMs = now.ToUnixTimeMilliseconds();
+        await Store.RunTransactionAsync(async tx =>
+        {
+            for (var i = 0; i < 25; i++)
+            {
+                await tx.InsertAsync(new(Docs, $"{group}-n{i:D2}"), new JsonObject { ["shareDueAt"] = nowMs - 60_000 + i });
+            }
+
+            for (var i = 0; i < 5; i++)
+            {
+                await tx.InsertAsync(new(Docs, $"{group}-s{i}"), new JsonObject { ["shareDueAt"] = $"2026-01-01T00:00:0{i}+00:00" });
+            }
+
+            return true;
+        }, Options);
+
+        // Limit 20: share 2 strings (the oldest), 18 numbers (the oldest).
+        var batch = await maintenance.QueryDueAsync(new DueQuery(Docs, "shareDueAt", now, 20, "shareDone", DueTimeFormat.UnixMilliseconds), CancellationToken.None);
+        batch.Select(d => d.Key.Key).ShouldBe([.. Enumerable.Range(0, 18).Select(i => $"{group}-n{i:D2}"), group + "-s0", group + "-s1"]);
+
+        // Limit 1: the share is the whole batch, so the strings drain first (they are finite: compact writes only numbers).
+        var one = await maintenance.QueryDueAsync(new DueQuery(Docs, "shareDueAt", now, 1, "shareDone", DueTimeFormat.UnixMilliseconds), CancellationToken.None);
+        one.Select(d => d.Key.Key).ShouldBe([group + "-s0"]);
+
+        // Numbers below the limit: the strings fill the room they leave.
+        await Store.RunTransactionAsync(async tx =>
+        {
+            var keys = Enumerable.Range(3, 22).Select(i => new DocumentKey(Docs, $"{group}-n{i:D2}")).ToArray();
+            foreach (var stored in await tx.GetManyAsync(keys))
+            {
+                var content = (JsonObject)stored!.Content.DeepClone();
+                content["shareDone"] = true;
+                await tx.ReplaceAsync(stored, content);
+            }
+
+            return true;
+        }, Options);
+        var room = await maintenance.QueryDueAsync(new DueQuery(Docs, "shareDueAt", now, 10, "shareDone", DueTimeFormat.UnixMilliseconds), CancellationToken.None);
+        room.Select(d => d.Key.Key).ShouldBe([group + "-n00", group + "-n01", group + "-n02", .. Enumerable.Range(0, 5).Select(i => $"{group}-s{i}")]);
     }
 
     /// <summary>Review r1 M7: told the aggregate states, the store refuses a time member of the state queried in another format.</summary>

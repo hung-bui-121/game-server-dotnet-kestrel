@@ -85,7 +85,8 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
 
     /// <summary>
     /// Comparison like N1QL: the due field is compared with the query value as written, oldest first; strings only, or for
-    /// <see cref="DueTimeFormat.UnixMilliseconds"/> the numbers first, then the ISO strings (see the Couchbase store).
+    /// <see cref="DueTimeFormat.UnixMilliseconds"/> the numbers first, then the ISO strings, which get
+    /// <see cref="DueQuery.LegacyStringShare"/> of the limit before the numbers (see the Couchbase store).
     /// </summary>
     public Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken)
     {
@@ -97,19 +98,29 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         lock (_lock)
         {
             EnsureCollection(new DocumentKey(query.Collection, string.Empty));
-            IReadOnlyList<StoredDocument> result = _documents
+            var due = _documents
                 .Where(d => d.Key.Collection == query.Collection && IsLive(d.Value))
                 .Select(d => (d.Key, d.Value.Content, Due: NodeAt(d.Value.Content, query.DueField) as JsonValue))
                 .Select(r => (r.Key, r.Content, Number: numbers ? NumberOf(r.Due) : null, Text: StringOf(r.Due)))
                 .Where(r => (r.Number <= nowMilliseconds || (r.Text is not null && string.CompareOrdinal(r.Text, now) <= 0))
                             && (query.UnsetField is null || NodeAt(r.Content, query.UnsetField) is null))
-                .OrderBy(r => r.Number is null)
-                .ThenBy(r => r.Number)
-                .ThenBy(r => r.Text, StringComparer.Ordinal)
-                .ThenBy(r => r.Key.Key, StringComparer.Ordinal)
-                .Take(query.Limit)
-                .Select(r => new StoredDocument(r.Key, Clone(r.Content), null))
                 .ToArray();
+            var texts = due.Where(r => r.Number is null).OrderBy(r => r.Text, StringComparer.Ordinal).ThenBy(r => r.Key.Key, StringComparer.Ordinal).ToArray();
+            var rows = texts.Take(query.Limit);
+            if (numbers)
+            {
+                // Same passes as the Couchbase store: the legacy strings' share first, the numbers, then strings for what is left.
+                var share = query.LegacyStringShare;
+                var shared = texts.Take(share).ToArray();
+                var numberRows = due.Where(r => r.Number is not null)
+                    .OrderBy(r => r.Number)
+                    .ThenBy(r => r.Key.Key, StringComparer.Ordinal)
+                    .Take(query.Limit - shared.Length)
+                    .ToArray();
+                rows = numberRows.Concat(shared.Length == share ? texts.Take(query.Limit - numberRows.Length) : shared);
+            }
+
+            IReadOnlyList<StoredDocument> result = rows.Select(r => new StoredDocument(r.Key, Clone(r.Content), null)).ToArray();
             return Task.FromResult(result);
         }
     }
