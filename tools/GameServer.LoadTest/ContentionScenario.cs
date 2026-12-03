@@ -4,8 +4,9 @@ namespace GameServer.LoadTest;
 
 /// <summary>
 /// ACC-06: two BuyVirtualItem for the same player sent at the same moment to two instances, with gold for exactly one.
-/// Expect one OK and one INSUFFICIENT_FUNDS, the final wallet/inventory equal to the grants (gold topped up to the price
-/// and spent once: 0; potion +1), and one receipt per wallet/inventory revision (read through the GM API). Rounds run
+/// Expect one OK and one INSUFFICIENT_FUNDS, the final wallet/inventory equal to the grants (gold below the price topped up
+/// to it, spent once: start − price, 0 after a top-up; potion +1), and one receipt per wallet/inventory revision (read through
+/// the GM API). A new player's starting gold (SampleHost: 100) must stay below twice the price, or both buys could pass. Rounds run
 /// <c>parallel</c> players at once (different players must not block each other). The economy ledger is an analytics event
 /// since slice 019, so the server holds no ledger to sum.
 /// </summary>
@@ -57,15 +58,17 @@ public sealed class ContentionScenario(Options options)
         var login = await a.LoginGuestAsync(localId, secret);
         var player = new VirtualPlayer(a);
         var startGold = player.Balance("gold");
-        if (startGold > Price)
+        if (startGold >= 2 * Price)
         {
-            return ("setup", $"round {round} {login.PlayerId}: starting gold {startGold} > price {Price} - update the scenario to the current config");
+            return ("setup", $"round {round} {login.PlayerId}: starting gold {startGold} >= 2 × price {Price} (both buys could pass) - update the scenario to the current config");
         }
 
         if (startGold < Price)
         {
             await VirtualPlayer.GrantAsync(a, "gold", Price - startGold);
         }
+
+        var goldAfterOneBuy = Math.Max(startGold, Price) - Price;
 
         var potionsBefore = player.Balance("potion");
         var b = factory.Create(second, new InMemorySessionStore { Token = login.SessionToken, PlayerId = login.PlayerId });
@@ -98,9 +101,9 @@ public sealed class ContentionScenario(Options options)
         {
             problem = $"round {round} {login.PlayerId}: codes {pair} (want OK + INSUFFICIENT_FUNDS)";
         }
-        else if (gold != 0 || potions != potionsBefore + 1)
+        else if (gold != goldAfterOneBuy || potions != potionsBefore + 1)
         {
-            problem = $"round {round} {login.PlayerId}: gold {gold} (want 0), potion {potions} (want {potionsBefore + 1})";
+            problem = $"round {round} {login.PlayerId}: gold {gold} (want {goldAfterOneBuy}), potion {potions} (want {potionsBefore + 1})";
         }
         else
         {
