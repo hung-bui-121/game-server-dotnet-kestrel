@@ -75,7 +75,8 @@ internal static class RouteRenderer
         summary.Append("<c>").Append(method).Append(' ').Append(GeneratedCode.Xml(route.Template.TrimStart('/'))).Append("</c>: ");
         if (route.Operation is { } operation)
         {
-            summary.Append("command <c>").Append(GeneratedCode.Xml(operation)).Append("</c>, ");
+            // Slice 020 (FR-011): a query reads only (SendQueryAsync); an export without "kind" names commands only.
+            summary.Append(route.IsQuery ? "query <c>" : "command <c>").Append(GeneratedCode.Xml(operation)).Append("</c>, ");
         }
 
         summary.Append("profile ").Append(route.Profile);

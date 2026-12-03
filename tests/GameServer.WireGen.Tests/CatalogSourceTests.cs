@@ -25,6 +25,32 @@ public sealed class CatalogSourceTests : IDisposable
     }
 
     [Fact]
+    public void The_kind_of_a_route_is_read_and_an_export_without_it_still_parses()
+    {
+        // Slice 020 T012 (FR-011): sample-export.json predates "kind" (format 1 is additive).
+        CatalogSource.Read(Repo.TestData("sample-export.json")).Routes.ShouldAllBe(r => r.Kind == null);
+        var file = _tree.Write("export.json", """
+            {
+              "format": "gameserver.wire-contract/1",
+              "frameworkVersion": "0.7.0",
+              "protobufVersion": "3.36.2",
+              "routes": [
+                { "name": "a.card", "methods": ["POST"], "template": "/v1/card", "profile": "Player", "surface": "PlayerApi",
+                  "owner": "a", "origin": "game", "kind": "query", "operation": "a.card" },
+                { "name": "a.save", "methods": ["POST"], "template": "/v1/save", "profile": "Player", "surface": "PlayerApi",
+                  "owner": "a", "origin": "game", "kind": "command", "operation": "a.save" }
+              ]
+            }
+            """);
+
+        var routes = CatalogSource.Read(file).Routes;
+
+        routes.Single(r => r.Name == "a.card").IsQuery.ShouldBeTrue();
+        routes.Single(r => r.Name == "a.save").Kind.ShouldBe("command");
+        routes.Single(r => r.Name == "a.save").IsQuery.ShouldBeFalse();
+    }
+
+    [Fact]
     public void An_unknown_major_is_refused_naming_the_file()
     {
         var file = _tree.Write("export.json", """{ "format": "gameserver.wire-contract/2", "frameworkVersion": "0.7.0", "protobufVersion": "3.36.2" }""");

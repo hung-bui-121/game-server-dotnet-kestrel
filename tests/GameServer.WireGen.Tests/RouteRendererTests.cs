@@ -87,6 +87,26 @@ public sealed class RouteRendererTests
     }
 
     [Fact]
+    public void A_query_route_says_query_and_a_route_without_kind_stays_a_command()
+    {
+        // Slice 020 T012 (FR-011): "kind": "query" renders "query <op>"; an older export without "kind" keeps "command <op>".
+        var text = RouteRenderer.Render(
+            [
+                Route("sample.player_card", "/api/v1/sample/player-card", owner: "sample.game", operation: "sample.player_card", kind: "query"),
+                Route("battle.end", "/api/v1/battle/end", owner: "sample.game", operation: "battle.end"),
+                Route("shop.buy", "/api/v1/shop/buy", owner: "sample.game", operation: "shop.buy", kind: "command"),
+            ],
+            "Game.Client",
+            "GameRoutes",
+            "game",
+            "0.7.0");
+
+        text.ShouldContain("<c>POST api/v1/sample/player-card</c>: query <c>sample.player_card</c>, profile Player, module <c>sample.game</c>.");
+        text.ShouldContain("<c>POST api/v1/battle/end</c>: command <c>battle.end</c>, profile Player, module <c>sample.game</c>.");
+        text.ShouldContain("<c>POST api/v1/shop/buy</c>: command <c>shop.buy</c>, profile Player, module <c>sample.game</c>.");
+    }
+
+    [Fact]
     public void A_parameter_that_is_no_identifier_fails_naming_the_route()
     {
         Should.Throw<WireGenException>(() => RouteRenderer.Render([Route("game.x", "/v1/x/{a-b}")], "G", "R", "game", "0.7.0"))

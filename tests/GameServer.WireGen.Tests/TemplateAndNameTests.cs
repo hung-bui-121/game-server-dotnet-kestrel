@@ -126,8 +126,9 @@ public sealed class TemplateAndNameTests
         string[]? methods = null,
         bool serviceOnly = false,
         string owner = "game",
-        string? operation = null) =>
-        new(name, methods ?? ["POST"], template, profile, surface, owner, origin, operation, serviceOnly);
+        string? operation = null,
+        string? kind = null) =>
+        new(name, methods ?? ["POST"], template, profile, surface, owner, origin, operation, serviceOnly, kind);
 
     private static string Render(params ContractRoute[] routes) => RouteRenderer.Render(routes, "Game.Client", "GameRoutes", "game", "0.7.0");
 }

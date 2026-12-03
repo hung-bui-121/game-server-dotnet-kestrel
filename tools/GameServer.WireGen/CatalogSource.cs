@@ -2,7 +2,10 @@ using System.Text.Json;
 
 namespace GameServer.WireGen;
 
-/// <summary>A route of the catalog export (data-model §3); <see cref="Methods"/> empty = any method.</summary>
+/// <summary>
+/// A route of the catalog export (data-model §3); <see cref="Methods"/> empty = any method. <see cref="Kind"/> is <c>command</c>,
+/// <c>query</c> or null (slice 020: absent in older exports, where a route with an operation is a command).
+/// </summary>
 internal sealed record ContractRoute(
     string Name,
     IReadOnlyList<string> Methods,
@@ -12,7 +15,12 @@ internal sealed record ContractRoute(
     string Owner,
     string Origin,
     string? Operation,
-    bool ServiceOnly);
+    bool ServiceOnly,
+    string? Kind = null)
+{
+    /// <summary>The route runs a read-only query (export <c>"kind": "query"</c>).</summary>
+    public bool IsQuery => Kind == "query";
+}
 
 /// <summary>A section of the catalog export; <see cref="Message"/> null = mapper registered without its message type.</summary>
 internal sealed record ContractSection(string Id, string Owner, string Origin, string? Message);
@@ -120,7 +128,8 @@ internal static class CatalogSource
         Text(route, "owner"),
         Text(route, "origin"),
         Optional(route, "operation"),
-        route.TryGetProperty("serviceOnly", out var serviceOnly) && serviceOnly.ValueKind == JsonValueKind.True);
+        route.TryGetProperty("serviceOnly", out var serviceOnly) && serviceOnly.ValueKind == JsonValueKind.True,
+        Optional(route, "kind"));
 
     private static ContractSection Section(JsonElement section) => new(
         Text(section, "id"),
