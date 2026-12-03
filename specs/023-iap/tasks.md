@@ -321,17 +321,31 @@ SampleGame, Client tests green.
 
 ## Phase 6 — Release and verify
 
-- [ ] T060 `release-notes-draft.md` (like 022): fixed list, BC-1..BC-6 with zh-pvp migration (`IapHttpTests` Remove Ads,
+- [x] T060 `release-notes-draft.md` (like 022): fixed list, BC-1..BC-6 with zh-pvp migration (`IapHttpTests` Remove Ads,
   `CashPackHttpTests` 101st voucher → deliver, client acknowledge rule, `--provision` for `pa_iap`, replace
   `GoogleServiceAccountJson.cs` / `ServiceAccountJsonCheck.cs` / FG-045 marker by the alias option, `DevToolsHostTests` line count,
   `DEVOPS_CONTAINER.md` §4.1, optional resolver for CASH packs with the pre-023 count caveat), "unchanged" list (`payment` schema,
   `IsDefinitelyNotCommitted`, versions `0.7.0`), VERIFY table. zh-pvp list read against the game repo (read-only). Done when:
   every BC of the spec has a row and a migration line.
-- [ ] T061 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
+  — `specs/023-iap/release-notes-draft.md`: six BC rows (BC-5 also covers the old two "not set" lines of the pair, replaced by one
+  line naming every way) and a nine-step zh-pvp checklist read at `deadgate-server` `103a88a` (file:line references). Found while
+  reading: the host's in-memory push of the pair and the alias must go **together** (both set = "set more than one way");
+  `GoogleServiceAccountJsonEnvironmentVariableTests` reads `IapOptions.Google.ServiceAccountEmail`, which the alias does not fill;
+  `IapHttpTests.cs:98` rows `df.shop.gold.not_in_catalog` / `df.shop.skipads.pack005usd` move to `PRODUCT_NOT_CONFIGURED` (BC-2).
+  VERIFY table: V-CB1..V-CB3 (Couchbase), V30..V32 (stores).
+- [x] T061 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
   Architecture.Tests. Done when: totals recorded here (expected: baseline + new tests, 0 failed, same skips).
+  — Build 0 warnings / 0 errors. In-memory 3690 / 3557 passed / 133 skipped / 0 failed; File 3690 / 3557 / 133 / 0 failed (first
+  run each); `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99 / 0 skipped. Baseline (T001) 3539 / 3406 / 133: +151 tests,
+  same skips. The two flaky tests above passed in both runs.
 - [ ] T062 Round gate (not runnable here): Couchbase integration suite incl. `--provision` creating `pa_iap` and a parked
   purchase + delivery on Couchbase; real stores — V30 store acknowledge/refund facts, V31 OAuth with a real key file (JSON, base64,
   file ways) against Google, V32 `obfuscatedExternalAccountId` / `appAccountToken` names and presence on a real purchase. Done
   when: listed in the release notes "VERIFY" table with the command or procedure to run.
+  — Open: no Couchbase, Docker or network to Google / Apple on this machine. The table in `release-notes-draft.md` lists what must
+  run: V-CB1 Couchbase integration suite; V-CB2 `--provision` creates `pa_iap` on a pre-023 scope (idempotent); V-CB3 parked
+  purchase + delivery on two Couchbase instances (+ account-delete purge); V30 store acknowledge / refund facts; V31 real Google
+  OAuth with each key way (JSON text, base64, file, zh-pvp alias); V32 account token field names / presence and Apple accepting a
+  version-8 UUID.
 - [ ] T063 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
   owner-deferred.
