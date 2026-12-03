@@ -79,3 +79,35 @@
   133 skipped (Couchbase, opt-in) in both stores; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99/99 (run-local with the new
   SampleHost `Program.cs`).
 - [ ] T062 tech-lead review; fix; re-review
+
+## Review r1 (2026-12-03, CONDITIONAL: 2 Major, 11 minor)
+
+- [x] R1-M1 Staging switch + inactive analytics (Enabled=false or no sink) fails startup: `DevAuditAnalyticsRequirement`
+  (platform `IValidateOptions<AnalyticsOptions>`, registered with the analytics core, so it holds without the economy module);
+  `--check-config` runs the same rule on the bound section (it validates no options). Tests: `StagingCheatSwitchTests`
+  (disabled analytics, no sink; Identity only), `SampleHostCheckConfigTests` (exit 1 / exit 0 with analytics on).
+- [x] R1-M2 `AsDevEndpoint()` adds `GateMetadata`, `WithRequestTimeout(gs-player)`, `RequireRateLimiting(gs-command)` in every
+  environment (no contract needed Dev to bypass maintenance). Gate comment, PCR §15 scope and §17 table updated. Tests:
+  `DevEndpointEnvelopeTests` (metadata of every Dev endpoint; cheat route during maintenance → 503 `MAINTENANCE` before auth).
+  The limiter is checked by metadata (concurrency limiter, no deterministic behavioural test).
+- [x] R1-m1 WireGen Dev summary names the Staging switch; `FrameworkRoutes.cs` regenerated (`generate --config
+  sdk/GameServer.Client/wiregen.json`: 1 written, 5 unchanged) and the golden updated; sample/fixture outputs have no Dev route.
+- [x] R1-m2 `CommandContextDouble.CheckCommit` adds the `dev_command` entry (once) for a Dev command before measuring;
+  `ReceiptParityTests` cheat case: kit = stored, limit = stored passes, stored − 1 reported.
+- [x] R1-m3 PCR §18 size 203–222 B; analytics guide §3 `event` list, `{time}` = `commandTime`, `receiptId` on dev_command.
+- [x] R1-m4 `--check-config key=value` keeps the argument as configuration; test + environments guide §6.1.
+- [x] R1-m5 `AddModules` / `ConfigureApp` / `MapEndpoints` overloads with `HostMode`; hooks still run in every mode (documented
+  store rule); test `The_hooks_receive_the_host_mode`. Chosen over skipping hooks in check-config: the export mode needs the
+  endpoint hooks, one rule for all modes.
+- [x] R1-m6 `AddTestAuthenticationWhereAllowed` / `AddDevModulesWhereAllowed` public; consumer guide §4.2 sample in host order.
+- [x] R1-m7 `USER $APP_UID`; `ContainerTemplateTests`, guide §2.
+- [x] R1-m8 template header + guide §2: `appsettings.Local.json` `CopyToPublishDirectory="Never"`; published flavor files hold no
+  real secret. SampleHost itself still publishes Local (documented in `03-deploy.html` §2.1; not changed here).
+- [x] R1-m9 consumer guide §4.3: only `MapDevCommand` cheats are audited. Optional per-request log line not done.
+- [x] R1-m10 release notes BC-7 (`HostMode.CheckConfig`, CS8509) and BC-8 (Dev envelope).
+- [x] R1-m11 ADR 0001 names Platform.LocalStore.
+- [x] Container guide VERIFY table (docker build/run, `sdk:10.0.403` tag, BuildKit `--mount` with fallback, `--filter-not-trait`
+  through `--solution`, `ASPNETCORE_HTTP_PORTS`).
+- [x] Build 0 warnings (`--no-incremental`); in-memory 3369 / 3236 passed / 133 skipped (second run; the first run had two
+  `TelemetryTests` misses on an OK cheat answer — the command returned 200, the shared activity/metric capture missed it, passes
+  3/3 alone); File 3369 / 3236 / 133.
