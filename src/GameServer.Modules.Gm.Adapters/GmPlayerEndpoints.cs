@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Errors;
 using GameServer.Modules.Identity;
@@ -17,7 +18,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace GameServer.Modules.Gm;
 
-/// <summary>One aggregate as GM sees it: revision, size, schema and state (GM-02).</summary>
+/// <summary>
+/// One aggregate as GM sees it: revision, size, schema and state (GM-02). <see cref="State"/> is the standard JSON of the loaded
+/// state (every member, ISO times) also for an aggregate stored compact (slice 019 review r1 m4).
+/// </summary>
 public sealed record GmAggregateView(
     string Id,
     bool Exists,
@@ -231,7 +235,9 @@ public static class GmPlayerEndpoints
 
     private static GmAggregateView View(LoadedAggregate aggregate, bool showPii)
     {
-        var state = JsonNode.Parse(aggregate.StateJson);
+        // The loaded state in the standard format, whatever the aggregate stores: a compact state's StateJson leaves defaults
+        // out and holds times as Unix milliseconds, which GM must not see (review r1 m4).
+        var state = JsonSerializer.SerializeToNode(aggregate.State, aggregate.Descriptor.StateType, GameServerJson.Options);
         if (!showPii && aggregate.Descriptor.AggregateId == IdentityAggregates.Profile && state is JsonObject profile)
         {
             // Identity mapping keys carry provider/local ids: PII, shown only with player.read.pii (GM-02).
