@@ -13,8 +13,9 @@ internal sealed record IapGrantOverCap(string Resource, long Total, long MaxQuan
 internal static class IapGrantLimits
 {
     /// <summary>
-    /// The first resource, in grant order, whose quantities add up to more than its maxQuantity; null when every total fits from
-    /// zero. Grants naming a resource missing from <paramref name="resources"/> are skipped (reported by the caller).
+    /// The first resource, in grant order, whose quantities add up to more than its maxQuantity (a total past <c>long.MaxValue</c>
+    /// included); null when every total fits from zero. Grants naming a resource missing from <paramref name="resources"/> are skipped
+    /// (reported by the caller).
     /// </summary>
     public static IapGrantOverCap? OverCap(IReadOnlyList<IapGrant> grants, ResourceCatalog resources)
     {
@@ -28,8 +29,14 @@ internal static class IapGrantLimits
 
             var sum = totals.GetValueOrDefault(grant.Resource);
 
-            // Saturates: a sum past long.MaxValue is over any maxQuantity.
-            sum = grant.Quantity > long.MaxValue - sum ? long.MaxValue : sum + grant.Quantity;
+            // A total past long.MaxValue is over the cap even when the cap is long.MaxValue (EconomyOperations.Fits says the same);
+            // Total then reports long.MaxValue, the largest value it can hold (review r2 n1).
+            if (grant.Quantity > long.MaxValue - sum)
+            {
+                return new IapGrantOverCap(grant.Resource, long.MaxValue, definition.MaxQuantity);
+            }
+
+            sum += grant.Quantity;
             totals[grant.Resource] = sum;
             if (sum > definition.MaxQuantity)
             {

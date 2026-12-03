@@ -146,6 +146,11 @@ Read against `deadgate-server` `103a88a` (no edit there).
       login, from their `X-Platform` + `X-Client-Version` headers (PCR platform §15; a request without `X-Platform` is not checked —
       the SDK always sends it). An old client blocked by the gate never sends the purchase, so its unacknowledged purchases stay in
       the store queue until the player updates (or Google refunds them after 3 days with nothing granted or parked).
+      **Confirm first** that the zh-pvp stage-2 client sends `X-Platform` and `X-Client-Version` on every request: the framework SDK
+      sends them from `GameServerClientOptions.Platform` / `ClientVersion` (its constructor refuses empty values); a request
+      without `X-Platform` gets no minimum version at all (`GateMiddleware.cs:92`). The `platform` of the GM call must be the value
+      the client sends (compared lower case, e.g. `android`, `ios`), and `minVersion` must compare with its `ClientVersion` (numbers
+      `a.b[.c[.d]]`).
    3. Then deploy the 023 server (after `--provision`, step 1).
 
    Today (`103a88a`) stage 2 has not shipped (`KNOWN_LIMITATIONS.md:13`: the client still grants locally and never calls

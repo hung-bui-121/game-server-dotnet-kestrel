@@ -79,6 +79,18 @@ public sealed class IapConfigRulesTests
     }
 
     [Fact]
+    public void A_total_past_long_max_value_is_over_a_max_quantity_of_long_max_value()
+    {
+        // Review r2 n1: the total is exact, not saturated, so it is still over the largest cap.
+        const string big = """{"resources": [{"id": "big", "kind": "currency", "maxQuantity": 9223372036854775807, "displayName": "Big"}]}""";
+
+        Check(big, Products("google:big", Grant("big", long.MaxValue), Grant("big", 1))).Errors.ShouldBe(
+            [$"{Prefix} key 'google:big': the grants of 'big' add up to 9223372036854775808, more than its maxQuantity 9223372036854775807: " +
+             "the purchase could never be delivered. Fix: merge or lower the grants of that resource, or raise its maxQuantity (IAP-01)."]);
+        Check(big, Products("google:big", Grant("big", long.MaxValue))).Errors.ShouldBeEmpty();
+    }
+
+    [Fact]
     public void A_missing_quantity_and_an_empty_product_id_use_the_shared_wording()
     {
         Errors("""{"products": {"apple:p": {"grants": [{"resource": "gem"}]}}}""")

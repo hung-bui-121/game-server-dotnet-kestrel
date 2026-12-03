@@ -61,7 +61,7 @@ public static class IapConfigRules
         }
 
         var index = 0;
-        var totals = new Dictionary<string, long>(StringComparer.Ordinal);
+        var totals = new Dictionary<string, Int128>(StringComparer.Ordinal);
         foreach (var grant in grants.EnumerateArray())
         {
             var grantAt = ConfigLocation.Path(ConfigJson.PathOf("products", product.Name, "grants", index++));
@@ -89,16 +89,15 @@ public static class IapConfigRules
     }
 
     /// <summary>Adds a line whose own quantity is valid (1..maxQuantity) to its resource's total; a faulty line is reported by CheckLine.</summary>
-    private static void AddToTotal(JsonElement grant, ResourceReferences resources, Dictionary<string, long> totals)
+    private static void AddToTotal(JsonElement grant, ResourceReferences resources, Dictionary<string, Int128> totals)
     {
         if (grant.TryGetProperty("resource", out var resource) && resource.ValueKind == JsonValueKind.String
             && resource.GetString() is { } name && resources.TryGetMaxQuantity(name, out var max)
             && grant.TryGetProperty("quantity", out var quantity) && quantity.ValueKind == JsonValueKind.Number
             && quantity.TryGetInt64(out var value) && value >= 1 && value <= max)
         {
-            // Saturates instead of overflowing: the total only has to be compared with maxQuantity.
-            var sum = totals.GetValueOrDefault(name);
-            totals[name] = value > long.MaxValue - sum ? long.MaxValue : sum + value;
+            // Int128: a total past long.MaxValue stays exact and is over any maxQuantity, long.MaxValue included (review r2 n1).
+            totals[name] = totals.GetValueOrDefault(name) + value;
         }
     }
 

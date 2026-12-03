@@ -23,6 +23,7 @@ public sealed class IapParkingHandlerTests
         new ResourceDefinition("gold", ResourceKind.Currency, 1_000_000, "Gold"),
         new ResourceDefinition("gem", ResourceKind.Currency, GemCap, "Gem"),
         new ResourceDefinition("sword", ResourceKind.Item, SwordCap, "Sword"),
+        new ResourceDefinition("token", ResourceKind.Currency, long.MaxValue, "Token"),
     ]);
 
     private static readonly IapCatalog Catalog = new()
@@ -34,6 +35,9 @@ public sealed class IapParkingHandlerTests
 
             // Review r1 M1: two lines that each fit but add up past the gem cap (iap.json refuses this at start; a hand-built catalog does not).
             ["google:double_gems"] = [new IapGrant("gem", 600), new IapGrant("gem", 600)],
+
+            // Review r2 n1: the total overflows long with a cap of long.MaxValue.
+            ["google:overflow"] = [new IapGrant("token", long.MaxValue), new IapGrant("token", 1)],
         },
     };
 
@@ -175,6 +179,18 @@ public sealed class IapParkingHandlerTests
         context.Writes.ShouldBeEmpty("not parked, not counted");
         context.Outbox.ShouldBeEmpty("no payment record");
         _reporter.Lines.ShouldBe([$"purchase_never_fits {Player} google double_gems google:GPA.t9 gem 1200 1000"]);
+    }
+
+    [Fact]
+    public async Task A_total_past_long_max_value_could_never_fit_even_under_a_cap_of_long_max_value()
+    {
+        var context = Purchase();
+
+        var outcome = await Handler().HandleAsync(Valid("overflow", "t10"), context);
+
+        outcome.Error.ShouldBe(EconomyErrors.QuantityLimitExceeded, "not parked: EconomyOperations.Fits never accepts it");
+        context.PreviewCommit(outcome).Commits.ShouldBeFalse();
+        _reporter.Lines.ShouldBe([$"purchase_never_fits {Player} google overflow google:GPA.t10 token {long.MaxValue} {long.MaxValue}"]);
     }
 
     [Fact]

@@ -349,8 +349,10 @@ SampleGame, Client tests green.
   purchase + delivery on two Couchbase instances (+ account-delete purge); V30 store acknowledge / refund facts; V31 real Google
   OAuth with each key way (JSON text, base64, file, zh-pvp alias); V32 account token field names / presence and Apple accepting a
   version-8 UUID.
-- [ ] T063 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
+- [x] T063 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
   owner-deferred.
+  — r1 CONDITIONAL (0 Critical, 2 Major, 6 minor): all fixed except m6, kept with the reason recorded ("Review r1"). r2 APPROVE with
+  two nits, both fixed ("Review r2").
 
 ## Review r1 (2026-12-03: CONDITIONAL — 0 Critical, 2 Major, 6 minor)
 
@@ -402,3 +404,19 @@ Review r1 result: `--no-incremental` Release build 0 warnings / 0 errors; in-mem
 File 3700 / 3567 / 133 / 0 failed (+10 tests, same skips). m1 and m2 tests 10 × each on in-memory and 10 × each on File: 40 / 40
 green (both failed only under full-suite load before; both full runs above were green). Commits: `db29ea2` (M1 + m3), `2aa60b4`
 (M2 docs), then the minors commit (m1, m2, m4, m5, m6 + this section).
+
+## Review r2 (2026-12-03: APPROVE — 2 nits)
+
+- [x] n1 A total past `long.MaxValue` is over the cap, also for a cap of `long.MaxValue` (it saturated before, so the over-cap check
+  passed while `EconomyOperations.Fits` said it did not fit). `IapGrantLimits.OverCap` checks `grant.Quantity > long.MaxValue - sum`
+  before adding and reports `Total = long.MaxValue`; the `iap.json` rule sums in `Int128`, so its line shows the exact total.
+  Tests: `IapParkingHandlerTests.A_total_past_long_max_value_could_never_fit_even_under_a_cap_of_long_max_value` (rejected, not
+  parked, reported) and `IapConfigRulesTests.A_total_past_long_max_value_is_over_a_max_quantity_of_long_max_value` (one line with
+  9223372036854775808; a single line at the cap passes).
+- [x] n2 Release notes step 0.2: confirm the zh-pvp stage-2 client sends `X-Platform` and `X-Client-Version` (SDK
+  `GameServerClientOptions.Platform` / `ClientVersion`); without `X-Platform` no minimum applies (`GateMiddleware.cs:92`); the GM
+  `platform` and `minVersion` must match what the client sends.
+
+Review r2 result: Release build 0 warnings / 0 errors; SampleGame IAP, Google service account and store verifier classes 163 / 163
+(in-memory), SampleGame IAP classes 83 / 83 (File), Platform.Web config-rule classes 39 / 39, Gm IAP classes 7 / 7. Full suite not
+re-run: the change touches only `IapGrantLimits`, the `iap.json` rule, their tests and docs.
