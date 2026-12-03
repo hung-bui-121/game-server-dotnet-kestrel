@@ -98,7 +98,8 @@ var client = new GameServerClient(options, new UnityWebRequestTransport(), confi
 "gameserver-config", environmentName))`; tên môi trường phải là tên thư mục đơn (1–64 ký tự `a-z`, `0-9`, `.`, `_`, `-`; không bắt đầu hay kết thúc bằng `.`;
 không phải tên thiết bị Windows `con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`; **cùng một luật trên mọi nền tảng**, sai →
 `ArgumentException`, `null` → `ArgumentNullException`) — **một thư mục cho mỗi môi trường server** (local, dev, beta, live không
-dùng chung cache). Luật nằm ở `PersistentConfigCache.FolderNameProblem` (internal, `Runtime/Core`), không dùng
+dùng chung cache). Luật nằm ở `PersistentConfigCache.FolderNameProblem(string)` (**public** từ slice 022, FG-032, `Runtime/Core`;
+`public const int PersistentConfigCache.MaxFolderNameLength = 64`; overload hai tham số vẫn internal), không dùng
 `Path.GetInvalidFileNameChars()`; `localhost:5080` bị từ chối ở mọi nơi (dùng `localhost-5080`). Game đặt tên trong settings của
 client (vd. `local`, `live`), không suy ra từ URL. Trên iOS thư mục được loại khỏi backup iCloud/iTunes
 (`UnityEngine.iOS.Device.SetNoBackupFlag` trên **thư mục**, vì `File.Replace` tạo file mới và mất cờ đặt trên file; kiểm ở T058). Thành viên:
@@ -283,6 +284,11 @@ và config của consumer fixture trong mọi build framework, nên gói và cli
   ném vì đĩa. Tên file chỉ từ id đã kiểm, không bao giờ từ dữ liệu server; session token không bao giờ được ghi.
 - Unity: `UnityPendingCommandStore.Create(environmentName)` → `persistentDataPath/gameserver-pending/{environmentName}` (luật tên
   của `UnityConfigCache`, cờ no-backup của iOS trên thư mục).
+- **Kiểm tên trong Editor** (slice 022, FG-032): `UnityConfigCache.NameProblem(name)` và `UnityPendingCommandStore.NameProblem(name)`
+  (chỉ trong Unity) chuyển tiếp tới `PersistentConfigCache.FolderNameProblem(name)` / `PersistentPendingCommandStore.FolderNameProblem(name)`
+  (Core, public): null khi hợp lệ, ngược lại **đúng** thông điệp `ArgumentException` của factory tương ứng (`config cache` /
+  `pending command store`); `null` → `ArgumentNullException`. Hai factory dựng exception từ chính `NameProblem` (`ConfigCacheNameTests`
+  kiểm source). Game gọi trong `OnValidate` với tên đúng như truyền cho `Create` (kể cả hậu tố), không chép luật.
 - **Luồng**: đồng bộ trên thread gọi (main thread của Unity), không thread-safe, **một client mỗi thư mục**.
 
 | Process chết… | Lần khởi động sau liệt kê | Gửi lại cho |

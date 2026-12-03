@@ -132,6 +132,14 @@ namespace GameServer.Client
 
         private const string TempSuffix = EntrySuffix + ".tmp";
 
+        /// <summary>
+        /// The folder-name rule of <c>UnityPendingCommandStore.Create</c> (the rule of <see cref="PersistentConfigCache.FolderNameProblem(string)"/>,
+        /// slice 022 FG-032): null for a valid name, otherwise exactly the message of the factory's <see cref="ArgumentException"/>
+        /// (it names the pending command store). For an Editor check of the exact name the game passes.
+        /// </summary>
+        /// <exception cref="ArgumentNullException"><paramref name="name"/> is null.</exception>
+        public static string? FolderNameProblem(string name) => PersistentConfigCache.FolderNameProblem(name, PersistentConfigCache.PendingStoreKind);
+
         private readonly CacheFileOps _ops;
         private readonly PendingCommandList _entries = new PendingCommandList();
 

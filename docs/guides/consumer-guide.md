@@ -1477,6 +1477,26 @@ client-visible, bundle {BundleBytes} B, compression {Compression}), {RuleCount} 
 `PersistentConfigCache` keeps the last client config on disk, so a second app start has `client.Config` before login and,
 while the client version is unchanged (also across server-only edits), downloads nothing. One folder per server environment:
 `UnityConfigCache.Create(environmentName)` roots it at `Application.persistentDataPath/gameserver-config/{environmentName}`.
+A name outside the rule (1 to `PersistentConfigCache.MaxFolderNameLength` = 64 of `a-z 0-9 . _ -`, no leading or trailing `.`,
+no Windows device name) throws `ArgumentException`. Check it early in the Editor with the SDK's own rule instead of a copy
+(slice 022, FG-032): `UnityConfigCache.NameProblem(name)` / `UnityPendingCommandStore.NameProblem(name)` (or the Core forms
+`PersistentConfigCache.FolderNameProblem(name)` / `PersistentPendingCommandStore.FolderNameProblem(name)`) return null for a
+valid name, otherwise exactly the factory's exception message. Pass the exact name the game hands to `Create` (with any
+suffix it appends):
+
+```csharp
+#if UNITY_EDITOR
+private void OnValidate()
+{
+    var problem = UnityConfigCache.NameProblem(FolderName) ?? UnityPendingCommandStore.NameProblem(FolderName);
+    if (problem != null)
+    {
+        Debug.LogWarning("OnlineSettings: " + problem, this);
+    }
+}
+#endif
+```
+
 From `samples/SampleGame/KestrelDemo/Assets/SampleGame/SampleGameClient.cs`:
 
 ```csharp
@@ -1826,7 +1846,7 @@ with the **same request id and the same bytes** replays the committed command in
   `OperationCanceledException`, and a later resend runs the command for the first time (`Replayed` is `false`).
 - The stores: in Unity `UnityPendingCommandStore.Create(environmentName)` →
   `Application.persistentDataPath/gameserver-pending/{environmentName}` (the config-cache name rule, section 12.8; iOS no
-  backup). Outside Unity (a console client, a bot, an SDK test) `PendingCommands = new PersistentPendingCommandStore(folder)`
+  backup; Editor check `UnityPendingCommandStore.NameProblem(name)`, which returns the message with "pending command store"). Outside Unity (a console client, a bot, an SDK test) `PendingCommands = new PersistentPendingCommandStore(folder)`
   keeps the entries in `folder` across restarts, and `InMemoryPendingCommandStore` keeps them for the life of the process
   (bots and tests that do not restart). **One client per folder**, used from one thread (the Unity main thread). From
   `samples/SampleGame/KestrelDemo/Assets/SampleGame/SampleGameClient.cs`:

@@ -17,10 +17,12 @@ namespace GameServer.Client
         /// <param name="environmentName">
         /// 1 to 64 lowercase letters, digits, <c>.</c>, <c>_</c> or <c>-</c>, not starting or ending with <c>.</c> and not a Windows
         /// device name (<c>con</c>, <c>nul</c>, <c>com1</c>, …): the same rule on every platform, e.g. <c>local</c>, <c>live</c> or
-        /// <c>localhost-5080</c>. Keep it in the game's settings; never derive it from the URL.
+        /// <c>localhost-5080</c>. Keep it in the game's settings; never derive it from the URL. Check it in the Editor with
+        /// <see cref="NameProblem"/>.
         /// </param>
         /// <exception cref="ArgumentNullException"><paramref name="environmentName"/> is null.</exception>
-        /// <exception cref="ArgumentException"><paramref name="environmentName"/> breaks the rule above.</exception>
+        /// <exception cref="ArgumentException"><paramref name="environmentName"/> breaks the rule above (message: <see cref="NameProblem"/>).</exception>
+        /// <seealso cref="PersistentConfigCache.FolderNameProblem(string)"/>
         public static PersistentConfigCache Create(string environmentName)
         {
             if (environmentName == null)
@@ -28,7 +30,7 @@ namespace GameServer.Client
                 throw new ArgumentNullException(nameof(environmentName));
             }
 
-            var problem = PersistentConfigCache.FolderNameProblem(environmentName);
+            var problem = NameProblem(environmentName);
             if (problem != null)
             {
                 throw new ArgumentException(problem, nameof(environmentName));
@@ -45,6 +47,13 @@ namespace GameServer.Client
 #endif
             return cache;
         }
+
+        /// <summary>
+        /// The rule <see cref="Create"/> applies (slice 022, FG-032): null for a valid name, otherwise the message of its
+        /// <see cref="ArgumentException"/>. Call it from an Editor <c>OnValidate</c> with the exact name the game passes.
+        /// </summary>
+        /// <exception cref="ArgumentNullException"><paramref name="environmentName"/> is null.</exception>
+        public static string? NameProblem(string environmentName) => PersistentConfigCache.FolderNameProblem(environmentName);
     }
 }
 #endif

@@ -115,14 +115,22 @@ Checkpoint 2: commit `feat(sdk): login commit semantics per error code (FG-034)`
 
 ## Phase 3 — Folder-name rule (US3, FG-032) — parallel with phases 4, 5
 
-- [ ] T030 `PersistentConfigCache.FolderNameProblem(string)` public (message unchanged), `MaxFolderNameLength` public const,
+- [x] T030 `PersistentConfigCache.FolderNameProblem(string)` public (message unchanged), `MaxFolderNameLength` public const,
   `PersistentPendingCommandStore.FolderNameProblem(string)` public (pending-store message); two-argument overload internal
   (FR-020). Done when: `ConfigCacheNameTests` green without `InternalsVisibleTo` use for these calls.
-- [ ] T031 Unity forwards `UnityConfigCache.NameProblem` / `UnityPendingCommandStore.NameProblem`; factories throw with the
+  — the two kinds are internal constants (`ConfigCacheKind`, `PendingStoreKind`) shared by both public methods; crefs name the
+  one-argument overload (no ambiguous cref).
+- [x] T031 Unity forwards `UnityConfigCache.NameProblem` / `UnityPendingCommandStore.NameProblem`; factories throw with the
   same calls (FR-021). Source test (Architecture or Client tests): both Unity files call exactly the matching public method in
   `Create` and in `NameProblem`. Done when: test green; pending-store message test added.
-- [ ] T032 Docs (FR-022): factory XML doc `<seealso>`, consumer guide §12 cache paragraph (`:1440`) and §13.5 (`:1764`),
+  — `Create` calls `NameProblem(environmentName)`, which forwards to the Core rule (the only `FolderNameProblem(environmentName`
+  call in each file). `ConfigCacheNameTests`: source theory, pending-store message/accept theories, `MaxFolderNameLength`.
+  Client.Tests 327 / 325 / 2. Extra check (not in the suite): both Unity files compiled with `UNITY_5_3_OR_NEWER`, C# 9,
+  netstandard2.1, warnings as errors, against a `UnityEngine.Application` stub and the built SDK — OK.
+- [x] T032 Docs (FR-022): factory XML doc `<seealso>`, consumer guide §12 cache paragraph (`:1440`) and §13.5 (`:1764`),
   `pcr/unity-sdk.md` (`:83`, `:255`). Done when: each names the public method for an Editor `OnValidate` check.
+  — factories: `<seealso>` + exception text points to `NameProblem`; guide §12.8 paragraph + `OnValidate` example, §13.5 store
+  bullet; PCR unity-sdk cache paragraph (was "internal") and a new pending-section bullet.
 
 ## Phase 4 — Kit commit preview (US4, US5, FG-035, FG-036) — parallel with phases 3, 5
 

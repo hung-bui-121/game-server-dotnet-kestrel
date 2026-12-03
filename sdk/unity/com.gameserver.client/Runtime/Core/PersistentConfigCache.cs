@@ -23,8 +23,14 @@ namespace GameServer.Client
 
         private const string TempSuffix = ".tmp";
 
-        /// <summary>Longest cache name <c>UnityConfigCache.Create</c> accepts (U1).</summary>
-        private const int MaxFolderNameLength = 64;
+        /// <summary>Longest folder name <c>UnityConfigCache.Create</c> and <c>UnityPendingCommandStore.Create</c> accept (U1, FG-032).</summary>
+        public const int MaxFolderNameLength = 64;
+
+        /// <summary>The kind the config-cache message names.</summary>
+        internal const string ConfigCacheKind = "config cache";
+
+        /// <summary>The kind the pending-store message names.</summary>
+        internal const string PendingStoreKind = "pending command store";
 
         private static readonly IReadOnlyDictionary<string, byte[]> NoFiles = new Dictionary<string, byte[]>(StringComparer.Ordinal);
 
@@ -198,10 +204,17 @@ namespace GameServer.Client
         /// The cache-name rule of <c>UnityConfigCache.Create</c>, identical on every platform (slice 015 T071 U1): 1 to 64 characters
         /// of <c>a-z</c>, <c>0-9</c>, <c>.</c>, <c>_</c> and <c>-</c>; not starting or ending with <c>.</c>; the part before the first
         /// <c>.</c> is not a Windows device name. Lowercase only, so case-insensitive (Windows, macOS) and case-sensitive (Android)
-        /// file systems give the same folders. Never consults the running platform's invalid file-name characters.
+        /// file systems give the same folders. Never consults the running platform's invalid file-name characters. Public (slice 022,
+        /// FG-032) so an Editor check (<c>OnValidate</c>, a build step) uses the SDK's own rule instead of a copy; check the full name
+        /// the game passes (with any suffix it appends).
         /// </summary>
-        /// <returns>Null when <paramref name="name"/> is valid, otherwise the message of the <see cref="ArgumentException"/>.</returns>
-        internal static string? FolderNameProblem(string name) => FolderNameProblem(name, "config cache");
+        /// <param name="name">The folder name the game would pass to <c>UnityConfigCache.Create</c>.</param>
+        /// <returns>
+        /// Null when <paramref name="name"/> is valid, otherwise exactly the message of the <see cref="ArgumentException"/> that
+        /// <c>UnityConfigCache.Create</c> throws (the pending store's message: <see cref="PersistentPendingCommandStore.FolderNameProblem(string)"/>).
+        /// </returns>
+        /// <exception cref="ArgumentNullException"><paramref name="name"/> is null.</exception>
+        public static string? FolderNameProblem(string name) => FolderNameProblem(name, ConfigCacheKind);
 
         /// <summary><see cref="FolderNameProblem(string)"/> with the message naming <paramref name="kind"/> (e.g. <c>pending command store</c>).</summary>
         internal static string? FolderNameProblem(string name, string kind)
