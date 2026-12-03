@@ -60,6 +60,11 @@ public sealed class TestKitArchitectureTests
         "GameServer.Platform.Aggregates.StateUnfillable",
         "GameServer.Platform.Aggregates.SampleStates",
         "GameServer.Platform.Aggregates.SampleStateDocument",
+
+        // The query context double (slice 020 T030, FR-050): the runner's own context and the delegates it reads through.
+        "GameServer.Platform.Queries.QueryContext",
+        "GameServer.Platform.Queries.QueryStatusReader",
+        "GameServer.Platform.Queries.QueryAggregateReader",
     ];
 
     private static readonly string[] AllowedInternalMembers =
@@ -75,6 +80,9 @@ public sealed class TestKitArchitectureTests
         // The account initializer double (slice 016 T030): the initializers in run order and the label of their rule lines.
         "GameServer.Platform.Registry.ModuleRegistry::get_AccountInitializers",
         "GameServer.Platform.Commands.AccountCreation::InitializerOperation",
+
+        // QueryCheck (slice 020 T030): the account codes the runner answers INTERNAL (FR-024).
+        "GameServer.Platform.Queries.QueryRunner::IsAccountCode",
     ];
 
     /// <summary>
