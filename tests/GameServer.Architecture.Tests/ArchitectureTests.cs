@@ -268,4 +268,20 @@ public sealed class ArchitectureTests
 
         offenders.ShouldBeEmpty("adapters map wire messages to domain models before calling use cases (ARC-02)");
     }
+
+    [Fact]
+    public void Query_handlers_receive_domain_types_not_wire_messages()
+    {
+        var handlerInterface = typeof(GameServer.Queries.IQueryHandler<,>);
+        var arguments = AllFrameworkAndModules
+            .SelectMany(a => a.GetTypes())
+            .SelectMany(t => t.GetInterfaces())
+            .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == handlerInterface)
+            .SelectMany(i => i.GetGenericArguments())
+            .ToArray();
+
+        arguments.ShouldContain(typeof(PlayerCardQuery), "the rule must see the sample's query handler (slice 020)");
+        arguments.Where(t => typeof(Google.Protobuf.IMessage).IsAssignableFrom(t))
+            .ShouldBeEmpty("adapters map wire messages to domain models before calling query handlers too (ARC-02, slice 020)");
+    }
 }

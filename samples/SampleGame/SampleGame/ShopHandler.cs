@@ -2,6 +2,7 @@ using GameServer.Commands;
 using GameServer.Config;
 using GameServer.Modules;
 using GameServer.Modules.Economy;
+using GameServer.Queries;
 
 namespace SampleGame;
 
@@ -94,6 +95,7 @@ public static class SampleGameModuleDefinition
             Command.Define<BuyItemCommand, BuyItemResult>(BuyItemHandler.Descriptor).HandledBy<BuyItemHandler>(),
             Command.Define<SetProgressionCommand, SetProgressionResult>(SetProgressionHandler.Descriptor).HandledBy<SetProgressionHandler>(),
         ],
+        Queries = [Query.Define<PlayerCardQuery, PlayerCardResult>(PlayerCardHandler.Descriptor).HandledBy<PlayerCardHandler>()],
         AccountInitializers = [SampleAccountInitializer.Registration],
         ErrorCodes = SampleGameErrors.All,
         Routes = SampleGameRoutes.All,

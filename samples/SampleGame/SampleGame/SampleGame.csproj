@@ -2,5 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\src\GameServer.Core\GameServer.Core.csproj" />
     <ProjectReference Include="..\..\..\src\GameServer.Modules.Economy\GameServer.Modules.Economy.csproj" />
+    <!-- The profile state type, read by the sample.player_card query (slice 020); DependsOn already names module identity. -->
+    <ProjectReference Include="..\..\..\src\GameServer.Modules.Identity\GameServer.Modules.Identity.csproj" />
   </ItemGroup>
 </Project>

@@ -33,6 +33,12 @@ namespace SampleGame.Client
         /// <summary>HTTP method of <see cref="CounterIncrement"/>.</summary>
         public const string CounterIncrementMethod = "POST";
 
+        /// <summary><c>POST api/v1/sample/player-card</c>: query <c>sample.player_card</c>, profile Player, module <c>sample.game</c>.</summary>
+        public const string SamplePlayerCard = "api/v1/sample/player-card";
+
+        /// <summary>HTTP method of <see cref="SamplePlayerCard"/>.</summary>
+        public const string SamplePlayerCardMethod = "POST";
+
         /// <summary><c>POST api/v1/shop/buy</c>: command <c>shop.buy</c>, profile Player, module <c>sample.game</c>.</summary>
         public const string ShopBuy = "api/v1/shop/buy";
 

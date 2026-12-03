@@ -122,8 +122,10 @@ public static class SampleGameErrors
     public static readonly ErrorCode BattleExpired = new(40004, "BATTLE_EXPIRED", 200, false, "The battle has expired.");
     public static readonly ErrorCode UnknownShopItem = new(40005, "UNKNOWN_SHOP_ITEM", 200, false, "The shop item does not exist.");
     public static readonly ErrorCode ResultRejected = new(40006, "BATTLE_RESULT_REJECTED", 200, false, "The battle result was not accepted.");
+    public static readonly ErrorCode PlayerUnavailable = new(40007, "PLAYER_UNAVAILABLE", 200, false, "The player cannot be shown.");
 
-    public static ErrorCodeSet All { get; } = new(40000, 40099, StageLocked, BattleInProgress, NoActiveBattle, BattleExpired, UnknownShopItem, ResultRejected);
+    public static ErrorCodeSet All { get; } = new(
+        40000, 40099, StageLocked, BattleInProgress, NoActiveBattle, BattleExpired, UnknownShopItem, ResultRejected, PlayerUnavailable);
 }
 
 /// <summary>

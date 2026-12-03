@@ -72,3 +72,15 @@ message BuyItemResult {
   int64 price_paid = 1;
   int64 granted = 2;
 }
+
+// POST /api/v1/sample/player-card (query sample.player_card, slice 020): another player's card; answered in QueryResponse.result.
+message PlayerCardRequest {
+  string player_id = 1;
+}
+
+message PlayerCardResult {
+  string player_id = 1;
+  string display_name = 2;
+  int32 level = 3;
+  int32 stage = 4;
+}

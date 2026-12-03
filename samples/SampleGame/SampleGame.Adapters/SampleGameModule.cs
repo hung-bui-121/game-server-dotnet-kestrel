@@ -4,6 +4,7 @@ using GameServer.Errors;
 using GameServer.Modules;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Commands;
+using GameServer.Platform.Web.Queries;
 using GameServer.Platform.Web.Routing;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -24,6 +25,7 @@ public sealed class SampleGameModule : IGameModule, IPlayerApiModule, IGmApiModu
     public const string StartRoute = SampleGameRoutes.StartTemplate;
     public const string EndRoute = SampleGameRoutes.EndTemplate;
     public const string BuyRoute = SampleGameRoutes.BuyTemplate;
+    public const string PlayerCardRoute = SampleGameRoutes.PlayerCardTemplate;
 
     public ModuleDescriptor Describe() => SampleGameModuleDefinition.Describe();
 
@@ -89,6 +91,20 @@ public sealed class SampleGameModule : IGameModule, IPlayerApiModule, IGmApiModu
                 ? throw new GameServerException(CoreErrorCodes.BadRequest, "shop_item_id is required (≤ 64 chars).")
                 : new BuyItemCommand(request.ShopItemId, request.Quantity),
             result => new Wire.BuyItemResult { PricePaid = result.PricePaid, Granted = result.Granted });
+
+        // Slice 020: a read-only query; no X-Request-Id, no receipt, nothing written.
+        routes.MapPlayerQuery<Wire.PlayerCardRequest, PlayerCardQuery, PlayerCardResult>(
+            SampleGameRoutes.PlayerCard,
+            request => string.IsNullOrEmpty(request.PlayerId)
+                ? throw new GameServerException(CoreErrorCodes.BadRequest, "player_id is required.")
+                : new PlayerCardQuery(request.PlayerId),
+            result => new Wire.PlayerCardResult
+            {
+                PlayerId = result.PlayerId,
+                DisplayName = result.DisplayName,
+                Level = result.Level,
+                Stage = result.Stage,
+            });
     }
 
     private static Wire.BattleState ToWire(BattleState state)
