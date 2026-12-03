@@ -7,8 +7,8 @@ This guide is for a **game repository** that uses this framework as a git submod
 `zh-pvp-server`). Every code sample below is taken from `tests/ConsumerFixture`, a consumer-shaped repository inside the
 framework that is built and tested on every framework build; only the path to the framework changes (the fixture
 finds it two folders up, a game finds it in `framework/`). When this guide and the fixture differ, the fixture is right
-and this guide has a bug. One known difference is by design: the fixture sits inside the framework tree and inherits
-`framework/.editorconfig`; a game repository copies it (section 2).
+and this guide has a bug. One known difference is by design: the fixture sits inside the framework tree and inherits the
+formatting rules of `framework/.editorconfig` (analyzer severities come from the imported build files, section 2, in both).
 
 Vietnamese pages on the same topics: `docs/guides/module-authoring.md` (writing a module),
 `docs/guides/environments-and-local-run.md` (flavors, run-local, request log, versions), `docs/html/02-them-command.html`
@@ -23,10 +23,10 @@ configuration, static host).
   src/<Game>/                 # game modules (business + adapters)
   src/<Game>.Host/            # the game's host (entry point)
   tests/<Game>.Tests/         # game tests on the framework test kit
-  Directory.Build.props       # the game's build settings (section 2)
+  Directory.Build.props       # imports framework/build/GameServer.Consumer.props (section 2)
   Directory.Packages.props    # imports the framework's package versions (section 2)
-  global.json                 # copy of framework/global.json (section 2)
-  .editorconfig               # copy of framework/.editorconfig (section 2)
+  global.json                 # copy of framework/global.json, checked by a test (section 2)
+  .editorconfig               # optional: formatting and game-only rules (section 2)
   <Game>.slnx
 ```
 
@@ -55,50 +55,63 @@ Rules:
 | `framework/Directory.Build.props` | MSBuild stops at the first `Directory.Build.props` found upward |
 | `framework/Directory.Build.targets` | exists (behaviour-free) so a game's root `Directory.Build.targets` is never imported by framework projects (FG-003 fixed in 0.7.0) — the game may have its own |
 | `framework/Directory.Packages.props` | nearest one for framework projects |
-| `framework/.editorconfig` | `root = true` |
+| `framework/.editorconfig` | `root = true`; formatting only since slice 021 |
 
-**Still taken from the game side** (keep them in step by hand on every bump, FG-008):
+**Imported by the game** (slice 021, FG-008: nothing to mirror by hand):
+
+| File | What it gives |
+| --- | --- |
+| `framework/build/GameServer.Consumer.props` | target framework, nullable, implicit usings, language version, warnings as errors, deterministic build, central package management; for test projects the `Xunit` implicit using; for every other project `latest-recommended` analyzers, the banned-API analyzer and `framework/BannedSymbols.txt` (PERF-01, TIME-01) |
+| `framework/build/GameServer.Consumer.globalconfig` | the analyzer severities of every project (for example `CA1716` off, so a type named `Step` builds); a global config, so it applies wherever the game repository sits |
+| `framework/build/GameServer.Consumer.Tests.globalconfig` | the test-project severities (`CA1707` underscores in test names, `CA1515`, `CA2000`, `xUnit1051` on every `client.GetAsync(...)`) |
+| `framework/Directory.Packages.props` | imported by the game's `Directory.Packages.props` (below) |
+
+The framework's own `Directory.Build.props` imports the same `GameServer.Consumer.props`, so framework and game build with the
+same settings by construction; `ConsumerBuildSettingsTests` evaluates a framework project and a fixture project of each kind
+and fails on any difference, and fails if an analyzer severity appears in an `.editorconfig` section (which a game could not
+import).
+
+**Still copied** (cannot be imported):
 
 | File | Rule |
 | --- | --- |
-| `global.json` | `dotnet` reads the `global.json` of the folder it runs in and above, so the game's copy decides the SDK for framework projects too. Copy `framework/global.json` |
+| `global.json` | `dotnet` reads the `global.json` of the folder it runs in and above, so the game's copy decides the SDK (and the test runner) for framework projects too. Copy `framework/global.json` and pin it with `RepositoryChecks.GlobalJsonMatches` in a game test (below) |
 | `nuget.config` | the NuGet configuration hierarchy of the folder `dotnet` runs in; the framework has none (nuget.org only) |
-| `.editorconfig` | the framework's `.editorconfig` covers only files below `framework/`. Copy it to the game root so game code and tests get the same analyzer severities; without it, rules the framework turns off fail the game build under warnings-as-errors (for example `xUnit1051` on every `client.GetAsync(...)` in a test, `CA1716` on a type named `Step`). Add game-only rules below the copied lines |
-| `Directory.Build.props` of the game | the game's own projects mirror the framework settings (target framework, nullable, warnings as errors, central package management, analyzers, banned APIs) |
+| `.editorconfig` | optional: formatting rules and game-only analyzer rules. A key set here (`dotnet_diagnostic.<id>.severity`) wins over the framework's global configs for the files it covers |
 
 The game's `Directory.Build.props` (from `tests/ConsumerFixture/Directory.Build.props`; `GameServerRoot` points at the
-submodule):
+submodule). The game decides which of its projects are tests (here by name) **before** the import:
 
 ```xml
 <Project>
   <PropertyGroup>
     <GameServerRoot>$(MSBuildThisFileDirectory)framework/</GameServerRoot>
-    <TargetFramework>net10.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Deterministic>true</Deterministic>
-    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- By name, not by path: a game repository may itself sit under a folder named "tests". -->
     <IsTestProject Condition="$(MSBuildProjectName.EndsWith('.Tests'))">true</IsTestProject>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(IsTestProject)' == 'true'">
-    <Using Include="Xunit" />
-  </ItemGroup>
-
-  <!-- Game code: the framework's analyzers and banned APIs (PERF-01, TIME-01). -->
-  <PropertyGroup Condition="'$(IsTestProject)' != 'true'">
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(IsTestProject)' != 'true'">
-    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
-    <AdditionalFiles Include="$(GameServerRoot)BannedSymbols.txt" />
-  </ItemGroup>
+  <Import Project="$(GameServerRoot)build/GameServer.Consumer.props" />
 </Project>
 ```
+
+Game-only settings go below the import (a property set after it wins). The `global.json` check, in any game test project
+(from `tests/ConsumerFixture/tests/Fixture.Tests/FixtureRepositoryTests.cs`; the kit returns problem lines and needs no test
+framework):
+
+```csharp
+[Fact]
+public void The_game_global_json_pins_the_framework_sdk_and_test_runner()
+{
+    var gameRoot = GameRoot();                                  // the folder with the game's global.json
+    var frameworkRoot = Path.Combine(gameRoot, "framework");    // the fixture: Path.Combine(gameRoot, "..", "..")
+
+    RepositoryChecks.GlobalJsonMatches(frameworkRoot, gameRoot).ShouldBeEmpty();
+}
+```
+
+Every value of `framework/global.json` (`sdk.version`, `sdk.rollForward`, `test.runner`) must be present and equal in the
+game's; keys only the game sets (`msbuild-sdks`) are allowed; comments and trailing commas are accepted. A line reads
+`[global.json] 'sdk.version' is "10.0.100" in <game>/global.json; the framework's is "10.0.403". Fix: set it to the framework's value.`
 
 The game's `Directory.Packages.props` imports the framework's versions, so game and framework projects always resolve
 the same packages:
@@ -976,10 +989,10 @@ client.Sections.SectionChanged += id =>
    workarounds that become removable, new settings.
 2. Move the submodule: `git -C framework fetch --tags origin`, `git -C framework checkout vX.Y.Z`,
    `git -C framework describe --tags --exact-match`.
-3. Diff the mirrored build files and copy what changed: `framework/global.json` → `global.json`, `framework/.editorconfig`
-   → `.editorconfig` (keep the game-only rules); the framework's `Directory.Build.props`, `BannedSymbols.txt`,
-   `Directory.Packages.props` (game props mirror them);
-   the flavor files of `samples/SampleHost` (since slice 021 the host composition is `GameServerHost`, section 4.1, so
+3. Copy `framework/global.json` → `global.json` (the game test with `RepositoryChecks.GlobalJsonMatches` fails until you
+   do). Build settings, banned APIs, analyzer severities and package versions come through the imports (section 2), so
+   nothing else is mirrored; a game that still mirrors the settings from before slice 021 switches to the import once
+   (release notes of 021). Diff the flavor files of `samples/SampleHost` (since slice 021 the host composition is `GameServerHost`, section 4.1, so
    `Program.cs` is no longer copied; a host that composes explicitly, section 4.2, still diffs `samples/SampleHost/Program.cs`
    of the previous tag against the helpers).
 4. Update every place that names the tag (game props, README, UPM URL `#vX.Y.Z` in the Unity project).

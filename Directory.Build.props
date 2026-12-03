@@ -1,12 +1,5 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Deterministic>true</Deterministic>
-    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- Framework version (FR-050, FR-051): the only declaration; sdk/unity/com.gameserver.client/package.json carries the same
          value (VersionTests) and the release tag is v$(GameServerFrameworkVersion). The SDK adds +{git sha} to the
          informational version. -->
@@ -19,17 +12,7 @@
     <IsFrameworkCode Condition="'$(IsTestProject)' != 'true'">true</IsFrameworkCode>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(IsTestProject)' == 'true'">
-    <Using Include="Xunit" />
-  </ItemGroup>
-
-  <!-- Framework and module code: analyzers + banned APIs (PERF-01, TIME-01). -->
-  <PropertyGroup Condition="'$(IsFrameworkCode)' == 'true'">
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(IsFrameworkCode)' == 'true'">
-    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
-    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
-  </ItemGroup>
+  <!-- The settings every game imports too (slice 021, FG-008): target framework, warnings as errors, analyzers, banned APIs
+       (PERF-01, TIME-01) and analyzer severities. One file for framework and game, so they cannot drift (ConsumerBuildSettingsTests). -->
+  <Import Project="$(MSBuildThisFileDirectory)build/GameServer.Consumer.props" />
 </Project>

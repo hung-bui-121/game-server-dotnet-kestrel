@@ -42,9 +42,17 @@
 
 ## Phase 5 — Consumer build settings (US5, FG-008)
 
-- [ ] T040 `build/GameServer.Consumer.props` (+ targets) + `GameServer.Consumer.globalconfig`; framework settings sourced from the same files or checked equal
-- [ ] T041 ConsumerFixture imports them; 0 warnings
-- [ ] T042 TestKit `RepositoryChecks.GlobalJsonMatches`; consumer guide §2 rewritten
+- [x] T040 `build/GameServer.Consumer.props` (+ targets) + `GameServer.Consumer.globalconfig`; framework settings sourced from the same files or checked equal
+  — both: the root `Directory.Build.props` keeps only the version and the path-based test rule and imports the consumer props;
+  `.editorconfig` lost its severity sections (now `build/GameServer.Consumer.globalconfig` + `GameServer.Consumer.Tests.globalconfig`,
+  disjoint keys). No `.targets` needed. `ConsumerBuildSettingsTests` evaluates Core vs Fixture.Game and Platform.Tests vs Fixture.Tests
+  (every property of the props file, existing global configs, Xunit using, banned-API package and file) and rejects a
+  `dotnet_diagnostic` line in an `.editorconfig`; `BuildSealingTests` copies the `build/` files and asserts the global configs.
+- [x] T041 ConsumerFixture imports them; 0 warnings — the fixture props keep `GameServerRoot` (same expression, FixtureCodegenTests)
+  and the `.Tests` name rule, then import; Fixture.Game/Host needed no change after losing the `[tests/**.cs]` relaxations.
+- [x] T042 TestKit `RepositoryChecks.GlobalJsonMatches`; consumer guide §2 rewritten — every framework value must be equal in the
+  game's file (game-only keys allowed, comments accepted); `RepositoryChecksTests` (Web.Tests); the fixture got a `global.json`
+  copy and `FixtureRepositoryTests` calls the check as a game does. Guide: layout, §2 tables + props/test excerpts, §11 step 3.
 
 ## Phase 6 — Container (US6, FG-038)
 

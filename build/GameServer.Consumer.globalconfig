@@ -1,0 +1,26 @@
+# Analyzer severities of the framework and of every game that imports build/GameServer.Consumer.props (slice 021, FG-008).
+# A global config, not an .editorconfig section: it applies to every file of the project wherever the repository sits, and a
+# game's own .editorconfig still overrides a key.
+is_global = true
+
+# Framework is C#-only; cross-language keyword conflicts (Get/Set/Error) do not apply.
+dotnet_diagnostic.CA1716.severity = none
+# Static factories on generic result types (CommandOutcome<T>.Ok) are the intended API.
+dotnet_diagnostic.CA1000.severity = none
+# ASP.NET Core has no SynchronizationContext; ConfigureAwait noise is not useful here.
+dotnet_diagnostic.CA2007.severity = none
+# LoggerMessage source generation is adopted in slice 005 (observability).
+dotnet_diagnostic.CA1848.severity = none
+dotnet_diagnostic.CA1873.severity = none
+# Types are activated by DI.
+dotnet_diagnostic.CA1812.severity = none
+# Pipeline boundaries intentionally catch all exceptions to map them to error codes.
+dotnet_diagnostic.CA1031.severity = none
+# Nullable reference types already cover argument null checks.
+dotnet_diagnostic.CA1062.severity = none
+# Culture: identifiers and wire values are invariant by design.
+dotnet_diagnostic.CA1305.severity = none
+dotnet_diagnostic.CA1307.severity = none
+dotnet_diagnostic.CA1309.severity = none
+dotnet_diagnostic.CA1310.severity = none
+dotnet_diagnostic.CA1311.severity = none

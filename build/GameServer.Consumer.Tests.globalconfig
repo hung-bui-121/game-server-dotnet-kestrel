@@ -1,0 +1,8 @@
+# Test projects only (IsTestProject = true when build/GameServer.Consumer.props is imported), slice 021 FG-008: underscores in
+# test names, public test classes, disposables owned by the test, xUnit cancellation-token hint.
+is_global = true
+
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1515.severity = none
+dotnet_diagnostic.CA2000.severity = none
+dotnet_diagnostic.xUnit1051.severity = none

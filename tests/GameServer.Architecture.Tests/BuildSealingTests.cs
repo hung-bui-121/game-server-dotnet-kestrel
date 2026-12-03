@@ -23,7 +23,10 @@ public sealed class BuildSealingTests : IDisposable
     private static readonly TimeSpan EvaluationTimeout = TimeSpan.FromMinutes(2);
 
     private static readonly string[] BuildInputs =
-        ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "global.json", "BannedSymbols.txt", ".editorconfig"];
+    [
+        "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "global.json", "BannedSymbols.txt", ".editorconfig",
+        "build/GameServer.Consumer.props", "build/GameServer.Consumer.globalconfig", "build/GameServer.Consumer.Tests.globalconfig",
+    ];
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "gs-seal-" + Guid.NewGuid().ToString("N"));
 
@@ -58,6 +61,8 @@ public sealed class BuildSealingTests : IDisposable
 
         var declaredVersion = RepositoryTooling.DeclaredFrameworkVersion();
         var bannedSymbols = Path.Combine(Framework, "BannedSymbols.txt");
+        var severities = Path.Combine(Framework, "build", "GameServer.Consumer.globalconfig");
+        var testSeverities = Path.Combine(Framework, "build", "GameServer.Consumer.Tests.globalconfig");
         var packagesProps = Path.Combine(Framework, "Directory.Packages.props");
         var frameworkPackages = FrameworkPackageVersions();
         foreach (var project in projects)
@@ -71,10 +76,13 @@ public sealed class BuildSealingTests : IDisposable
                 .ShouldBeTrue($"{project} imports {packagesPath}, not the framework's Directory.Packages.props");
             evaluation.PackageVersions.ShouldBe(frameworkPackages, ignoreOrder: true, $"{project} resolves central package versions from the framework's file");
             evaluation.Get("Version").ShouldBe(declaredVersion, $"{project} carries the declared framework version (FR-050)");
+            evaluation.AnalyzerConfigs.ShouldContain(
+                path => SamePath(path, severities), $"{project} gets the framework's analyzer severities (slice 021 FR-040)");
             if (project.StartsWith("tests/", StringComparison.Ordinal))
             {
                 evaluation.Get("IsTestProject").ShouldBe("true", $"{project} is under the framework's tests/ folder (FR-031)");
                 evaluation.Get("IsFrameworkCode").ShouldBeEmpty(project);
+                evaluation.AnalyzerConfigs.ShouldContain(path => SamePath(path, testSeverities), $"{project} gets the test severities (slice 021 FR-040)");
             }
             else
             {
@@ -83,9 +91,12 @@ public sealed class BuildSealingTests : IDisposable
                 evaluation.AdditionalFiles.ShouldContain(
                     path => string.Equals(Path.GetFullPath(path), bannedSymbols, StringComparison.OrdinalIgnoreCase),
                     $"{project} gets the framework's BannedSymbols.txt");
+                evaluation.AnalyzerConfigs.ShouldNotContain(path => SamePath(path, testSeverities), $"{project} is not a test project");
             }
         }
     }
+
+    private static bool SamePath(string path, string expected) => string.Equals(Path.GetFullPath(path), expected, StringComparison.OrdinalIgnoreCase);
 
     /// <summary><c>Include=Version</c> of every <c>PackageVersion</c> in the framework's <c>Directory.Packages.props</c>.</summary>
     private static string[] FrameworkPackageVersions() =>
@@ -136,6 +147,7 @@ public sealed class BuildSealingTests : IDisposable
             "msbuild", project, "-nologo", "-nodeReuse:false",
             "-getProperty:IsTestProject", "-getProperty:IsFrameworkCode", "-getProperty:Version", $"-getProperty:{HostileTargets}", $"-getProperty:{HostileProps}",
             $"-getProperty:{HostilePackages}", "-getProperty:DirectoryPackagesPropsPath", "-getItem:AdditionalFiles", "-getItem:PackageVersion",
+            "-getItem:GlobalAnalyzerConfigFiles",
         ];
         var result = await RepositoryTooling.RunAsync(dotnet, arguments, Framework, EvaluationTimeout);
         result.ExitCode.ShouldBe(0, $"dotnet msbuild {project} failed: {result.All}");
@@ -147,13 +159,20 @@ public sealed class BuildSealingTests : IDisposable
         var additionalFiles = hasItems && items.TryGetProperty("AdditionalFiles", out var files)
             ? files.EnumerateArray().Select(f => f.GetProperty("FullPath").GetString()!).ToArray()
             : [];
+        var analyzerConfigs = hasItems && items.TryGetProperty("GlobalAnalyzerConfigFiles", out var configs)
+            ? configs.EnumerateArray().Select(f => f.GetProperty("FullPath").GetString()!).ToArray()
+            : [];
         var packageVersions = hasItems && items.TryGetProperty("PackageVersion", out var versions)
             ? versions.EnumerateArray().Select(v => $"{v.GetProperty("Identity").GetString()}={v.GetProperty("Version").GetString()}").ToArray()
             : [];
-        return new Evaluation(properties, additionalFiles, packageVersions);
+        return new Evaluation(properties, additionalFiles, analyzerConfigs, packageVersions);
     }
 
-    private sealed record Evaluation(IReadOnlyDictionary<string, string> Properties, IReadOnlyList<string> AdditionalFiles, IReadOnlyList<string> PackageVersions)
+    private sealed record Evaluation(
+        IReadOnlyDictionary<string, string> Properties,
+        IReadOnlyList<string> AdditionalFiles,
+        IReadOnlyList<string> AnalyzerConfigs,
+        IReadOnlyList<string> PackageVersions)
     {
         public string Get(string name) => Properties.TryGetValue(name, out var value) ? value : string.Empty;
     }

@@ -1,0 +1,48 @@
+<Project>
+  <!--
+    The framework's build settings for a game repository (slice 021, FG-008): target framework, nullable, warnings as errors,
+    analyzers, banned APIs (PERF-01, TIME-01) and analyzer severities (GameServer.Consumer.globalconfig; test projects also
+    GameServer.Consumer.Tests.globalconfig). The framework's own Directory.Build.props imports this file as well, so framework and
+    game build with the same settings by construction.
+
+    Import it from the game's Directory.Build.props AFTER the game decides which of its projects are tests (its own rule):
+
+      <PropertyGroup>
+        <GameServerRoot>$(MSBuildThisFileDirectory)framework/</GameServerRoot>
+        <IsTestProject Condition="$(MSBuildProjectName.EndsWith('.Tests'))">true</IsTestProject>
+      </PropertyGroup>
+      <Import Project="$(GameServerRoot)build/GameServer.Consumer.props" />
+
+    The banned-API analyzer is a central package: the game's Directory.Packages.props imports the framework's one. A game rule
+    of its own goes in the game's .editorconfig, which wins over these global configs (dotnet_diagnostic.<id>.severity).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)GameServer.Consumer.globalconfig" />
+  </ItemGroup>
+
+  <!-- Test projects: xUnit implicit using and the relaxed test rules. -->
+  <ItemGroup Condition="'$(IsTestProject)' == 'true'">
+    <Using Include="Xunit" />
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)GameServer.Consumer.Tests.globalconfig" />
+  </ItemGroup>
+
+  <!-- Every other project (framework, module, host, tool): analyzers + banned APIs (PERF-01, TIME-01). -->
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true'">
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsTestProject)' != 'true'">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'BannedSymbols.txt'))" />
+  </ItemGroup>
+</Project>
