@@ -1,0 +1,45 @@
+# Tasks: 021 ops-devtools
+
+## Phase 1 — Staging cheat switch (US1, FG-039)
+
+- [ ] T001 `GameServer:Staging:AllowCheatModule` option + `AllowsDevProfile` extension + validation (fault outside Staging; ignored in Dev/Test)
+- [ ] T002 Startup Warning; error texts mention the switch; registry/endpoint/middleware/runner paths covered by tests in Staging on/off and Production
+- [ ] T003 Prove test auth, GM seed, GM OpenAPI UI, fake IAP, dev pepper, dev-only stores stay off in Staging + switch
+- [ ] T004 Analytics event `dev_command` v1 for committed Dev commands
+- [ ] T005 Docs: PCR platform §17, environments guide, consumer guide; `DocumentedConfigurationKeysTests`
+
+## Phase 2 — `--check-config` (US2, FG-037)
+
+- [ ] T010 `HostMode.CheckConfig` parsing (+ path, exclusivity, misspellings)
+- [ ] T011 Runner: config + rules + catalogs + bundle size, no store/secrets/options/endpoints/hosted services; summary/fault lines; exit 0/1
+- [ ] T012 Tests: clean config, faulty config (several faults one run), missing manifest, no Couchbase/no secrets, timing (SC-002)
+
+## Phase 3 — LocalStore assembly (US4, FG-005)
+
+- [ ] T020 Create `GameServer.Platform.LocalStore`; move in-memory + File stores and DI extensions; namespace change
+- [ ] T021 `Platform.Testing` keeps test doubles, references LocalStore; update every reference (src, samples C# projects, TestKit, ConsumerFixture, tests)
+- [ ] T022 Architecture tests updated (FR-031)
+
+## Phase 4 — Hosting helpers (US3, FG-009)
+
+- [ ] T030 `GameServer.Hosting`: `AddGameServerStore`, `AddDevelopmentTools`, run helper with hooks
+- [ ] T031 Migrate SampleHost and Fixture.Host; their tests unchanged and green; SC-003
+- [ ] T032 Docs: consumer guide §3/§4/§11, README, HTML 01/02 excerpts, template README
+
+## Phase 5 — Consumer build settings (US5, FG-008)
+
+- [ ] T040 `build/GameServer.Consumer.props` (+ targets) + `GameServer.Consumer.globalconfig`; framework settings sourced from the same files or checked equal
+- [ ] T041 ConsumerFixture imports them; 0 warnings
+- [ ] T042 TestKit `RepositoryChecks.GlobalJsonMatches`; consumer guide §2 rewritten
+
+## Phase 6 — Container (US6, FG-038)
+
+- [ ] T050 `templates/container/host.Dockerfile`, `templates/container/dockerignore`, `docs/guides/container.md`
+- [ ] T051 Repository tests (no `Dockerfile` in first 3 levels; template SDK = global.json)
+- [ ] T052 Repoint `docs/html/03-deploy.html` container references; environments guide §7.2 link
+
+## Phase 7 — Release and verify
+
+- [ ] T060 `release-notes-draft.md` (breaking changes, zh-pvp migration)
+- [ ] T061 Build 0 warnings; full suite in-memory + File
+- [ ] T062 tech-lead review; fix; re-review
