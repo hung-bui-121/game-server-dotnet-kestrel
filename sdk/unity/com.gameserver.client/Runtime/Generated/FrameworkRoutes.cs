@@ -15,6 +15,12 @@ namespace GameServer.Client
         /// <summary>HTTP method of <see cref="CheatGrant"/>.</summary>
         public const string CheatGrantMethod = "POST";
 
+        /// <summary><c>POST api/v1/iap/parked/deliver</c>: command <c>iap.deliver_parked</c>, profile Player, module <c>iap</c>.</summary>
+        public const string IapDeliverParked = "api/v1/iap/parked/deliver";
+
+        /// <summary>HTTP method of <see cref="IapDeliverParked"/>.</summary>
+        public const string IapDeliverParkedMethod = "POST";
+
         /// <summary><c>POST api/v1/iap/purchase</c>: command <c>iap.purchase</c>, profile Player, module <c>iap</c>.</summary>
         public const string IapPurchase = "api/v1/iap/purchase";
 

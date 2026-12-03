@@ -125,6 +125,7 @@ public sealed class WireMapperRegistrationTests
             {
                 ["battle"] = "samplegame.v1.BattleState",
                 [CounterAggregates.Counter] = "sample.counter.v1.CounterState",
+                ["iap"] = "gameserver.iap.v1.IapState",
                 [EconomyAggregates.Inventory] = "gameserver.economy.v1.InventoryState",
                 [IdentityAggregates.Profile] = "gameserver.identity.v1.ProfileState",
                 ["progression"] = "samplegame.v1.ProgressionState",

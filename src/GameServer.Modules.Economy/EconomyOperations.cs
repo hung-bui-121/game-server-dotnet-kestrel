@@ -65,6 +65,45 @@ public static class EconomyOperations
         return $"{HashedClaimPrefix}{sourceType}::{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(externalReference)))}";
     }
 
+    /// <summary>
+    /// True when every grant fits at once (slice 023 FR-001): per resource, the current balance plus the sum of its grants stays within
+    /// <c>maxQuantity</c>, with the arithmetic of <see cref="Grant"/> (a <see cref="long"/> overflow does not fit). False as well for a
+    /// resource missing from <paramref name="catalog"/> or a quantity of 0 or less (<see cref="Grant"/> would refuse them). Writes
+    /// nothing: call it before the first <see cref="Grant"/> of an all-or-nothing set of grants.
+    /// </summary>
+    public static bool Fits(ICommandContext context, ResourceCatalog catalog, IEnumerable<(string Resource, long Quantity)> grants)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(grants);
+        var totals = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var (resource, quantity) in grants)
+        {
+            if (quantity <= 0)
+            {
+                return false;
+            }
+
+            var sum = totals.GetValueOrDefault(resource);
+            if (sum > long.MaxValue - quantity)
+            {
+                return false;
+            }
+
+            totals[resource] = sum + quantity;
+        }
+
+        foreach (var (resource, total) in totals)
+        {
+            if (catalog.Find(resource) is not { } definition || Next(Balance(context, catalog, resource), total, definition, out _) is not null)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static ErrorCode? Apply(ICommandContext context, ResourceCatalog catalog, string resource, long delta, LedgerSource source)
     {
         var definition = catalog.Find(resource);
@@ -73,25 +112,9 @@ public static class EconomyOperations
             return EconomyErrors.UnknownItem;
         }
 
-        var current = Balance(context, catalog, resource);
-        long next;
-        try
+        if (Next(Balance(context, catalog, resource), delta, definition, out var next) is { } error)
         {
-            next = checked(current + delta);
-        }
-        catch (OverflowException)
-        {
-            return EconomyErrors.QuantityLimitExceeded;
-        }
-
-        if (next < 0)
-        {
-            return EconomyErrors.InsufficientFunds;
-        }
-
-        if (next > definition.MaxQuantity)
-        {
-            return EconomyErrors.QuantityLimitExceeded;
+            return error;
         }
 
         if (definition.Kind == ResourceKind.Currency)
@@ -108,6 +131,27 @@ public static class EconomyOperations
         var actor = context.Actor;
         context.AddAnalyticsEvent(EconomyAnalytics.Ledger, EconomyAnalytics.Fields(actor.PlayerId, actor.ActorId, source, resource, delta, next));
         return null;
+    }
+
+    /// <summary>The one balance rule of <see cref="Apply"/> and <see cref="Fits"/>: overflow or above maxQuantity, below zero.</summary>
+    private static ErrorCode? Next(long current, long delta, ResourceDefinition definition, out long next)
+    {
+        try
+        {
+            next = checked(current + delta);
+        }
+        catch (OverflowException)
+        {
+            next = current;
+            return EconomyErrors.QuantityLimitExceeded;
+        }
+
+        if (next < 0)
+        {
+            return EconomyErrors.InsufficientFunds;
+        }
+
+        return next > definition.MaxQuantity ? EconomyErrors.QuantityLimitExceeded : null;
     }
 
     private static Dictionary<string, long> With(IReadOnlyDictionary<string, long> current, string key, long value)

@@ -1,0 +1,187 @@
+using System.Diagnostics.Metrics;
+using GameServer.Modules.Iap;
+using GameServer.Protocol.Core.V1;
+using GameServer.Tests.Shared;
+using Shouldly;
+using IapWire = GameServer.Modules.Iap.Protocol.V1;
+
+namespace SampleGame.Tests;
+
+/// <summary>
+/// Slice 023 T017 (SC-001, SC-002) over HTTP on the sample host (in-memory, and File with <c>GAMESERVER_TEST_STORE=File</c>): a paid
+/// purchase over a cap answers the committed <c>PURCHASE_PARKED</c>, changes no balance, shows in the <c>iap</c> section and keeps one
+/// <c>payment</c> record; a resend is a replay, a new request id <c>ALREADY_GRANTED</c>; after room is made <c>iap.deliver_parked</c>
+/// grants it with the purchase's ledger reference, exactly once even when two deliveries race.
+/// </summary>
+public sealed class IapParkingHttpTests : IAsyncLifetime
+{
+    private const long GemCap = 1_000_000;
+    private const long SwordCap = 10;
+
+    private TestHost _host = null!;
+
+    public async ValueTask InitializeAsync() => _host = await GameHttp.StartGameAsync();
+
+    public async ValueTask DisposeAsync() => await _host.DisposeAsync();
+
+    [Fact]
+    public async Task A_purchase_over_the_cap_is_parked_replayed_already_granted_then_delivered_once_there_is_room()
+    {
+        var (player, _) = await _host.NewPlayerAsync();
+        (await player.CheatAsync("gem", GemCap)).Code.ShouldBe("OK");
+        var requestId = Guid.NewGuid().ToString();
+
+        var parked = await player.IapAsync("google", "gems_100", "valid:park-1", requestId);
+
+        parked.Code.ShouldBe("PURCHASE_PARKED");
+        parked.ReceiptId.ShouldNotBeEmpty("PURCHASE_PARKED is committed");
+        var result = IapWire.IapPurchaseResult.Parser.ParseFrom(parked.Result);
+        result.Granted.ShouldBeEmpty();
+        result.Parked.ShouldHaveSingleItem().ShouldBe(new IapWire.GrantedResource { Resource = "gem", Quantity = 100 });
+        result.ParkedId.ShouldNotBeEmpty();
+        parked.Updates.Select(u => u.Id).ShouldContain(IapAggregates.Iap);
+        (await player.WalletAsync()).Balances["gem"].ShouldBe(GemCap);
+        var state = await IapStateAsync(player);
+        var entry = state.Parked.ShouldHaveSingleItem();
+        entry.Id.ShouldBe(result.ParkedId);
+        entry.ProductId.ShouldBe("gems_100");
+        entry.TransactionId.ShouldBe("google:GPA.park-1");
+        entry.Reason.ShouldBe(ParkedPurchase.QuantityLimitReason);
+        state.PurchaseCounts["google:gems_100"].ShouldBe(1);
+        Payments(player).ShouldHaveSingleItem()["transactionID"]!.GetValue<string>().ShouldBe("google:GPA.park-1");
+        IapLedger(player).ShouldBeEmpty();
+
+        var replay = await player.IapAsync("google", "gems_100", "valid:park-1", requestId);
+        replay.Replayed.ShouldBeTrue();
+        replay.Code.ShouldBe("PURCHASE_PARKED");
+        replay.ReceiptId.ShouldBe(parked.ReceiptId);
+        IapWire.IapPurchaseResult.Parser.ParseFrom(replay.Result).ParkedId.ShouldBe(result.ParkedId);
+        (await player.IapAsync("google", "gems_100", "valid:park-1")).Code.ShouldBe("ALREADY_GRANTED");
+
+        (await player.BuyAsync("sword", 2)).Code.ShouldBe("OK", "two swords at 50 gem each make room for 100 gem");
+        var deliverId = Guid.NewGuid().ToString();
+        var delivery = await DeliverAsync(player, deliverId);
+
+        delivery.Code.ShouldBe("OK");
+        var delivered = IapWire.IapDeliverParkedResult.Parser.ParseFrom(delivery.Result);
+        delivered.Remaining.ShouldBe(0);
+        var item = delivered.Delivered.ShouldHaveSingleItem();
+        item.ParkedId.ShouldBe(result.ParkedId);
+        item.Grants.ShouldHaveSingleItem().Quantity.ShouldBe(100);
+        (await player.WalletAsync()).Balances["gem"].ShouldBe(GemCap);
+        (await IapStateAsync(player)).Parked.ShouldBeEmpty();
+        var ledger = IapLedger(player).ShouldHaveSingleItem();
+        ledger["externalReference"]!.GetValue<string>().ShouldBe(Payments(player).Single()["transactionID"]!.GetValue<string>());
+        ledger["orderId"]!.GetValue<string>().ShouldBe("GPA.park-1");
+        ledger["delta"]!.GetValue<long>().ShouldBe(100);
+        Payments(player).Count.ShouldBe(1, "a delivery writes no second payment record");
+
+        (await DeliverAsync(player, deliverId)).Replayed.ShouldBeTrue();
+        var empty = await DeliverAsync(player, Guid.NewGuid().ToString());
+        empty.Code.ShouldBe("OK");
+        empty.ReceiptId.ShouldNotBeEmpty("an empty delivery still has a receipt");
+        IapWire.IapDeliverParkedResult.Parser.ParseFrom(empty.Result).Delivered.ShouldBeEmpty();
+        IapLedger(player).Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_product_whose_second_grant_does_not_fit_is_parked_whole_and_its_first_grant_stays_ungranted()
+    {
+        var (player, _) = await _host.NewPlayerAsync();
+        (await player.CheatAsync("sword", SwordCap)).Code.ShouldBe("OK");
+
+        var response = await player.IapAsync("google", "starter_pack", "valid:pack-1");
+
+        response.Code.ShouldBe("PURCHASE_PARKED");
+        IapWire.IapPurchaseResult.Parser.ParseFrom(response.Result).Parked.Select(g => (g.Resource, g.Quantity)).ShouldBe([("gold", 500L), ("sword", 1L)]);
+        (await player.WalletAsync()).Balances.ContainsKey("gold").ShouldBeFalse();
+        (await player.InventoryAsync()).Items["sword"].ShouldBe(SwordCap);
+        (await IapStateAsync(player)).Parked.ShouldHaveSingleItem().Grants.Count.ShouldBe(2);
+
+        var delivery = IapWire.IapDeliverParkedResult.Parser.ParseFrom((await DeliverAsync(player, Guid.NewGuid().ToString())).Result);
+        delivery.Delivered.ShouldBeEmpty("the sword still does not fit");
+        delivery.Remaining.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Two_deliveries_racing_deliver_the_parked_purchase_once()
+    {
+        var (player, _) = await _host.NewPlayerAsync();
+        (await player.CheatAsync("gem", GemCap)).Code.ShouldBe("OK");
+        (await player.IapAsync("google", "gems_100", "valid:race-1")).Code.ShouldBe("PURCHASE_PARKED");
+        (await player.BuyAsync("sword", 2)).Code.ShouldBe("OK");
+
+        var responses = await Task.WhenAll(
+            player.PostAsync(IapModule.DeliverParkedRoute, new IapWire.IapDeliverParkedRequest()),
+            player.PostAsync(IapModule.DeliverParkedRoute, new IapWire.IapDeliverParkedRequest()));
+
+        var delivered = 0;
+        foreach (var response in responses)
+        {
+            if (response.IsSuccessStatusCode)
+            {
+                var command = await response.ReadProtobufAsync<CommandResponse>();
+                command.Code.ShouldBe("OK");
+                delivered += IapWire.IapDeliverParkedResult.Parser.ParseFrom(command.Result).Delivered.Count;
+            }
+            else
+            {
+                (await response.ReadErrorAsync()).Code.ShouldBe("CONCURRENT_UPDATE");
+            }
+        }
+
+        delivered.ShouldBe(1);
+        (await player.WalletAsync()).Balances["gem"].ShouldBe(GemCap);
+        IapLedger(player).Count.ShouldBe(1);
+    }
+
+    /// <summary>T013 (FR-005): the 21st purchase over a cap keeps today's rejection, commits nothing, logs an error and counts.</summary>
+    [Fact]
+    public async Task A_purchase_over_the_cap_with_a_full_parked_list_is_rejected_logged_and_counted()
+    {
+        using var listener = new MeterListener();
+        var counted = 0L;
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == IapMetrics.MeterName && instrument.Name == "iap_parking_full_total")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref counted, value));
+        listener.Start();
+        var (player, _) = await _host.NewPlayerAsync();
+        (await player.CheatAsync("gem", GemCap)).Code.ShouldBe("OK");
+        for (var i = 0; i < IapState.MaxParked; i++)
+        {
+            (await player.IapAsync("google", "gems_100", $"valid:full-{i}")).Code.ShouldBe("PURCHASE_PARKED");
+        }
+
+        var rejected = await player.IapAsync("google", "gems_100", "noorder:secret-token-21");
+
+        rejected.Code.ShouldBe("QUANTITY_LIMIT_EXCEEDED");
+        rejected.ReceiptId.ShouldBeEmpty("nothing committed: the client must not acknowledge");
+        _host.Store.Peek(new GameServer.Platform.Persistence.DocumentKey("extref_claims", "extref::iap_google::secret-token-21")).ShouldBeNull();
+        (await IapStateAsync(player)).Parked.Count.ShouldBe(IapState.MaxParked);
+        Payments(player).Count.ShouldBe(IapState.MaxParked);
+        Interlocked.Read(ref counted).ShouldBe(1);
+        var line = _host.LogEntries.Where(e => e.Message.StartsWith("iap purchase over cap and parking full", StringComparison.Ordinal)).ShouldHaveSingleItem();
+        line.Level.ShouldBe(Microsoft.Extensions.Logging.LogLevel.Error);
+        line.Message.ShouldContain(player.PlayerId);
+        line.Message.ShouldContain("google:gems_100");
+        line.Message.ShouldContain("google:h:");
+        line.Message.ShouldNotContain("secret-token-21");
+    }
+
+    private static Task<CommandResponse> DeliverAsync(GamePlayer player, string requestId) =>
+        player.CommandAsync(IapModule.DeliverParkedRoute, new IapWire.IapDeliverParkedRequest(), requestId);
+
+    private static async Task<IapWire.IapState> IapStateAsync(GamePlayer player) =>
+        IapWire.IapState.Parser.ParseFrom((await player.SnapshotAsync()).Sections.Single(s => s.Id == IapAggregates.Iap).Payload);
+
+    private List<System.Text.Json.Nodes.JsonObject> Payments(GamePlayer player) =>
+        [.. _host.Analytics.OfEvent(IapAnalytics.Payment.Name).Where(d => d["userID"]?.GetValue<string>() == player.PlayerId)];
+
+    private List<System.Text.Json.Nodes.JsonObject> IapLedger(GamePlayer player) =>
+        [.. _host.Ledger(player.PlayerId).Where(d => d["sourceType"]!.GetValue<string>() == IapPurchaseHandler.LedgerSourceType)];
+}

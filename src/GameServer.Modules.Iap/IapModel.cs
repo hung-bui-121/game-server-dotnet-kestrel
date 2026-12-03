@@ -1,4 +1,3 @@
-using GameServer.Analytics;
 using GameServer.Commands;
 using GameServer.Config;
 using GameServer.Errors;
@@ -61,62 +60,28 @@ public sealed class IapCatalog
     private sealed record IapProduct(IReadOnlyList<IapGrant> Grants);
 }
 
-/// <summary>IAP error codes, range 12000–12099.</summary>
+/// <summary>IAP error codes, range 12000–12099. Every code is a business code (HTTP 200) except <c>STORE_UNAVAILABLE</c>.</summary>
 public static class IapErrors
 {
+    /// <summary>The store refused the purchase (forged, revoked, wrong product or environment). Nothing committed.</summary>
     public static readonly ErrorCode InvalidReceipt = new(12001, "INVALID_RECEIPT", 200, false, "The purchase could not be verified.");
+
+    /// <summary>Thrown before the runner only (slice 022: nothing committed); the client resends the same request id later.</summary>
     public static readonly ErrorCode StoreUnavailable = new(12002, "STORE_UNAVAILABLE", 503, true, "The store is temporarily unavailable. Retry later.");
 
-    public static ErrorCodeSet All { get; } = new(12000, 12099, InvalidReceipt, StoreUnavailable);
-}
+    /// <summary>
+    /// Committed (slice 023 FR-004): the purchase is paid and kept in the <c>iap</c> section because its goods do not fit; the client
+    /// acknowledges it and calls <c>iap.deliver_parked</c> once there is room.
+    /// </summary>
+    public static readonly ErrorCode PurchaseParked = new(12003, "PURCHASE_PARKED", 200, false, "The purchase is kept and is delivered when its goods fit.");
 
-public sealed record IapPurchaseCommand(VerifiedPurchase Purchase);
+    /// <summary>The verified product is missing from <c>iap.json</c> (FR-009). Nothing committed; the client does not acknowledge.</summary>
+    public static readonly ErrorCode ProductNotConfigured = new(12004, "PRODUCT_NOT_CONFIGURED", 200, false, "This product is not available on the server.");
 
-public sealed record IapPurchaseResult(IReadOnlyList<IapGrant> Granted);
+    /// <summary>GM <c>iap.discard_parked</c>: the player has no parked purchase with this id (FR-008). Nothing written.</summary>
+    public static readonly ErrorCode ParkedPurchaseNotFound = new(12005, "PARKED_PURCHASE_NOT_FOUND", 200, false, "No parked purchase has this id.");
 
-/// <summary>
-/// <c>iap.purchase</c> (SMP-04, IAP-02, ECO-08): grants the catalog items once per external reference. The claim marker
-/// <c>extref::iap_{store}::{reference}</c> commits with the grant and the receipt.
-/// </summary>
-public sealed class IapPurchaseHandler(IapCatalog catalog, ResourceCatalog resources) : ICommandHandler<IapPurchaseCommand, IapPurchaseResult>
-{
-    public const string Operation = "iap.purchase";
-    public const string LedgerSourceType = "iap";
-
-    public static CommandDescriptor Descriptor { get; } =
-        new(Operation, touches: [EconomyAggregates.Wallet, EconomyAggregates.Inventory], maxClaimMarkers: 1);
-
-    public async ValueTask<CommandOutcome<IapPurchaseResult>> HandleAsync(IapPurchaseCommand request, ICommandContext context)
-    {
-        var purchase = request.Purchase;
-        if (!purchase.Valid || catalog.Find(purchase.Store, purchase.ProductId) is not { } grants)
-        {
-            return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.InvalidReceipt);
-        }
-
-        if (!await EconomyOperations.TryClaimExternalAsync(context, "iap_" + purchase.Store, purchase.ExternalReference))
-        {
-            return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.AlreadyGranted);
-        }
-
-        // The ledger is an analytics stream (slice 019 FR-010) and analytics never carries a purchase token (LOG-05): the ledger
-        // references the purchase by the transaction id of its payment record, the claim above keeps the store reference.
-        var source = new LedgerSource(
-            LedgerSourceType,
-            IapAnalytics.TransactionId(purchase),
-            string.IsNullOrEmpty(purchase.OrderId) ? null : purchase.OrderId);
-        foreach (var grant in grants)
-        {
-            if (EconomyOperations.Grant(context, resources, grant.Resource, grant.Quantity, source) is { } error)
-            {
-                return CommandOutcome<IapPurchaseResult>.Reject(error);
-            }
-        }
-
-        // Entry index = number of grants (ledger entries come first): deterministic across transaction attempts.
-        context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase));
-        return CommandOutcome<IapPurchaseResult>.Ok(new IapPurchaseResult(grants));
-    }
+    public static ErrorCodeSet All { get; } = new(12000, 12099, InvalidReceipt, StoreUnavailable, PurchaseParked, ProductNotConfigured, ParkedPurchaseNotFound);
 }
 
 public static class IapModuleDefinition
@@ -126,12 +91,19 @@ public static class IapModuleDefinition
     public static GameServer.Modules.ModuleDescriptor Describe() => new()
     {
         Name = ModuleName,
-        Version = "0.1.0",
+        Version = "0.2.0",
         DependsOn = [EconomyModuleDefinition.ModuleName],
         ConfigFiles = [ConfigFileDeclaration.Required(IapCatalog.ConfigFile, IapConfigRules.Products)],
         ConfigCatalogs = [ConfigCatalogDeclaration.Of(c => IapCatalog.Load(c.Config), IapCatalog.ConfigFile)],
-        Commands = [Command.Define<IapPurchaseCommand, IapPurchaseResult>(IapPurchaseHandler.Descriptor).HandledBy<IapPurchaseHandler>()],
+        Permissions = [IapPermissions.PurchaseDiscard],
+        Aggregates = [IapAggregates.IapDescriptor],
+        Commands =
+        [
+            Command.Define<IapPurchaseCommand, IapPurchaseResult>(IapPurchaseHandler.Descriptor).HandledBy<IapPurchaseHandler>(),
+            Command.Define<IapDeliverParkedCommand, IapDeliverParkedResult>(IapDeliverParkedHandler.Descriptor).HandledBy<IapDeliverParkedHandler>(),
+            Command.Define<IapDiscardParkedCommand, IapDiscardParkedResult>(IapDiscardParkedHandler.Descriptor).HandledBy<IapDiscardParkedHandler>(),
+        ],
         ErrorCodes = IapErrors.All,
-        Routes = [IapRoutes.Purchase],
+        Routes = IapRoutes.All,
     };
 }

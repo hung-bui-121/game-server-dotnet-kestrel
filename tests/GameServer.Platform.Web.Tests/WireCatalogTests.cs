@@ -546,6 +546,7 @@ public sealed class WireCatalogTests
         {
             ["battle"] = ["ActiveBattle.ConfigVersion", "ActiveBattle.Drops", "ActiveBattle.Rewards", "ActiveBattle.Xp"],
             ["counter"] = [],
+            ["iap"] = [],
             ["inventory"] = [],
             [IdentityAggregates.Profile] = ["Ban", "Deleted", "Identities"],
             ["progression"] = [],

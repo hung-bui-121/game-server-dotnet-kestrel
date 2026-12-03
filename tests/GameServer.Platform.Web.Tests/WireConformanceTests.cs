@@ -1,6 +1,7 @@
 using GameServer.Aggregates;
 using GameServer.Modules;
 using GameServer.Modules.Economy;
+using GameServer.Modules.Iap;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Hosting;
@@ -120,7 +121,7 @@ public sealed class WireConformanceTests
     private const string Probe = "probe_state";
 
     private static readonly IGameModule[] FrameworkSampleAndTemplate =
-        [new EconomyModule(), new IdentityModule(), new SampleGameModule(), new CounterModule(), new TemplateModule()];
+        [new EconomyModule(), new IdentityModule(), new IapModule(), new SampleGameModule(), new CounterModule(), new TemplateModule()];
 
     // T066: the framework, sample and template mappers pass with their hidden declarations (profile: Ban, Deleted, Identities;
     // battle: the captured rewards of the open battle). No may-stay-default field is needed.
@@ -129,7 +130,7 @@ public sealed class WireConformanceTests
     {
         var report = WireConformance.CheckModules(FrameworkSampleAndTemplate);
 
-        report.CheckedAggregates.ShouldBe(["battle", "counter", "inventory", "profile", "progression", "template", "wallet"]);
+        report.CheckedAggregates.ShouldBe(["battle", "counter", "iap", "inventory", "profile", "progression", "template", "wallet"]);
         report.ThrowIfFailed();
         report.Passed.ShouldBeTrue();
     }
@@ -145,7 +146,7 @@ public sealed class WireConformanceTests
 
         var report = WireConformance.CheckAll(app.Services);
 
-        report.CheckedAggregates.ShouldBe(["battle", "counter", "inventory", "profile", "progression", "template", "wallet"]);
+        report.CheckedAggregates.ShouldBe(["battle", "counter", "iap", "inventory", "profile", "progression", "template", "wallet"]);
         report.ThrowIfFailed();
     }
 

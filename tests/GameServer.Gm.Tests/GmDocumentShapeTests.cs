@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using GameServer.Gm.Tests.Infrastructure;
 using GameServer.Modules.Economy;
+using GameServer.Modules.Iap;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Web.Catalog;
 using GameServer.Platform.Web.OpenApi;
@@ -23,6 +24,7 @@ public sealed class GmDocumentShapeTests
         { IdentityRoutes.Unban.Name, IdentityRoutes.Unban.Template, "UnbanBody", "simple" },
         { IdentityRoutes.CancelDeletion.Name, IdentityRoutes.CancelDeletion.Template, "CancelDeletionBody", "typed" },
         { EconomyRoutes.Adjust.Name, EconomyRoutes.Adjust.Template, "AdjustResourceBody", "typed" },
+        { IapRoutes.DiscardParked.Name, IapRoutes.DiscardParked.Template, "DiscardParkedBody", "typed" },
         { SampleGameRoutes.ProgressionSet.Name, SampleGameRoutes.ProgressionSet.Template, "SetProgressionBody", "simple" },
     };
 
@@ -147,13 +149,13 @@ public sealed class GmDocumentShapeTests
             operation["x-gm-kind"]!.GetValue<string>().ShouldBe("query");
         }
 
-        string[] typed = ["identity.ban", "identity.cancel_deletion", "economy.adjust", "gm.ops_rotate_keys", "gm.ops_gate_maintenance"];
+        string[] typed = ["identity.ban", "identity.cancel_deletion", "economy.adjust", "iap.discard_parked", "gm.ops_rotate_keys", "gm.ops_gate_maintenance"];
         string[] requestId =
         [
             "gm.staff_create", "gm.staff_grant", "gm.staff_disable", "gm.staff_enable", "gm.staff_revoke_sessions",
             "gm.ops_gate_maintenance", "gm.ops_gate_min_client_version", "gm.ops_rotate_keys",
         ];
-        string[] frameworkAreas = ["gm", "identity", "economy", "platform", "sample", "progression", "counter"];
+        string[] frameworkAreas = ["gm", "identity", "economy", "iap", "platform", "sample", "progression", "counter"];
         var seenTyped = new List<string>();
         var seenRequestId = new List<string>();
         foreach (var (path, item) in paths.AsObject())
@@ -216,7 +218,7 @@ public sealed class GmDocumentShapeTests
 
         bodies.Distinct().Order(StringComparer.Ordinal).ShouldBe(
         [
-            "AdjustResourceBody", "BanBody", "CancelDeletionBody", "CreateStaffBody", "MaintenanceBody", "MinClientVersionBody",
+            "AdjustResourceBody", "BanBody", "CancelDeletionBody", "CreateStaffBody", "DiscardParkedBody", "MaintenanceBody", "MinClientVersionBody",
             "SetProgressionBody", "StaffGrantBody", "StaffReasonBody", "UnbanBody",
         ]);
         schemas["AdjustResourceBody"]!["properties"]!["resource"]!.ToJsonString()

@@ -1,13 +1,20 @@
 # PCR — iap
 
-Module framework `iap` (slice 003, version 0.1.0; slice 012: event analytics `payment`). Nguồn: IAP-01, IAP-02, ECO-08, SMP-04, ANA-01.
+Module framework `iap` (slice 003, version 0.2.0 từ slice 023; slice 012: event analytics `payment`). Nguồn: IAP-01, IAP-02, ECO-08,
+SMP-04, ANA-01.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `019-storage-footprint` (chưa phát hành; ledger IAP, mục kích thước receipt).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `019-storage-footprint` (chưa phát hành; ledger IAP, mục kích thước receipt)
++ nhánh `023-iap` (chưa phát hành; purchase parked và các mục slice 023 bên dưới).
 
 ## Luồng
 
 `POST /api/v1/iap/purchase` (Player, `X-Request-Id`) → adapter gọi `IStoreReceiptVerifier` **trước** transaction →
-command `iap.purchase` (Touches `wallet`, `inventory`; 1 claim marker) cấp quà theo `iap.json`.
+command `iap.purchase` (Touches `wallet`, `inventory`, `iap` từ slice 023; 1 claim marker) cấp quà theo `iap.json`.
+
+Thứ tự trong handler (slice 023 FR-042): verify hợp lệ → sản phẩm có trong `iap.json` (`PRODUCT_NOT_CONFIGURED`) → claim
+(`ALREADY_GRANTED`) → kiểm **mọi** grant vừa cùng lúc (`EconomyOperations.Fits`, PCR economy) → vừa: cấp như trước; không vừa:
+**park** (mục "Purchase không vừa") → tăng `purchaseCounts` → record `payment`. Không có lần từ chối nào sau claim, trừ danh sách
+parked đầy (FR-005).
 
 | Store | External reference | Claim key | Ledger |
 | --- | --- | --- | --- |
@@ -22,11 +29,24 @@ Claim key: PCR economy "Claim key" (giới hạn 246 byte của key Couchbase, �
 
 ## Lỗi
 
-| Code | HTTP | Khi |
-| --- | --- | --- |
-| `INVALID_RECEIPT` (12001) | 200 | verifier từ chối, sai môi trường, sản phẩm không có trong catalog |
-| `ALREADY_GRANTED` (11005) | 200 | external reference đã được cấp |
-| `STORE_UNAVAILABLE` (12002) | 503, retryable | store không trả lời / lỗi tạm thời |
+Mọi code `iap.purchase` có thể trả (slice 023 FR-010). Cột "Acknowledge / finish?" là việc client làm với purchase của store
+(Google `acknowledge`/`consume`, Apple `finish()`); SDK: `IapPurchases.ShouldAcknowledge(result)` (PCR unity-sdk).
+
+| Code | HTTP | Commit? | Khi | Acknowledge / finish? |
+| --- | --- | --- | --- | --- |
+| `OK` | 200 | có (receipt) | đã cấp quà | **có** |
+| `PURCHASE_PARKED` (12003) | 200 | **có** (receipt): claim, entry parked, `payment` | quà không vừa `maxQuantity`; giữ trong section `iap` | **có**; báo "chờ chỗ trống", gọi `iap.deliver_parked` khi có chỗ |
+| `ALREADY_GRANTED` (11005) | 200 | không (lần này) | external reference đã được claim trước đó (người chơi này hay tài khoản khác) | **có** (server đã giữ claim) |
+| `INVALID_RECEIPT` (12001) | 200 | không | store từ chối: giả, bị thu hồi, sai sản phẩm hay môi trường | không |
+| `PRODUCT_NOT_CONFIGURED` (12004) | 200 | không | store xác nhận nhưng `iap.json` không có sản phẩm (trước slice 023 là `INVALID_RECEIPT`); log Error | không (sửa config; store đưa lại purchase) |
+| `QUANTITY_LIMIT_EXCEEDED` (11003) | 200 | không | **chỉ** khi quà không vừa **và** đã có `IapState.MaxParked` = 20 entry parked; log Error + `iap_parking_full_total` | không |
+| `STORE_UNAVAILABLE` (12002) | 503, retryable | không (ném trước runner, slice 022) | store không trả lời / lỗi tạm thời | không; gửi lại cùng request id |
+| core: `BAD_REQUEST` (thiếu field, store lạ), `RATE_LIMITED`, `MAINTENANCE`, `INTERNAL`, `COMMIT_UNKNOWN_RETRY`, `REQUEST_TIMEOUT`, … | PCR platform | consumer guide §9 | | không; kết quả chưa biết → gửi lại pending command cùng id trước |
+
+Sự thật về store (ngoài framework, **[VERIFY] V30**, đối chiếu tài liệu Google Play Billing / StoreKit trước khi phát hành):
+Google Play hoàn tiền purchase không được acknowledge trong 3 ngày (consume = acknowledge) và đưa lại purchase chưa acknowledge cho
+app; App Store không có acknowledge và không tự hoàn tiền: `finish()` chỉ gỡ transaction khỏi hàng đợi, transaction chưa finish
+được đưa lại mỗi lần mở app. Vì vậy **không bao giờ** acknowledge sau một lần từ chối hay một kết quả chưa biết.
 
 ## Verifier
 
@@ -59,7 +79,8 @@ Hợp đồng record, file và dedupe: PCR platform mục 18 và `docs/guides/an
 
 - Handler `iap.purchase` gọi `ctx.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase))` **sau** các grant, trong
   cùng transaction (entry outbox kind `analytics`, index = số grant). Chỉ dùng API Core (ARC-01). Replay, `ALREADY_GRANTED`,
-  `INVALID_RECEIPT`, sản phẩm lạ, store lỗi → không có entry (từ chối thì rollback cả outbox).
+  `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, parking đầy, store lỗi → không có entry (từ chối thì rollback cả outbox). Purchase
+  parked (slice 023) **có** record `payment` (index 0, không ledger); `iap.deliver_parked` chỉ ghi ledger, không ghi `payment`.
 - `transactionID` (`IapAnalytics.TransactionId`): `apple:{transactionId}`; `google:{orderId}`; Google không có `orderId` →
   `google:h:{32 hex}` = 32 hex đầu của SHA-256(UTF-8(purchase token)). **Không bao giờ là purchase token** (LOG-05); SHA-256 thường
   (token entropy cao, ổn định qua instance/môi trường, không secret, không xoay vòng).
@@ -118,5 +139,62 @@ tắc đặt tên và điều kiện hosting: PCR platform mục 20. Unity: `Fra
 | Route | Method | Template | Profile | Operation | Permission | Condition |
 | --- | --- | --- | --- | --- | --- | --- |
 | `iap.purchase` | POST | `/api/v1/iap/purchase` | Player | `iap.purchase` | — | — |
+| `iap.deliver_parked` | POST | `/api/v1/iap/parked/deliver` | Player | `iap.deliver_parked` | — | — |
+| `iap.discard_parked` | POST | `/gm/v1/players/{playerId}/iap/parked/discard` | Gm | `iap.discard_parked` | `purchase.discard` | — |
 
-Module không có aggregate client-visible riêng (cấp quà vào section `wallet`, `inventory` của PCR economy).
+Section `iap` (slice 023): aggregate `iap`, message `gameserver.iap.v1.IapState`, Unity `FrameworkSections.Iap`; quà vẫn vào section
+`wallet`, `inventory` của PCR economy.
+
+## Purchase không vừa: parked (slice 023 — FG-042, FR-001..FR-009)
+
+Một purchase đã trả tiền mà quà vượt `maxQuantity` của một resource (Remove Ads mua lần hai bằng token mới, voucher thứ 101) trước
+đây trả `QUANTITY_LIMIT_EXCEEDED` và rollback cả claim sau khi store đã lấy tiền. Từ slice 023 nó được **park**.
+
+**Aggregate `iap`** (collection `pa_iap`, schema 1, compact, client-visible; Touches của `iap.purchase`, `iap.deliver_parked`,
+`iap.discard_parked`; xoá theo key khi purge tài khoản như mọi `pa_*`):
+
+| Field (state / wire) | Ý nghĩa |
+| --- | --- |
+| `parked[]` / `parked` | entry theo thứ tự park, tối đa `IapState.MaxParked` = 20 |
+| `parked[].id` | `NewId("iap.parked")` của command purchase (ổn định qua retry / replay) |
+| `store`, `productId` | purchase |
+| `transactionId` | `transactionID` của record `payment` (`IapAnalytics.TransactionId`) — **không bao giờ** là purchase token |
+| `orderId` | order id của store (wire: rỗng khi không có) |
+| `grants[]` | quà của lúc mua (giá đã trả) |
+| `parkedAtUtc` / `parked_at_utc_ms` | giờ server của command purchase |
+| `reason` | `quantity_limit` |
+| `purchaseCounts` / `purchase_counts` | `"{store}:{productId}"` → số `iap.purchase` đã commit (cấp hay park) từ slice 023 (FR-045) |
+
+**Vòng đời.**
+
+1. `iap.purchase`, quà không vừa (kiểm mọi grant cùng lúc, tổng theo resource, tràn `long` = không vừa): không cấp gì, thêm entry,
+   commit claim + entry + `purchaseCounts` + record `payment` (tiền đã bị lấy), **không** có ledger. Trả
+   `CommandOutcome.Commit(result, PURCHASE_PARKED)`: `IapPurchaseResult.granted` rỗng, `parked` = quà, `parked_id`. Một product hai
+   grant mà chỉ grant thứ hai không vừa → park cả product. Gửi lại cùng request id = replay `PURCHASE_PARKED`; request id mới =
+   `ALREADY_GRANTED`. Receipt hết hạn (slice 019) rồi gửi lại cùng id → handler chạy lại → `ALREADY_GRANTED`.
+2. `iap.deliver_parked` (Player, body rỗng `IapDeliverParkedRequest`): duyệt entry theo thứ tự; entry vừa (tất cả grant) → cấp với
+   ledger source của purchase (`sourceType = iap`, `externalReference` = `transactionId`, `orderId`) và xoá entry; entry không vừa
+   ở lại và **không chặn** entry sau. Kết quả: entry đã giao (`parked_id`, store, product, grants) và số còn lại. Luôn `OK`, kể cả
+   khi không giao gì (vẫn có receipt; idempotent theo request id). Không có record `payment` thứ hai (FR-007). Hai lệnh song song:
+   một commit, lệnh kia chạy lại trên state mới và giao 0 (hoặc `CONCURRENT_UPDATE` 409 khi hết lượt) — không bao giờ giao hai lần.
+   Entry có resource đã bị xoá khỏi `resources.json` được giữ lại và log Warning; support discard nó.
+3. `iap.discard_parked` (GM, permission `purchase.discard` của module `iap` — template Administrator có, EconomyOperator không; body
+   JSON `{"parkedId", "reason"}`, cả hai bắt buộc; confirm typed): xoá entry, audit với `before` = entry, không cấp gì. Id lạ →
+   `PARKED_PURCHASE_NOT_FOUND` (12005, 200), không ghi gì. Chưa có trang GM console (chỉ API + OpenAPI).
+4. Danh sách đầy (20): purchase thứ 21 không vừa → `QUANTITY_LIMIT_EXCEEDED` như trước, không commit gì (client không acknowledge),
+   log Error `iap purchase over cap and parking full: player …, product {store}:{productId}, transactionID …` (không token) và
+   counter `iap_parking_full_total` (meter `GameServer.Iap`).
+
+Không có giao tự động (lúc login hay lúc mua), không có tuỳ chọn clamp theo product ([DEFAULT], research R1).
+
+**Quy trình support.** Người chơi báo "đã trả mà chưa nhận": GM xem section `iap` của người chơi (`gm.player`). Entry còn đó →
+bảo người chơi dọn chỗ rồi nhận (client gọi `iap.deliver_parked`); nếu hàng không thể dùng nữa (Remove Ads mua hai lần): hoàn tiền
+trong Play Console / App Store Connect theo `orderId` / `transactionId` rồi gọi `iap.discard_parked` với lý do (số ticket).
+
+**Sản phẩm không có trong `iap.json`** (FR-009): purchase đã verify → `PRODUCT_NOT_CONFIGURED` **trước** claim, log Error
+`iap purchase of a product missing from iap.json: {store}:{productId} …` (không token). Không park: sau khi sửa config, store đưa lại
+purchase chưa acknowledge và nó được cấp (Google trong 3 ngày); park sẽ khiến client acknowledge và mất cơ hội đó.
+
+**Logs và metric.** Báo cáo của handler đi qua `IIapReporter` (business project không có logger, ARC-01; module đăng ký
+`IapReporter`): Error cho sản phẩm thiếu và parking đầy, Warning cho entry có resource lạ. `IapMetrics` (`GameServer.Iap`):
+`iap_parking_full_total`.

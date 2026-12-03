@@ -1,7 +1,10 @@
+using System.ComponentModel.DataAnnotations;
 using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Platform;
+using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Commands;
+using GameServer.Platform.Web.Endpoints;
 using GameServer.Platform.Web.Routing;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -15,11 +18,15 @@ namespace GameServer.Modules.Iap;
 
 /// <summary>
 /// Framework IAP module (IAP-01, IAP-02, SMP-04): the endpoint verifies the receipt with the store <b>before</b> running
-/// the command (no outbound call inside the transaction), then <c>iap.purchase</c> grants once per external reference.
+/// the command (no outbound call inside the transaction), then <c>iap.purchase</c> grants once per external reference. A paid
+/// purchase whose goods do not fit is parked in the <c>iap</c> section (slice 023): <c>iap.deliver_parked</c> (Player) delivers it,
+/// <c>iap.discard_parked</c> (GM) removes it after a refund.
 /// </summary>
-public sealed class IapModule : IGameModule, IPlayerApiModule
+public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
 {
     public const string PurchaseRoute = IapRoutes.PurchaseTemplate;
+    public const string DeliverParkedRoute = IapRoutes.DeliverParkedTemplate;
+    public const string DiscardParkedRoute = IapRoutes.DiscardParkedTemplate;
 
     public ModuleDescriptor Describe() => IapModuleDefinition.Describe();
 
@@ -32,18 +39,28 @@ public sealed class IapModule : IGameModule, IPlayerApiModule
         services.AddHttpClient(GooglePlayReceiptVerifier.HttpClientName, (sp, client) =>
             client.Timeout = TimeSpan.FromSeconds(sp.GetRequiredService<IOptions<IapOptions>>().Value.StoreTimeoutSeconds));
         services.AddSingleton<StoreVerifiers>();
+        services.TryAddSingleton<IapMetrics>();
+        services.TryAddSingleton<IIapReporter, IapReporter>();
+        services.AddAggregateWireMapper<IapState, Wire.IapState>(IapAggregates.Iap, IapWireMapping.State);
     }
 
-    public void MapPlayerApi(IEndpointRouteBuilder routes) =>
-        routes.MapPlayerCommand<Wire.IapPurchaseRequest, IapPurchaseCommand, IapPurchaseResult>(
-            IapRoutes.Purchase,
-            VerifyAsync,
-            result =>
-            {
-                var wire = new Wire.IapPurchaseResult();
-                wire.Granted.AddRange(result.Granted.Select(g => new Wire.GrantedResource { Resource = g.Resource, Quantity = g.Quantity }));
-                return wire;
-            });
+    public void MapPlayerApi(IEndpointRouteBuilder routes)
+    {
+        routes.MapPlayerCommand<Wire.IapPurchaseRequest, IapPurchaseCommand, IapPurchaseResult>(IapRoutes.Purchase, VerifyAsync, IapWireMapping.Purchase);
+        routes.MapPlayerCommand<Wire.IapDeliverParkedRequest, IapDeliverParkedCommand, IapDeliverParkedResult>(
+            IapRoutes.DeliverParked,
+            _ => new IapDeliverParkedCommand(),
+            IapWireMapping.Delivery);
+    }
+
+    public void MapGmApi(IEndpointRouteBuilder routes) =>
+        routes.MapGmCommand<DiscardParkedBody, IapDiscardParkedCommand, IapDiscardParkedResult>(
+                IapRoutes.DiscardParked,
+                body => string.IsNullOrWhiteSpace(body.ParkedId)
+                    ? throw new GameServerException(CoreErrorCodes.BadRequest, "parkedId is required.")
+                    : new IapDiscardParkedCommand(body.ParkedId, body.Reason!))
+            .WithSummary("Discard a parked purchase of the player after refunding it in the store console (grants nothing).")
+            .WithGmConfirm(GmConfirm.Typed);
 
     private static async Task<IapPurchaseCommand> VerifyAsync(Wire.IapPurchaseRequest request, HttpContext http)
     {
@@ -64,6 +81,12 @@ public sealed class IapModule : IGameModule, IPlayerApiModule
         }
     }
 }
+
+/// <summary>
+/// Body of <c>POST /gm/v1/players/{playerId}/iap/parked/discard</c> (slice 023 FR-008): the parked entry id (from the player's
+/// <c>iap</c> aggregate) and the support reason (audit, required).
+/// </summary>
+public sealed record DiscardParkedBody([property: Required] string? ParkedId, string? Reason) : IGmCommandBody;
 
 /// <summary>Resolves the verifier per store: fakes in Development/Test (default there), real adapters elsewhere.</summary>
 internal sealed class StoreVerifiers : IDisposable

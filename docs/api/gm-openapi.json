@@ -1540,6 +1540,69 @@
         "x-gm-target": "global"
       }
     },
+    "/gm/v1/players/{playerId}/iap/parked/discard": {
+      "post": {
+        "tags": [
+          "iap"
+        ],
+        "summary": "Discard a parked purchase of the player after refunding it in the store console (grants nothing).",
+        "operationId": "iap.discard_parked",
+        "parameters": [
+          {
+            "name": "playerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Request-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscardParkedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GmCommandResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Problem Details (application/problem\u002Bjson) with \u0060code\u0060 and \u0060codeNumber\u0060 from the error-code catalog."
+          },
+          "5XX": {
+            "description": "Problem Details; \u0060retryable\u0060 tells whether the same request may be retried."
+          }
+        },
+        "x-gm-permission": "purchase.discard",
+        "x-gm-csrf": true,
+        "x-gm-kind": "command",
+        "x-gm-operation": "iap.discard_parked",
+        "x-gm-target": "player",
+        "x-gm-confirm": "typed"
+      }
+    },
     "/gm/v1/players/{playerId}/progression": {
       "post": {
         "tags": [
@@ -1769,6 +1832,26 @@
             "items": {
               "type": "string"
             }
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          }
+        }
+      },
+      "DiscardParkedBody": {
+        "required": [
+          "parkedId",
+          "reason"
+        ],
+        "type": "object",
+        "properties": {
+          "parkedId": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
           },
           "reason": {
             "maxLength": 500,
@@ -2790,6 +2873,9 @@
     },
     {
       "name": "gm"
+    },
+    {
+      "name": "iap"
     },
     {
       "name": "identity"

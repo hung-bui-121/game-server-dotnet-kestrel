@@ -68,7 +68,7 @@ public sealed class IapAnalyticsTests
         (await p3.IapAsync("google", "gems_100", "valid:t2")).Code.ShouldBe("OK");
         (await p3.IapAsync("apple", "gems_100", "valid:t2")).Code.ShouldBe("ALREADY_GRANTED");
         (await p3.IapAsync("google", "gems_100", "forged")).Code.ShouldBe("INVALID_RECEIPT");
-        (await p3.IapAsync("google", "not_in_catalog", "valid:x")).Code.ShouldBe("INVALID_RECEIPT");
+        (await p3.IapAsync("google", "not_in_catalog", "valid:x")).Code.ShouldBe("PRODUCT_NOT_CONFIGURED");
         (await p3.PostAsync(IapModule.PurchaseRoute, new IapWire.IapPurchaseRequest { Store = "google", ProductId = "gems_100", ReceiptPayload = "unavailable" }))
             .StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
         Payments(a, b).Count().ShouldBe(5);

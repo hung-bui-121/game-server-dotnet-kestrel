@@ -135,6 +135,28 @@ namespace GameServer.Client
         /// </summary>
         public const string StoreUnavailable = "STORE_UNAVAILABLE";
 
+        /// <summary>
+        /// Business code (HTTP 200) of the IAP purchase, <b>committed</b> (it has a receipt: <c>CommandResult.Committed</c> is true;
+        /// slice 023): the purchase is paid and kept in section <c>iap</c> because its goods do not fit yet. Acknowledge / finish the
+        /// store purchase (<see cref="IapPurchases.ShouldAcknowledge(CommandResult{GameServer.Modules.Iap.Protocol.V1.IapPurchaseResult})"/>),
+        /// show "waiting for space" and send <c>FrameworkRoutes.IapDeliverParked</c> once there is room.
+        /// </summary>
+        public const string PurchaseParked = "PURCHASE_PARKED";
+
+        /// <summary>
+        /// Business code (HTTP 200) of the IAP purchase, not committed (no receipt): the store verified the purchase but the server's
+        /// <c>iap.json</c> does not list the product. Do <b>not</b> acknowledge: once the server config is fixed the store presents the
+        /// purchase again and it is granted.
+        /// </summary>
+        public const string ProductNotConfigured = "PRODUCT_NOT_CONFIGURED";
+
+        /// <summary>
+        /// Business code (HTTP 200), not committed by this call: the purchase (or external grant) was already applied, earlier by this
+        /// player or by another account (IAP: <c>details["granted_to"]</c>). For a store purchase, acknowledge / finish it: the server
+        /// keeps its claim.
+        /// </summary>
+        public const string AlreadyGranted = "ALREADY_GRANTED";
+
         /// <summary>Client-side code: no HTTP response after every retry. Unknown: the server may have committed.</summary>
         public const string NetworkError = "NETWORK_ERROR";
 

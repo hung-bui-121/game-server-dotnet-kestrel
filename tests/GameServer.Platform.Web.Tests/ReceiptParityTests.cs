@@ -181,6 +181,35 @@ public sealed partial class ReceiptParityTests
     }
 
     /// <summary>
+    /// Slice 023 T017 (FR-003, FR-006): a parked purchase (committed with <c>PURCHASE_PARKED</c>: claim, <c>iap</c> write, payment
+    /// record) and the delivery that grants it measure the same in the host and the double.
+    /// </summary>
+    [Fact]
+    public async Task A_parked_purchase_and_its_delivery_measure_the_same_in_the_host_and_the_double()
+    {
+        await using var host = await GameHttp.StartGameAsync(settings: NoInlineRelay);
+        var (player, _) = await host.NewPlayerAsync();
+        (await player.CheatAsync("gem", 1_000_000)).Code.ShouldBe("OK");
+        var purchase = new IapPurchaseCommand(new VerifiedPurchase(true, "google", "gems_100", "parity-1", "GPA.parity-1", null) { IsTest = true });
+
+        var parked = await MeasureAsync(
+            host, player, IapPurchaseHandler.Operation, purchase, () => player.IapAsync("google", "gems_100", "valid:parity-1", RequestId), "PURCHASE_PARKED");
+
+        parked.Measured.ShouldBe(parked.Stored);
+        parked.Aggregates.Select(a => a.AggregateId).ShouldBe([IapAggregates.Iap]);
+        (await player.BuyAsync("sword", 2)).Code.ShouldBe("OK");
+        var delivery = await MeasureAsync(
+            host,
+            player,
+            IapDeliverParkedHandler.Operation,
+            new IapDeliverParkedCommand(),
+            () => player.CommandAsync(IapModule.DeliverParkedRoute, new GameServer.Modules.Iap.Protocol.V1.IapDeliverParkedRequest(), RequestId));
+
+        delivery.Measured.ShouldBe(delivery.Stored);
+        delivery.Aggregates.Select(a => a.AggregateId).ShouldBe([EconomyAggregates.Wallet, IapAggregates.Iap]);
+    }
+
+    /// <summary>
     /// The double changes by exactly the length difference of a configured value (here a longer config version; characters the JSON
     /// writer escapes, such as "+", count as their escaped length on both sides).
     /// </summary>
@@ -207,11 +236,12 @@ public sealed partial class ReceiptParityTests
         GamePlayer player,
         string operation,
         object request,
-        Func<Task<CommandResponse>> send)
+        Func<Task<CommandResponse>> send,
+        string expectedCode = "OK")
     {
         var before = await LoadAsync(host, player.PlayerId, operation);
         var response = await send();
-        response.Code.ShouldBe("OK");
+        response.Code.ShouldBe(expectedCode);
         var receipt = host.Store.Peek(ReceiptDocument.KeyFor(response.ReceiptId)).ShouldNotBeNull();
         var run = new Run(ReceiptDocument.FromJson(ReceiptDocument.KeyFor(response.ReceiptId), receipt), before, response.Result.ToByteArray(), ReceiptDocument.SizeOf(receipt), 0, []);
         var preview = await MeasureDoubleAsync(host, player.PlayerId, operation, request, run, host.Services.GetRequiredService<IGameConfig>());

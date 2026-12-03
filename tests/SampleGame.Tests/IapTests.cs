@@ -56,18 +56,32 @@ public sealed class IapTests : IAsyncLifetime
         (await second.IapAsync("apple", "gems_100", "valid:shared")).Code.ShouldBe("ALREADY_GRANTED");
     }
 
+    [Fact]
+    public async Task A_receipt_the_store_refuses_is_invalid_receipt()
+    {
+        var (player, _) = await _host.NewPlayerAsync();
+
+        var response = await player.IapAsync("google", "gems_100", "forged");
+
+        response.Code.ShouldBe("INVALID_RECEIPT");
+        response.ReceiptId.ShouldBeEmpty();
+        _host.Ledger(player.PlayerId).ShouldBeEmpty();
+    }
+
+    /// <summary>Slice 023 FR-009 (BC-2): a verified payment of a product missing from iap.json has its own code, was INVALID_RECEIPT.</summary>
     [Theory]
-    [InlineData("google", "gems_100", "forged")]
     [InlineData("google", "not_in_catalog", "valid:x1")]
     [InlineData("apple", "starter_pack", "valid:x2")]
-    public async Task Invalid_or_unknown_purchases_are_invalid_receipt(string store, string productId, string payload)
+    public async Task A_verified_purchase_of_an_unconfigured_product_is_product_not_configured_and_commits_nothing(string store, string productId, string payload)
     {
         var (player, _) = await _host.NewPlayerAsync();
 
         var response = await player.IapAsync(store, productId, payload);
 
-        response.Code.ShouldBe("INVALID_RECEIPT");
+        response.Code.ShouldBe("PRODUCT_NOT_CONFIGURED");
+        response.ReceiptId.ShouldBeEmpty();
         _host.Ledger(player.PlayerId).ShouldBeEmpty();
+        _host.Store.Peek(new DocumentKey("extref_claims", $"extref::iap_{store}::{payload["valid:".Length..]}")).ShouldBeNull("the claim stays free");
     }
 
     [Fact]

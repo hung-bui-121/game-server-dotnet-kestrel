@@ -9,54 +9,103 @@ in-memory and File (`GAMESERVER_TEST_STORE=File`). No Couchbase, no network to G
 
 ## Phase 0 — Baseline
 
-- [ ] T001 Record the baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File (022 end:
+- [x] T001 Record the baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File (022 end:
   3539 / 3406 passed / 133 skipped). Done when: numbers written under this task.
+  — `7c1406d`: build 0 warnings / 0 errors; in-memory 3539 / 3406 passed / 133 skipped; File 3539 / 3406 / 133 (first run each).
 
 ## Phase 1 — Over-cap purchases are parked (US1, US2, FG-042)
 
-- [ ] T010 Economy fit helper (FR-001): public `EconomyOperations.Fits(context, catalog, grants)` (sum per resource, overflow →
+- [x] T010 Economy fit helper (FR-001): public `EconomyOperations.Fits(context, catalog, grants)` (sum per resource, overflow →
   false, unknown resource → false) sharing the arithmetic of `Apply` (`EconomyOperations.cs:68-111`; one private check used by
   both). Unit tests: at cap, cap − 1 + 1, two grants of one resource summing over the cap, `long.MaxValue` overflow, currency and
   item. Also record what `ModuleDescriptor.Version` drives (grep) and decide the IAP module version bump (spec Assumptions).
   Done when: Economy tests green; existing grant/debit tests unchanged.
-- [ ] T011 Aggregate `iap` (FR-002): `IapState` (parked entries, `purchaseCounts`), `PlayerAggregateDescriptor<IapState>`
+  — `Fits(ICommandContext, ResourceCatalog, IEnumerable<(string Resource, long Quantity)>)`: the economy project cannot name
+  `IapGrant`, so the grants are tuples. Private `Next(current, delta, definition, out next)` is the one balance rule of `Apply` and
+  `Fits`; a quantity ≤ 0 also answers false (`Grant` refuses it). `tests/SampleGame.Tests/EconomyFitsTests.cs` (12 cases, incl.
+  "Fits agrees with Grant at the cap" and "writes nothing"). `ModuleDescriptor.Version` is read by nothing in `src/` or `tools/`
+  (informational only): the IAP module goes to `0.2.0`.
+- [x] T011 Aggregate `iap` (FR-002): `IapState` (parked entries, `purchaseCounts`), `PlayerAggregateDescriptor<IapState>`
   registered by `IapModuleDefinition`, proto `IapState` / `ParkedPurchase` in `iap.proto`, wire mapper in `IapModule`
   (client-visible); `IapPurchaseResult` gains `parked` + `parked_id` (FR-003). Regenerate with WireGen (proto C#, SDK
   `Generated/Iap.cs`, `FrameworkSections` with `Iap`, wire-contract golden) (FR-012). Done when: `WireContractExportTests`,
   WireGen tests, `UnityPackageMetaTests`, `DeletionPlanTests` (pa_iap purged by key) and provisioning tests green; no hand edit in
   `Generated/` (diff = tool output).
-- [ ] T012 Handler (FR-001..FR-004, FR-009): `iap.purchase` Touches `wallet`, `inventory`, `iap`; product missing →
+  — `src/GameServer.Modules.Iap/IapState.cs` (`IapState`, `ParkedPurchase`, `IapAggregates.IapDescriptor`, compact format; the
+  startup compact round trip and `WireConformance` pass without a `CompactSample`). Proto `IapState`, `ParkedPurchase`,
+  `IapDeliverParkedRequest/Result`, `DeliveredPurchase`; `IapPurchaseResult.parked` (2) + `parked_id` (3). Mapper
+  `IapWireMapping.State` (every member on the wire, `purchase_counts` included). `dotnet run --project tools/GameServer.WireGen -c
+  Release -- generate --config sdk/GameServer.Client/wiregen.json` rewrote `FrameworkRoutes.cs`, `FrameworkSections.cs` (`Iap`),
+  `Iap.cs` (3 written). The wire-contract export test computes its expectation from the host, so it needed no golden edit; GM
+  OpenAPI golden rewritten with `UPDATE_OPENAPI=1` (T015). Section lists updated in `SdkRouteTests`, `WireConformanceTests`
+  (module list now includes `IapModule`), `WireMapperRegistrationTests`, `WireCatalogTests`. `DeletionPlanTests` and provisioning
+  green unchanged (`pa_*` purge and provisioning are generic).
+- [x] T012 Handler (FR-001..FR-004, FR-009): `iap.purchase` Touches `wallet`, `inventory`, `iap`; product missing →
   `PRODUCT_NOT_CONFIGURED` (12004) before the claim with an error log (no token); after the claim: fit → grant (unchanged), else
   park entry + `Commit(result, PURCHASE_PARKED)` (12003); purchase count incremented in both cases; `payment` record in both cases;
   `IapErrors.All` updated. Done when: existing `IapTests`, `IapAnalyticsTests` green (paying-user count exact), and new unit tests
   (kit) for park/grant/unconfigured pass.
-- [ ] T013 Parking full (FR-005): `IapState.MaxParked` = 20; 21st over-cap purchase → `QUANTITY_LIMIT_EXCEEDED`, nothing
+  — handler moved to `IapPurchaseHandler.cs`; `IapPurchaseResult` gains init-only `Parked` / `ParkedId` (source compatible).
+  Deviation (no logger in a business project, ARC-01): public `IIapReporter` (business project; `ProductNotConfigured`,
+  `ParkingFull`, `ParkedResourceUnknown`) injected as an optional constructor argument, implemented by internal `IapReporter`
+  (adapter, `ILogger` + `IapMetrics`); a handler built without one reports nothing. BC-2 test changes: `IapTests` theory split
+  (forged → `INVALID_RECEIPT`; unconfigured google/apple → `PRODUCT_NOT_CONFIGURED`, claim free), `IapAnalyticsTests` paying-user
+  case (`not_in_catalog` → `PRODUCT_NOT_CONFIGURED`, counts unchanged). Kit tests `IapParkingHandlerTests` (14): grant, park
+  single, multi-grant parked whole, unconfigured then configured (same token), invalid, claimed, parking full, counts, deliver
+  (partial / empty / unknown resource), discard (found / unknown).
+- [x] T013 Parking full (FR-005): `IapState.MaxParked` = 20; 21st over-cap purchase → `QUANTITY_LIMIT_EXCEEDED`, nothing
   committed, error log + counter `gameserver_iap_parking_full_total`. Done when: test with 20 seeded entries green; counter visible
   in the metrics test helper.
-- [ ] T014 `iap.deliver_parked` (FR-006, FR-007): descriptor, handler, route declaration `POST /api/v1/iap/parked/deliver`
+  — kit test with 20 seeded entries; HTTP test (`IapParkingHttpTests`, 20 real parked purchases, then a 21st with a `noorder:`
+  token) asserts no claim, no receipt, 20 payments, one Error line without the token, counter 1 (a `MeterListener` on meter
+  `GameServer.Iap`). Deviation: instrument name `iap_parking_full_total` on meter `GameServer.Iap`; no framework instrument has a
+  `gameserver_` prefix (identity `login_total`, platform `txn_retries_total`), the exporter adds none.
+- [x] T014 `iap.deliver_parked` (FR-006, FR-007): descriptor, handler, route declaration `POST /api/v1/iap/parked/deliver`
   (naming rule PCR platform §20), empty request message, result (delivered entries, remaining); ledger source = purchase's
   `transactionID` + order id; entry with an unknown resource kept + logged. Done when: tests — deliver after room (one ledger
   entry per grant, `externalReference` equals the purchase's `payment.transactionID`, no second `payment`), partial (second entry
   fits, first does not), empty (OK, receipt), replay of the same request id, parallel delivers never double-grant.
-- [ ] T015 `iap.discard_parked` (FR-008): GM descriptor (permission `purchase.discard` declared in `Permissions`), GM route
+  — `IapDeliverParkedHandler` (`IapParkedHandlers.cs`); writes `iap` only when something was delivered. Kit: partial (blocked
+  entry first, a later one fits, a third no longer fits after it), empty, unknown resource kept + reported. HTTP: deliver after
+  room (two `shop.buy sword` at 50 gem), ledger `externalReference` = payment `transactionID`, one payment, replay, empty OK with a
+  receipt; race of two deliveries → delivered once (the loser answers OK empty or 409).
+- [x] T015 `iap.discard_parked` (FR-008): GM descriptor (permission `purchase.discard` declared in `Permissions`), GM route
   `/gm/v1/players/{playerId}/iap/parked/discard` (JSON body `parkedId`, `reason`), audit before = entry, `PARKED_PURCHASE_NOT_FOUND`
   (12005). `IapModule` implements `IGmApiModule`. Done when: GM tests (permission refused without it, audit entry, unknown id writes
   nothing) green; GM OpenAPI/contract golden updated by its tool; permission catalog test green.
-- [ ] T016 SDK (FR-011): new `pkg/Runtime/Core/IapPurchases.cs` + `.meta` (`ShouldAcknowledge` for a result and for a
+  — `IapModule : IGmApiModule`, body `DiscardParkedBody(parkedId [Required], reason)`, confirm typed. `tests/GameServer.Gm.Tests/
+  IapDiscardGmTests.cs` (6): admin discards with audit (`before` = entry), econ 403, unknown id → code + no receipt + no audit,
+  missing id / reason → 400. `docs/api/gm-openapi.json` rewritten by `UPDATE_OPENAPI=1` (+86 lines, the new path and body only).
+  `GmDocumentShapeTests` (new command row, typed list, `iap` area, body list) and `GmAuthTests` (Administrator now has
+  `purchase.discard`) updated. Role templates unchanged (EconomyOperator does not get the permission).
+- [x] T016 SDK (FR-011): new `pkg/Runtime/Core/IapPurchases.cs` + `.meta` (`ShouldAcknowledge` for a result and for a
   `GameServerException`); `ErrorCodes` constants `PurchaseParked`, `ProductNotConfigured`, `PurchaseAccountMismatch`,
   `AlreadyGranted` with XML doc. C# 9 / netstandard2.1, no record/`init`. Done when: Client.Tests unit tests (OK, PURCHASE_PARKED,
   ALREADY_GRANTED → true; INVALID_RECEIPT, PRODUCT_NOT_CONFIGURED, QUANTITY_LIMIT_EXCEEDED, any exception → false),
   `SdkPublicApiTests` (new members only), `UnityPackageMetaTests`, the 022 `ErrorCodes` source test and
   `LoginCommitSemanticsTests` green.
-- [ ] T017 HTTP scenarios (SC-001, SC-002), SampleGame.Tests on in-memory and File: `gems_100` with `gem` at its cap, and
+  — `ShouldAcknowledge(result)` = `Committed || Code == ALREADY_GRANTED`; exception overload false. Constants `PurchaseParked`,
+  `ProductNotConfigured`, `AlreadyGranted` in `GameServerError.cs` (the 022 source test reads that file). Deviation:
+  `ErrorCodes.PurchaseAccountMismatch` is added in phase 5 with its server code (`Every_constant_names_a_server_code_and_is_documented`
+  refuses a constant without one). `tests/GameServer.Client.Tests/IapPurchasesTests.cs` (14 cases). Guard and allow-list unchanged:
+  every new code is HTTP 200, so the guard does not require it in a list.
+- [x] T017 HTTP scenarios (SC-001, SC-002), SampleGame.Tests on in-memory and File: `gems_100` with `gem` at its cap, and
   `starter_pack` with `sword` at 10 (gold fits, sword does not: whole product parked) → `PURCHASE_PARKED`, balances unchanged,
   section `iap` in the command updates; same request id →
   replay; new request id → `ALREADY_GRANTED`; debit room (cheat/GM) then deliver → granted; GM discard after "refund". Done when:
   green on both stores; `ReceiptParityTests` extended with a parked purchase and a delivery (sizes from `PreviewCommit`).
-- [ ] T018 Docs (FR-010): PCR `iap` (flow, error table with "acknowledge / finish?", parked lifecycle, support procedure, store
+  — `tests/SampleGame.Tests/IapParkingHttpTests.cs` (4) on both stores; room is made with `shop.buy sword` (50 gem each, the
+  sample has no gem debit otherwise); the GM discard "after refund" runs in Gm.Tests (`starter_pack` with sword at 10).
+  `ReceiptParityTests.A_parked_purchase_and_its_delivery_measure_the_same_in_the_host_and_the_double` (helper takes the expected code).
+- [x] T018 Docs (FR-010): PCR `iap` (flow, error table with "acknowledge / finish?", parked lifecycle, support procedure, store
   facts [VERIFY] V30, aggregate, routes), PCR economy (fit helper), consumer guide §9 rows + IAP section ("what the client must
   do"), PCR unity-sdk (`IapPurchases.ShouldAcknowledge`). Done when: every code `iap.purchase` can answer appears in the PCR table;
   grep "QUANTITY_LIMIT_EXCEEDED" in PCR `iap` hits the parking-full row.
+  — PCR iap: order of checks, error table (5 columns), store facts [VERIFY] V30, section "Purchase không vừa: parked" (aggregate,
+  lifecycle, support, unconfigured product, logs/metric), routes + section; PCR economy `Fits` row; consumer guide §9 rows and new
+  §17 "In-app purchases" (17.1 client rules); PCR unity-sdk "Purchase của store".
+
+Checkpoint 1 result: full suite in-memory 3590 / 3457 / 133 skipped, File 3590 / 3457 / 133 (0 failed).
 
 Checkpoint 1: commit `feat(iap): park paid purchases that do not fit, deliver and discard (FG-042)`; Economy, Iap, Gm,
 SampleGame, Client and Architecture tests green.

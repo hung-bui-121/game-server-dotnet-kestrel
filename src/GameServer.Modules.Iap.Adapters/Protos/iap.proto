@@ -1,4 +1,4 @@
-// IAP module wire contract (slice 003).
+// IAP module wire contract (slice 003; slice 023: parked purchases).
 syntax = "proto3";
 
 package gameserver.iap.v1;
@@ -17,6 +17,44 @@ message GrantedResource {
   int64 quantity = 2;
 }
 
+// Code OK: `granted`. Code PURCHASE_PARKED (committed): `granted` empty, `parked` = the grants kept in parked entry `parked_id`.
 message IapPurchaseResult {
   repeated GrantedResource granted = 1;
+  repeated GrantedResource parked = 2;
+  string parked_id = 3;
+}
+
+// Section.payload of aggregate `iap`.
+message IapState {
+  repeated ParkedPurchase parked = 1;           // oldest first; at most 20
+  map<string, int64> purchase_counts = 2;       // "{store}:{productId}" -> committed purchases (granted or parked) since 0.8.0
+}
+
+// A paid purchase whose goods did not fit; delivered by POST /api/v1/iap/parked/deliver.
+message ParkedPurchase {
+  string id = 1;
+  string store = 2;
+  string product_id = 3;
+  string transaction_id = 4;                    // transactionID of the purchase's payment record (never the purchase token)
+  string order_id = 5;                          // empty when the store gave none
+  repeated GrantedResource grants = 6;
+  int64 parked_at_utc_ms = 7;
+  string reason = 8;                            // "quantity_limit"
+}
+
+// POST /api/v1/iap/parked/deliver  (Player; X-Request-Id)
+message IapDeliverParkedRequest {
+}
+
+message DeliveredPurchase {
+  string parked_id = 1;
+  string store = 2;
+  string product_id = 3;
+  repeated GrantedResource grants = 4;
+}
+
+// Always code OK: the entries delivered now (parked order) and how many stay parked.
+message IapDeliverParkedResult {
+  repeated DeliveredPurchase delivered = 1;
+  int32 remaining = 2;
 }

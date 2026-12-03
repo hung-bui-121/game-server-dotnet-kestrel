@@ -99,7 +99,7 @@ public sealed partial class SdkRouteTests
         var sectionIds = await SampleHostSectionIdsAsync();
         var source = File.ReadAllText(SampleClientFile);
 
-        sectionIds.ShouldBe(["battle", "counter", "inventory", "profile", "progression", "wallet"], ignoreOrder: true);
+        sectionIds.ShouldBe(["battle", "counter", "iap", "inventory", "profile", "progression", "wallet"], ignoreOrder: true);
         SampleClientLiterals(source, sectionIds).ShouldBeEmpty();
     }
 

@@ -25,6 +25,7 @@ mục 25): `StorageConformance.Check` của kit qua cho `WalletState` và `Inven
 | `EconomyOperations.Grant` | quantity > 0, id trong catalog, không tràn int64, ≤ `maxQuantity` | `INVALID_QUANTITY`, `UNKNOWN_ITEM`, `QUANTITY_LIMIT_EXCEEDED` |
 | `EconomyOperations.Debit` | như trên, số dư ≥ quantity | `INSUFFICIENT_FUNDS` |
 | `TryClaimExternalAsync` | claim `ExternalClaimKey(sourceType, externalReference)` trong `extref_claims` (dưới) | `ALREADY_GRANTED` (do caller trả) |
+| `EconomyOperations.Fits(context, catalog, grants)` (slice 023 FR-001) | mọi grant vừa **cùng lúc**: theo resource, số dư + tổng grant ≤ `maxQuantity`, tổng và số dư không tràn int64; resource lạ hay quantity ≤ 0 → `false`. Không ghi gì; cùng phép tính với `Grant` (một hàm riêng dùng chung) | trả `bool`; gọi trước grant đầu tiên của một bộ grant all-or-nothing (IAP dùng để park) |
 
 ### Claim key (ECO-08; review slice 012 T066)
 

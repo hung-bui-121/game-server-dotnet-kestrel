@@ -9,6 +9,12 @@ namespace GameServer.Client
     /// <summary>Client-visible sections of the framework: id constants, typed keys and the id → parser table.</summary>
     public static class FrameworkSections
     {
+        /// <summary>Section <c>iap</c> (module <c>iap</c>), message <c>gameserver.iap.v1.IapState</c>.</summary>
+        public static readonly global::GameServer.Client.SectionKey<global::GameServer.Modules.Iap.Protocol.V1.IapState> Iap =
+            new global::GameServer.Client.SectionKey<global::GameServer.Modules.Iap.Protocol.V1.IapState>(IapId, global::GameServer.Modules.Iap.Protocol.V1.IapState.Parser);
+
+        public const string IapId = "iap";
+
         /// <summary>Section <c>inventory</c> (module <c>economy</c>), message <c>gameserver.economy.v1.InventoryState</c>.</summary>
         public static readonly global::GameServer.Client.SectionKey<global::GameServer.Modules.Economy.Protocol.V1.InventoryState> Inventory =
             new global::GameServer.Client.SectionKey<global::GameServer.Modules.Economy.Protocol.V1.InventoryState>(InventoryId, global::GameServer.Modules.Economy.Protocol.V1.InventoryState.Parser);
@@ -28,6 +34,6 @@ namespace GameServer.Client
         public const string WalletId = "wallet";
 
         /// <summary>Every typed section above (register a game's own table with SectionStore.Register).</summary>
-        public static readonly global::GameServer.Client.SectionTable Table = new global::GameServer.Client.SectionTable(Inventory, Profile, Wallet);
+        public static readonly global::GameServer.Client.SectionTable Table = new global::GameServer.Client.SectionTable(Iap, Inventory, Profile, Wallet);
     }
 }

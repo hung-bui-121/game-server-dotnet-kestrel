@@ -1,0 +1,134 @@
+using GameServer.Analytics;
+using GameServer.Commands;
+using GameServer.Errors;
+using GameServer.Modules.Economy;
+
+namespace GameServer.Modules.Iap;
+
+public sealed record IapPurchaseCommand(VerifiedPurchase Purchase);
+
+/// <summary>
+/// Result of <c>iap.purchase</c>. Answer <c>OK</c>: <see cref="Granted"/> holds what was added. Answer <c>PURCHASE_PARKED</c>
+/// (committed, slice 023 FR-003): <see cref="Granted"/> is empty, <see cref="Parked"/> holds the grants kept in the parked entry
+/// <see cref="ParkedId"/>.
+/// </summary>
+public sealed record IapPurchaseResult(IReadOnlyList<IapGrant> Granted)
+{
+    /// <summary>Grants kept in a parked entry (answer <c>PURCHASE_PARKED</c>); empty otherwise.</summary>
+    public IReadOnlyList<IapGrant> Parked { get; init; } = [];
+
+    /// <summary>Id of the parked entry (answer <c>PURCHASE_PARKED</c>); null otherwise.</summary>
+    public string? ParkedId { get; init; }
+}
+
+/// <summary>
+/// <c>iap.purchase</c> (SMP-04, IAP-02, ECO-08; slice 023): grants the catalog items once per external reference. The claim marker
+/// <c>extref::iap_{store}::{reference}</c> commits with the grant and the receipt. Order (FR-042): verified, product configured, claim,
+/// fit check, then grant or park (all or nothing, FR-001), purchase count, <c>payment</c> record. A purchase whose grants do not fit
+/// is parked and committed with <c>PURCHASE_PARKED</c>: the money was taken, so the claim and the payment record commit too.
+/// </summary>
+public sealed class IapPurchaseHandler(IapCatalog catalog, ResourceCatalog resources, IIapReporter? reporter = null)
+    : ICommandHandler<IapPurchaseCommand, IapPurchaseResult>
+{
+    public const string Operation = "iap.purchase";
+    public const string LedgerSourceType = "iap";
+
+    /// <summary>Purpose of <c>NewId</c> for the id of a parked entry.</summary>
+    public const string ParkedIdPurpose = "iap.parked";
+
+    private readonly IIapReporter _reporter = reporter ?? SilentIapReporter.Instance;
+
+    public static CommandDescriptor Descriptor { get; } =
+        new(Operation, touches: [EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap], maxClaimMarkers: 1);
+
+    public async ValueTask<CommandOutcome<IapPurchaseResult>> HandleAsync(IapPurchaseCommand request, ICommandContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var purchase = request.Purchase;
+        if (!purchase.Valid)
+        {
+            return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.InvalidReceipt);
+        }
+
+        if (catalog.Find(purchase.Store, purchase.ProductId) is not { } grants)
+        {
+            // FR-009: a real payment of a product the server does not know. Not parked: once the config is fixed, the store presents
+            // the unacknowledged purchase again and it is granted.
+            _reporter.ProductNotConfigured(purchase.Store, purchase.ProductId);
+            return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.ProductNotConfigured);
+        }
+
+        if (!await EconomyOperations.TryClaimExternalAsync(context, "iap_" + purchase.Store, purchase.ExternalReference))
+        {
+            return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.AlreadyGranted);
+        }
+
+        var transactionId = IapAnalytics.TransactionId(purchase);
+        var orderId = string.IsNullOrEmpty(purchase.OrderId) ? null : purchase.OrderId;
+        var state = context.Get<IapState>(IapAggregates.Iap);
+        IapPurchaseResult result;
+        ErrorCode? code = null;
+        if (EconomyOperations.Fits(context, resources, grants.Select(g => (g.Resource, g.Quantity))))
+        {
+            // The ledger is an analytics stream (slice 019 FR-010) and analytics never carries a purchase token (LOG-05): the ledger
+            // references the purchase by the transaction id of its payment record, the claim above keeps the store reference.
+            IapGrants.Apply(context, resources, grants, new LedgerSource(LedgerSourceType, transactionId, orderId));
+            result = new IapPurchaseResult(grants);
+        }
+        else
+        {
+            if (state.Parked.Count >= IapState.MaxParked)
+            {
+                _reporter.ParkingFull(context.Actor.PlayerId ?? string.Empty, purchase.Store, purchase.ProductId, transactionId);
+                return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.QuantityLimitExceeded);
+            }
+
+            var parked = new ParkedPurchase(
+                context.NewId(ParkedIdPurpose),
+                purchase.Store,
+                purchase.ProductId,
+                transactionId,
+                orderId,
+                grants,
+                context.Now,
+                ParkedPurchase.QuantityLimitReason);
+            state = state with { Parked = [.. state.Parked, parked] };
+            result = new IapPurchaseResult([]) { Parked = grants, ParkedId = parked.Id };
+            code = IapErrors.PurchaseParked;
+        }
+
+        context.Set(IapAggregates.Iap, state with { PurchaseCounts = Incremented(state.PurchaseCounts, IapState.CountKey(purchase.Store, purchase.ProductId)) });
+
+        // Entry index = number of grants (ledger entries come first): deterministic across transaction attempts.
+        context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase));
+        return code is null ? CommandOutcome<IapPurchaseResult>.Ok(result) : CommandOutcome<IapPurchaseResult>.Commit(result, code);
+    }
+
+    private static Dictionary<string, long> Incremented(IReadOnlyDictionary<string, long> counts, string key)
+    {
+        var copy = new Dictionary<string, long>(counts, StringComparer.Ordinal);
+        copy[key] = copy.GetValueOrDefault(key) + 1;
+        return copy;
+    }
+}
+
+/// <summary>Grants of a purchase or a parked entry, applied after <see cref="EconomyOperations.Fits"/> said they all fit.</summary>
+internal static class IapGrants
+{
+    /// <summary>
+    /// One <see cref="EconomyOperations.Grant"/> per grant. A refusal here means the fit check and the grant disagree (a framework bug),
+    /// never a business answer: it throws so nothing commits.
+    /// </summary>
+    public static void Apply(ICommandContext context, ResourceCatalog resources, IReadOnlyList<IapGrant> grants, LedgerSource source)
+    {
+        foreach (var grant in grants)
+        {
+            if (EconomyOperations.Grant(context, resources, grant.Resource, grant.Quantity, source) is { } error)
+            {
+                throw new InvalidOperationException(
+                    $"Grant of {grant.Quantity} '{grant.Resource}' answered {error} after the fit check accepted it (EconomyOperations.Fits).");
+            }
+        }
+    }
+}

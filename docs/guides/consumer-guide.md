@@ -761,6 +761,9 @@ answered `ACCOUNT_DELETED` because a previous call committed it) is not covered.
 | `ACCOUNT_SUSPENDED`, `ACCOUNT_DELETED`, `SESSION_REPLACED`, `IDENTITY_CONFLICT`, `SWITCH_ACCOUNT`, `CSRF_FAILED` | 403, 401, 401, 409, 409, 403 | no | no |
 | `IDENTITY_PROOF_INVALID`, `PROVIDER_UNAVAILABLE` (identity) | 401, 503 | no, yes | no |
 | `STORE_UNAVAILABLE` (iap) | 503 | yes | no (receipt verification runs before the command) |
+| `PURCHASE_PARKED` (iap, slice 023) | 200 (business) | no | **yes** (paid and kept in section `iap`: acknowledge, section 17) |
+| `PRODUCT_NOT_CONFIGURED` (iap, slice 023) | 200 (business) | no | no (do not acknowledge) |
+| `ALREADY_GRANTED` (economy; iap purchase) | 200 (business) | no | no (an earlier claim was kept: acknowledge an IAP purchase) |
 | `AGGREGATE_VERSION_AHEAD`, `AGGREGATE_UNREADABLE` | 503, 500 | yes, no | no (refused before the handler) |
 | `AGGREGATE_TOO_LARGE`, `COMMAND_OUTPUT_TOO_LARGE` | 200 (business) | no | no |
 | `COMMIT_UNKNOWN_RETRY` | 503 | yes | **unknown** |
@@ -2388,3 +2391,25 @@ public static Task<QueryResult<StringValue>> CardTitleAsync(GameServerClient cli
 The SDK retries a query like a read (transport failures, retryable codes), with a new request id per call; it never records a
 query in the pending-command store and applies no section. `QueryResult<T>` holds `Code`, `IsOk`, `Value` and `Details`; a
 business code is a result, a non-200 code throws `GameServerException`.
+
+## 17. In-app purchases (slice 023, unreleased)
+
+PCR iap is the reference (flow, codes, startup lines); this section is what a game and its client do.
+
+### 17.1 What the client must do with a purchase
+
+The server verifies the receipt and grants; it never acknowledges (Google) or finishes (Apple) the store purchase. The client does,
+and only when the server kept the payment: `IapPurchases.ShouldAcknowledge(result)` (SDK, PCR unity-sdk) is true for a committed
+answer (`OK`, `PURCHASE_PARKED`) and for `ALREADY_GRANTED`, false for every rejection and every thrown error.
+
+| Answer of `FrameworkRoutes.IapPurchase` | Client |
+| --- | --- |
+| `OK` | acknowledge / finish; the goods are in `wallet` / `inventory` |
+| `PURCHASE_PARKED` (committed) | acknowledge / finish; show "waiting for space" from section `iap` (`FrameworkSections.Iap`); after the player makes room, send `FrameworkRoutes.IapDeliverParked` (empty `IapDeliverParkedRequest`) |
+| `ALREADY_GRANTED` | acknowledge / finish (the claim was kept earlier, e.g. a store re-presentation) |
+| `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full) | do **not** acknowledge; the store presents the purchase again |
+| thrown `STORE_UNAVAILABLE` or an unknown outcome (`NETWORK_ERROR`, `COMMIT_UNKNOWN_RETRY`, …) | do **not** acknowledge; resend the pending command with the same request id (section 13.5) |
+
+A parked purchase is never delivered automatically. Keep UX rules that avoid parking (for example hide "Remove Ads" once owned); a
+second Remove Ads bought with a new token parks and becomes a support case (refund in the store console, then GM
+`iap.discard_parked`, PCR iap "Quy trình support").

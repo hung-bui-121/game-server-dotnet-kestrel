@@ -374,6 +374,18 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
 - Ví dụ: `tests/ConsumerFixture/client/Assets/FixtureClientUsage.cs` (`CardTitleAsync`), test
   `tests/GameServer.Client.Tests/QueryClientTests.cs`.
 
+## Purchase của store (semantic với client — slice 023, FG-042)
+
+`IapPurchases` (`Runtime/Core/IapPurchases.cs`), C# 9 / netstandard2.1:
+
+- `ShouldAcknowledge(CommandResult<IapPurchaseResult> result)` = `result.Committed || result.Code == ErrorCodes.AlreadyGranted`:
+  true cho `OK`, `PURCHASE_PARKED` (committed, có receipt) và `ALREADY_GRANTED`; false cho mọi lần từ chối (`INVALID_RECEIPT`,
+  `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED`, …). Một code nghiệp vụ mới mà có receipt cũng là committed → true.
+- `ShouldAcknowledge(GameServerException exception)`: luôn false (lỗi ném không bao giờ chứng minh server đã giữ tiền).
+- Hằng `ErrorCodes.PurchaseParked`, `ProductNotConfigured`, `AlreadyGranted` (XML doc: nghĩa commit và luật acknowledge).
+  `IsDefinitelyNotCommitted` không đổi (mọi code mới là HTTP 200; `PURCHASE_PARKED` commit).
+- Section `FrameworkSections.Iap` (`IapState`: `parked`, `purchase_counts`) và route `FrameworkRoutes.IapDeliverParked` do WireGen sinh.
+
 ## Nghiệm thu
 
 | Mục | Trạng thái |
