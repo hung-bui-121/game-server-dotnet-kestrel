@@ -41,7 +41,7 @@ Mọi code `iap.purchase` có thể trả (slice 023 FR-010). Cột "Acknowledge
 | `PURCHASE_ACCOUNT_MISMATCH` (12006) | 200 | không | chỉ với `Iap:AccountBinding=IfPresent`: account token của purchase là của người chơi khác (trước claim) | không |
 | `INVALID_RECEIPT` (12001) | 200 | không | store từ chối: giả, bị thu hồi, sai sản phẩm hay môi trường | không |
 | `PRODUCT_NOT_CONFIGURED` (12004) | 200 | không | store xác nhận nhưng `iap.json` không có sản phẩm (trước slice 023 là `INVALID_RECEIPT`); log Error | không (sửa config; store đưa lại purchase) |
-| `QUANTITY_LIMIT_EXCEEDED` (11003) | 200 | không | **chỉ** khi quà không vừa **và** đã có `IapState.MaxParked` = 20 entry parked; log Error + `iap_parking_full_total` | không |
+| `QUANTITY_LIMIT_EXCEEDED` (11003) | 200 | không | **chỉ** khi quà không vừa **và** đã có `IapState.MaxParked` = 20 entry parked (log Error + `iap_parking_full_total`), hoặc quà **không bao giờ** vừa: tổng một resource > `maxQuantity` kể cả từ số dư 0 (review r1 M1; log Error + `iap_purchase_never_fits_total`, không park) | không (store đưa lại hoặc hoàn tiền) |
 | `STORE_UNAVAILABLE` (12002) | 503, retryable | không (ném trước runner, slice 022) | store không trả lời / lỗi tạm thời | không; gửi lại cùng request id |
 | core: `BAD_REQUEST` (thiếu field, store lạ), `RATE_LIMITED`, `MAINTENANCE`, `INTERNAL`, `COMMIT_UNKNOWN_RETRY`, `REQUEST_TIMEOUT`, … | PCR platform | consumer guide §9 | | không; kết quả chưa biết → gửi lại pending command cùng id trước |
 
@@ -183,6 +183,7 @@ kiểm tham chiếu). Key sản phẩm lặp trong cùng object là lỗi loader
 | grant không phải object | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: the grant must be an object, found {kind}. Fix: correct the grant (IAP-01).` |
 | resource chưa định nghĩa | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: resource '{resource}' is not defined in resources.json. Fix: add it to resources.json or correct the grant (ECO-07, IAP-01).` |
 | `quantity` ngoài 1..`maxQuantity` | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: 'quantity' must be an integer from 1 to {maxQuantity} (maxQuantity of '{resource}'), found {value}. Fix: correct the grant (IAP-01).` |
+| tổng các grant của một resource trong product > `maxQuantity` (slice 023 review r1 M1: purchase không bao giờ giao được; dòng có quantity sai không tính vào tổng) | `[module iap] config iap.json key '{key}': the grants of '{resource}' add up to {total}, more than its maxQuantity {maxQuantity}: the purchase could never be delivered. Fix: merge or lower the grants of that resource, or raise its maxQuantity (IAP-01).` |
 
 `{"products": {}}` hợp lệ. BC-1: một `iap.json` có grant trỏ tới resource không tồn tại trước đây chỉ lộ khi mua; giờ startup fail.
 Định dạng dòng chung: PCR platform §21.
@@ -225,6 +226,10 @@ Một purchase đã trả tiền mà quà vượt `maxQuantity` của một reso
 
 **Vòng đời.**
 
+0. `iap.purchase`, quà **không bao giờ** vừa (tổng một resource > `maxQuantity`, kể cả từ số dư 0; review r1 M1): không park —
+   entry đó sẽ giữ tiền mãi mà không giao được. `QUANTITY_LIMIT_EXCEEDED`, không commit gì (client không acknowledge, store đưa lại
+   hoặc hoàn tiền), log Error `iap purchase can never fit: …` + counter `iap_purchase_never_fits_total`. Với `iap.json` và resolver
+   đã kiểm (cả hai từ chối tổng như vậy) nhánh này không xảy ra; nó giữ cho handler dựng từ catalog khác.
 1. `iap.purchase`, quà không vừa (kiểm mọi grant cùng lúc, tổng theo resource, tràn `long` = không vừa): không cấp gì, thêm entry,
    commit claim + entry + `purchaseCounts` + record `payment` (tiền đã bị lấy), **không** có ledger. Trả
    `CommandOutcome.Commit(result, PURCHASE_PARKED)`: `IapPurchaseResult.granted` rỗng, `parked` = quà, `parked_id`. Một product hai
@@ -235,7 +240,11 @@ Một purchase đã trả tiền mà quà vượt `maxQuantity` của một reso
    ở lại và **không chặn** entry sau. Kết quả: entry đã giao (`parked_id`, store, product, grants) và số còn lại. Luôn `OK`, kể cả
    khi không giao gì (vẫn có receipt; idempotent theo request id). Không có record `payment` thứ hai (FR-007). Hai lệnh song song:
    một commit, lệnh kia chạy lại trên state mới và giao 0 (hoặc `CONCURRENT_UPDATE` 409 khi hết lượt) — không bao giờ giao hai lần.
-   Entry có resource đã bị xoá khỏi `resources.json` được giữ lại và log Warning; support discard nó.
+   Entry có resource đã bị xoá khỏi `resources.json` được giữ lại và log Warning; support discard nó. Entry mà tổng một resource
+   **giờ** vượt `maxQuantity` (cap bị hạ sau khi park, review r1 M1) cũng được giữ (không bao giờ tự discard), log Warning
+   `iap.deliver_parked kept parked purchase {id} … more than its maxQuantity {max} now …` + counter `iap_parked_never_fits_total` ở
+   **mỗi** lần giao (mỗi entry), để support thấy: nâng lại cap, hoặc hoàn tiền rồi discard. Hai báo cáo này đến từ mọi attempt của
+   lệnh: attempt chạy lại sau xung đột ghi báo lại (review r1 m6, giữ nguyên: context không có callback sau commit).
 3. `iap.discard_parked` (GM, permission `purchase.discard` của module `iap` — template Administrator có, EconomyOperator không; body
    JSON `{"parkedId", "reason"}`, cả hai bắt buộc; confirm typed): xoá entry, audit với `before` = entry, không cấp gì. Id lạ →
    `PARKED_PURCHASE_NOT_FOUND` (12005, 200), không ghi gì. Chưa có trang GM console (chỉ API + OpenAPI).
@@ -254,8 +263,16 @@ trong Play Console / App Store Connect theo `orderId` / `transactionId` rồi g�
 purchase chưa acknowledge và nó được cấp (Google trong 3 ngày); park sẽ khiến client acknowledge và mất cơ hội đó.
 
 **Logs và metric.** Báo cáo của handler đi qua `IIapReporter` (business project không có logger, ARC-01; module đăng ký
-`IapReporter`): Error cho sản phẩm thiếu và parking đầy, Warning cho entry có resource lạ. `IapMetrics` (`GameServer.Iap`):
-`iap_parking_full_total`.
+`IapReporter`): Error cho sản phẩm thiếu, parking đầy và purchase không bao giờ vừa; Warning cho entry có resource lạ hoặc vượt cap
+hiện tại. `IapMetrics` (`GameServer.Iap`): `iap_parking_full_total`, `iap_purchase_never_fits_total`, `iap_parked_never_fits_total`
+(mỗi entry mỗi lần giao). Thành viên mới của `IIapReporter` có thân mặc định rỗng (implementation cũ vẫn biên dịch).
+
+**Giới hạn đã biết: entry parked không được đối chiếu với hoàn tiền.** `iap.deliver_parked` không hỏi store purchase còn hiệu lực
+không: purchase bị hoàn tiền (Google tự hoàn sau 3 ngày nếu client không acknowledge, hoặc hoàn tay) sau khi park vẫn được giao khi
+người chơi dọn chỗ. Không có RTDN / Voided Purchases (IAP-03). Support ghép entry với đơn hoàn tiền theo `orderId` (entry giữ
+`orderId` và `transactionId` của record `payment`) rồi `iap.discard_parked`. Vì vậy client phải acknowledge `PURCHASE_PARKED`
+(`IapPurchases.ShouldAcknowledge`) và build client cũ chỉ acknowledge `OK` / `ALREADY_GRANTED` phải bị chặn bằng phiên bản client tối
+thiểu **trước** khi server có slice 023 phục vụ (release notes 023, checklist bước 0).
 
 ## Resolver: game quyết định purchase cấp gì (slice 023 — FG-043, FR-040..FR-049)
 
@@ -277,7 +294,8 @@ purchase chưa acknowledge và nó được cấp (Google trong 3 ngày); park s
 - **`PurchaseCount` (FR-045):** `IapState.purchaseCounts["{store}:{productId}"]`, tăng ở mọi `iap.purchase` commit (cấp hoặc park),
   đọc trước khi tăng: lần mua đầu = 0. **Purchase trước slice 023 không được đếm**: bonus lần đầu sẽ được cấp thêm một lần cho người
   đã mua trước khi nâng cấp (ghi trong release notes).
-- **Output sai (FR-046):** danh sách rỗng, phần tử null, resource không có trong `resources.json`, quantity ngoài 1..`maxQuantity` →
+- **Output sai (FR-046):** danh sách rỗng, hơn `IapGrantRequest.MaxGrants` = 32 grant (review r1 m3), phần tử null, resource không
+  có trong `resources.json`, quantity < 1, hoặc tổng quantity của một resource > `maxQuantity` (review r1 M1: không bao giờ giao được) →
   `InvalidOperationException` `IAP grant resolver <FullName> returned <vấn đề> for '<store>:<productId>'. Fix: …` → runner trả
   `INTERNAL` (500) và log exception; không commit gì, claim còn trống: sửa xong, lần store đưa lại purchase thì được cấp. Client
   không acknowledge `INTERNAL`.

@@ -33,13 +33,21 @@ package and `GameServerFrameworkVersion` (`0.7.0`), the SDK's C# 9 / netstandard
   record commit together with `CommandOutcome.Commit(result, PURCHASE_PARKED)` (12003, HTTP 200, has a receipt): the money was
   taken. `IapPurchaseResult.granted` empty, `parked` = the grants, `parked_id`. No ledger entry until delivery. A resend with the
   same request id replays `PURCHASE_PARKED`; a new request id gets `ALREADY_GRANTED`.
+- A purchase that could **never** fit (the grants of one resource add up to more than its `maxQuantity`, even from a zero balance)
+  is not parked (review r1 M1): `QUANTITY_LIMIT_EXCEEDED`, nothing committed (the client does not acknowledge; the store presents it
+  again or refunds it), Error log `iap purchase can never fit: …` and counter `iap_purchase_never_fits_total`. `iap.json` refuses such
+  a product at start (new line of rule `iap.products`, the total per resource) and resolver output with such totals is `INTERNAL`,
+  so the handler branch only guards handlers built from other catalogs.
 - At most `IapState.MaxParked` = 20 entries per player: the 21st over-cap purchase keeps today's `QUANTITY_LIMIT_EXCEEDED`
   (nothing committed, the store presents it again), Error log `iap purchase over cap and parking full: …` and counter
   `iap_parking_full_total` (meter `GameServer.Iap`).
 - `iap.deliver_parked` (Player, `POST /api/v1/iap/parked/deliver`, empty body): delivers every entry that fits now, in order, with
   the purchase's ledger source (`sourceType = iap`, `externalReference` = transaction id, `orderId`); an entry that does not fit
-  stays and does not block later ones; an entry naming a resource removed from `resources.json` stays (Warning). Always `OK`, with a
-  receipt (replayable); no second `payment` record.
+  stays and does not block later ones; an entry naming a resource removed from `resources.json` stays (Warning). An entry whose
+  grants of one resource exceed its `maxQuantity` **now** (cap lowered after parking) stays too, never discarded automatically:
+  Warning `iap.deliver_parked kept parked purchase {id} …` and counter `iap_parked_never_fits_total` in every delivery run, per entry
+  (review r1 M1). Always `OK`, with a receipt (replayable); no second `payment` record. The reports of a delivery come from every
+  attempt: one retried after a write conflict reports again (review r1 m6, kept — no after-commit callback on the command context).
 - `iap.discard_parked` (GM, `POST /gm/v1/players/{playerId}/iap/parked/discard`, body `{parkedId, reason}`, typed confirm,
   permission `purchase.discard` — Administrator template yes, EconomyOperator no): removes the entry after a refund in the store
   console, grants nothing, audited with `before` = the entry. Unknown id → `PARKED_PURCHASE_NOT_FOUND` (12005). No GM console page.
@@ -82,8 +90,9 @@ package and `GameServerFrameworkVersion` (`0.7.0`), the SDK's C# 9 / netstandard
   `inventory`, `iap` + the declared reads, state before the purchase), `PurchaseCount(store, productId)` (counted from slice 023 on),
   `NewSeed` (own namespace). Runs after the claim; never for `ALREADY_GRANTED` or a replay. Its grants are granted or parked.
 - The `iap.purchase` descriptor is built per module instance (Reads = declared reads). Unknown read → the usual startup line.
-  Invalid output (empty, null element, unknown resource, quantity outside 1..`maxQuantity`) → `InvalidOperationException` naming the
-  resolver → `INTERNAL`, nothing committed, claim free.
+  Invalid output (empty, more than `IapGrantRequest.MaxGrants` = 32 grants, null element, unknown resource, quantity below 1, or the
+  quantities of one resource adding up to more than its `maxQuantity`) → `InvalidOperationException` naming the resolver →
+  `INTERNAL`, nothing committed, claim free (review r1 M1, m3).
 
 ## FG-041 — claim owner and account binding (US6)
 
@@ -93,7 +102,8 @@ package and `GameServerFrameworkVersion` (`0.7.0`), the SDK's C# 9 / netstandard
   resend: no new route. SDK `IapPurchases.GrantedTo(result)`.
 - `Iap:AccountBinding` = `Off` (default) | `IfPresent` (case ignored; anything else → one startup line). With `IfPresent`, a
   purchase whose store account token (Google `obfuscatedExternalAccountId`, Apple `appAccountToken`, fake `bound:{token}:{ref}`)
-  differs from `IapAccountToken.For(player)` → `PURCHASE_ACCOUNT_MISMATCH` (12006, HTTP 200) before the claim. SDK
+  differs from `IapAccountToken.For(player)` → `PURCHASE_ACCOUNT_MISMATCH` (12006, HTTP 200) before the claim; an actor with an empty
+  player id matches no token (mismatch, not `INTERNAL`; review r1 m5). SDK
   `IapPurchases.AccountToken(playerId)`: same UUID (vector `p_vector` → `ca2578f0-99bc-8e7a-9bb4-6d8ae52eeaa2`).
 - Out of scope (PCR iap): moving a claim between accounts (slice K), subscriptions, server acknowledge, `Required` binding.
 
@@ -101,7 +111,7 @@ package and `GameServerFrameworkVersion` (`0.7.0`), the SDK's C# 9 / netstandard
 
 | Id | Change | Who is affected | How it surfaces | Fix |
 | --- | --- | --- | --- | --- |
-| BC-1 | A paid purchase that does not fit answers `PURCHASE_PARKED` (committed, receipt) instead of `QUANTITY_LIMIT_EXCEEDED`; the claim is kept, so a resend is a replay / `ALREADY_GRANTED` (FR-001..FR-005) | Clients and tests expecting the rejection; flows that resend the same request id after making room | `PURCHASE_PARKED` instead of `QUANTITY_LIMIT_EXCEEDED`; a resend after making room replays `PURCHASE_PARKED` (same request id) or answers `ALREADY_GRANTED` (new id) instead of granting | Acknowledge on `PURCHASE_PARKED` (`IapPurchases.ShouldAcknowledge`), show "waiting for space" from section `iap`, call `iap.deliver_parked` after room is made |
+| BC-1 | A paid purchase that does not fit answers `PURCHASE_PARKED` (committed, receipt) instead of `QUANTITY_LIMIT_EXCEEDED`; the claim is kept, so a resend is a replay / `ALREADY_GRANTED` (FR-001..FR-005) | Clients and tests expecting the rejection; flows that resend the same request id after making room | `PURCHASE_PARKED` instead of `QUANTITY_LIMIT_EXCEEDED`; a resend after making room replays `PURCHASE_PARKED` (same request id) or answers `ALREADY_GRANTED` (new id) instead of granting | Ship the client that acknowledges on `PURCHASE_PARKED` (`IapPurchases.ShouldAcknowledge`), shows "waiting for space" from section `iap` and calls `iap.deliver_parked` after room is made, and raise the minimum client version to it **before** the 023 server serves (checklist step 0) |
 | BC-2 | A verified product missing from `iap.json` answers `PRODUCT_NOT_CONFIGURED` (12004) instead of `INVALID_RECEIPT` (FR-009) | Clients and tests matching `INVALID_RECEIPT` for that case | New code; same "not committed, do not acknowledge" | Match the new code (same handling) |
 | BC-3 | `iap.purchase` Touches `iap`; new aggregate/collection `pa_iap`; new section `iap` in snapshots and command updates (FR-002, FR-012) | Couchbase deployments; clients that list sections | A Beta/Uat/Live instance without `pa_iap` exits 1 before listening; a client sees section `iap` | Run `--provision` before the new build serves; regenerate the client's framework code (WireGen) |
 | BC-4 | `FakeStoreReceiptVerifier` constructor internal (FR-023) | Code that built a fake verifier | Compile error | Resolve `IStoreReceiptVerifiers` |
@@ -113,13 +123,34 @@ Additive (no break): `IStoreReceiptVerifiers`, `IapVerification`, `IapOptions.Us
 `IIapGrantResolver` / `IapGrantRequest` / `IIapGrantContext`, `IapPurchaseHandler.Reading`, `IapModuleDefinition.Describe(reads)`,
 `IapAccountBinding`, `IapPurchaseSettings`, `IapAccountToken`, `IapGrantedTo`, `VerifiedPurchase.AccountToken`,
 `ClaimOwner` / `TryClaimWithOwnerAsync`, kit `SeedClaim(…, playerId)`, `EconomyOperations.Fits` / `ClaimExternalAsync`,
-`DeploymentChecks.AddSecretFileErrors`, `IIapReporter`, `IapMetrics`, routes `iap.deliver_parked` / `iap.discard_parked`, permission
+`DeploymentChecks.AddSecretFileErrors`, `ResourceReferences.TryGetMaxQuantity`, `IapGrantRequest.MaxGrants`, `IIapReporter` (its
+r1 members `PurchaseNeverFits` / `ParkedNeverFits` have empty default bodies), `IapMetrics` (counters `iap_parking_full_total`,
+`iap_purchase_never_fits_total`, `iap_parked_never_fits_total`), routes `iap.deliver_parked` / `iap.discard_parked`, permission
 `purchase.discard`, codes 12003–12006, SDK `IapPurchases` and four `ErrorCodes` constants.
 
 ## zh-pvp migration checklist
 
 Read against `deadgate-server` `103a88a` (no edit there).
 
+0. **Rollout order: the client first (BC-1, review r1 M2).** A client that acknowledges only on `OK` / `ALREADY_GRANTED` (the
+   stage-2 rule written in zh-pvp `docs/KNOWN_LIMITATIONS.md:17`) does not acknowledge `PURCHASE_PARKED`: Google refunds the purchase
+   after 3 days, the parked entry stays (delivery does not check refunds, see "Known limitation" below), and a later client delivers
+   goods that were refunded. So, **before the 023 server serves** Beta / Uat / Live:
+   1. Ship the client build that acknowledges exactly when `IapPurchases.ShouldAcknowledge(result)` and calls `iap.deliver_parked`
+      after a redeem or when section `iap` has parked entries. It can ship ahead of the server: a pre-023 server never sends section
+      `iap` and never answers `PURCHASE_PARKED`, so the deliver route is not called against it.
+   2. Raise the minimum client version to that build for every platform with the framework gate: GM
+      `PUT /gm/v1/ops/gate/min-client-version` (`gm.ops_gate_min_client_version`, permission `ops.maintenance`, body
+      `{platform, minVersion, updateUrl, reason}`, audited `ops.gate.min_client_version`; document `gate/gate`
+      `minClientVersions[platform]`). The gate middleware then answers older clients 426 `UPDATE_REQUIRED` on every Player API and
+      login, from their `X-Platform` + `X-Client-Version` headers (PCR platform §15; a request without `X-Platform` is not checked —
+      the SDK always sends it). An old client blocked by the gate never sends the purchase, so its unacknowledged purchases stay in
+      the store queue until the player updates (or Google refunds them after 3 days with nothing granted or parked).
+   3. Then deploy the 023 server (after `--provision`, step 1).
+
+   Today (`103a88a`) stage 2 has not shipped (`KNOWN_LIMITATIONS.md:13`: the client still grants locally and never calls
+   `iap.purchase`): build stage 2 on the 023 rule from the start; step 0.2 is needed only if a stage-2 build with the old rule
+   reached players.
 1. **Provision `pa_iap` (BC-3).** Each Beta / Uat / Live deploy already runs the provisioning job with the new image before the
    container swap (`docs/DEVOPS_CONTAINER.md` §5, `--provision`, exit 0 = schema complete). Nothing to add to the command: the
    new collection comes from the module registry. Dev creates it at start (`Couchbase:ProvisionOnStartup`). Do it **before** the new
@@ -197,6 +228,11 @@ Read against `deadgate-server` `103a88a` (no edit there).
 - The account token is a version-8 UUID (RFC 9562); Apple's acceptance is part of V32.
 - `IapModuleOptions.UseGrantResolver` also refuses reads that `iap.purchase` touches, empty and repeated ids.
 - Resolver tests live in `SampleGame.Tests` (the TestKit test project references no IAP or sample module); no TestKit change.
+- Review r1 m6 not changed: `iap.deliver_parked` reports a kept entry in every attempt (a write-conflict retry reports twice). The
+  command context has no after-commit callback, and the route's after-execute hook sees only the wire result, runs only over HTTP and
+  also for replays; moving the report there would need a platform hook (out of scope).
+- Review r1 M1 delivery reports: one Warning and one counter increment per never-fitting entry per delivery run (the log names the
+  entry), not one per run for all entries.
 
 ## Verification
 
@@ -217,9 +253,20 @@ Read against `deadgate-server` `103a88a` (no edit there).
 | V31 | Real Google OAuth with a real key file | Staging-like host with `Iap:UseFakeVerifier=false`, the real `PackageName`, then in turn `Iap__Google__ServiceAccountJson` = `sa.json` text, = `base64 -w0 sa.json`, `Iap__Google__ServiceAccountJsonFile` = mounted path, and zh-pvp's alias; buy a license-test product | each way: host starts, the purchase verifies (`OK`), no `STORE_UNAVAILABLE` |
 | V32 | Account token field names and presence | A real Google purchase started with `SetObfuscatedAccountId(IapPurchases.AccountToken(id))`; a real Apple purchase with `appAccountToken`; read `purchases.products.get` v3 and `JWSTransactionDecodedPayload` | `obfuscatedExternalAccountId` / `appAccountToken` present with the token (Apple accepts the version-8 UUID); `Iap__AccountBinding=IfPresent` → `OK` for the owner, `PURCHASE_ACCOUNT_MISMATCH` for another account |
 
+## Known limitation: parked entries are not re-checked against refunds
+
+`iap.deliver_parked` does not ask the store whether a parked purchase is still valid: a purchase refunded after it was parked
+(Google's automatic refund of an unacknowledged purchase after 3 days, or a manual refund) is still delivered once the player makes
+room. There is no RTDN / Voided Purchases yet (IAP-03). Support matches parked entries with refunds by `orderId` (each entry keeps the
+`orderId` and the `transactionId` of its `payment` record) and removes them with GM `iap.discard_parked`. The rollout order above
+(step 0) keeps old clients from creating unacknowledged parked purchases. Also in PCR iap ("Giới hạn đã biết").
+
 ## Known before the tag / follow-ups
 
 - T063 tech-lead review (owner).
+- A per-product `whenFull` choice (park / reject / clamp) for products that should not be parked (Remove Ads); today every over-cap
+  purchase is parked [DEFAULT] and a purchase that could never fit is rejected (review r1 M1). Not built: no owner decision yet.
+- Re-checking parked entries against store refunds at delivery (needs IAP-03 notifications).
 - A GM console page for parked purchases (API + OpenAPI only).
 - A platform report line for binder conversion errors of module options (today an `InvalidOperationException` escapes; IAP works
   around it for `Iap:AccountBinding` only).

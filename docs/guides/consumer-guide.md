@@ -2408,7 +2408,7 @@ answer (`OK`, `PURCHASE_PARKED`) and for `ALREADY_GRANTED`, false for every reje
 | `OK` | acknowledge / finish; the goods are in `wallet` / `inventory` |
 | `PURCHASE_PARKED` (committed) | acknowledge / finish; show "waiting for space" from section `iap` (`FrameworkSections.Iap`); after the player makes room, send `FrameworkRoutes.IapDeliverParked` (empty `IapDeliverParkedRequest`) |
 | `ALREADY_GRANTED` | acknowledge / finish (the claim was kept earlier). `IapPurchases.GrantedTo(result)`: `this_player` = a restore or store re-delivery of this player (nothing to show); `other_player` = another account holds it (show the support path); null = unknown |
-| `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full), `PURCHASE_ACCOUNT_MISMATCH` | do **not** acknowledge; the store presents the purchase again |
+| `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full, or grants that could never fit), `PURCHASE_ACCOUNT_MISMATCH` | do **not** acknowledge; the store presents the purchase again (or refunds it) |
 | thrown `STORE_UNAVAILABLE` or an unknown outcome (`NETWORK_ERROR`, `COMMIT_UNKNOWN_RETRY`, …) | do **not** acknowledge; resend the pending command with the same request id (section 13.5) |
 
 A parked purchase is never delivered automatically. Keep UX rules that avoid parking (for example hide "Remove Ads" once owned); a
@@ -2469,7 +2469,8 @@ This example is compiled and run as written in `tests/SampleGame.Tests/IapGrantR
 (`GuideStageGrantResolver`); `StageGrantResolver.cs` next to it is the same rule with a test probe, used over HTTP. The resolver is created
 from DI for every attempt, reads `wallet`, `inventory`, `iap` and the declared aggregates (read-only: no write, claim or outbox),
 runs after the claim (never for `ALREADY_GRANTED` or a replay), and its grants are granted or parked like catalog grants. Return null
-for the catalog grants; an empty list, an unknown resource or a quantity outside 1..`maxQuantity` fails the purchase with `INTERNAL`
+for the catalog grants; an empty list, more than `IapGrantRequest.MaxGrants` (32) grants, an unknown resource, a quantity below 1, or
+quantities of one resource adding up to more than its `maxQuantity` (such a purchase could never be delivered) fails the purchase with `INTERNAL`
 and commits nothing. `PurchaseCount` counts purchases from slice 023 on: players who bought before the upgrade get a first-time bonus
 once more. Test it with `CommandContextDouble.Create("iap.purchase", …, new IapModule(o => o.UseGrantResolver<T>(…)))` and `Seed`
 (`tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs`). Do not use `ReplaceHandler` for this: it keeps the descriptor, so the
