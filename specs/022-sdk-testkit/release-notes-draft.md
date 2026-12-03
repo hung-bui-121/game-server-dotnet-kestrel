@@ -260,13 +260,13 @@ results here.
 
 | Item | Result (2026-12-03) |
 | --- | --- |
-| Release build `--no-incremental` (after review r1, `c406f8c`) | 0 warnings, 0 errors |
-| Full suite, in-memory (after review r1) | 3523 total, 3390 passed, 0 failed, 133 skipped (before r1: 3484 / 3351 / 133; baseline 3370 / 3237 / 133) |
-| Full suite, `GAMESERVER_TEST_STORE=File` (after review r1) | 3523 total, 3390 passed, 0 failed, 133 skipped |
+| Release build `--no-incremental` (after review r2, `9da69b7`) | 0 warnings, 0 errors |
+| Full suite, in-memory (after review r2) | 3533 total, 3400 passed, 0 failed, 133 skipped (after r1: 3523 / 3390; before r1: 3484 / 3351; baseline 3370 / 3237; 133 skipped throughout) |
+| Full suite, `GAMESERVER_TEST_STORE=File` (after review r2) | 3533 total, 3400 passed, 0 failed, 133 skipped |
 | `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests (before r1, `b7d0df4`) | 99 / 99 passed; not re-run after r1 (no script or architecture input changed; the regular Architecture.Tests run 99 / 89 / 10) |
-| Unity-define compile check of the changed Unity files (C# 9, netstandard2.1, `UNITY_5_3_OR_NEWER`, stub `UnityEngine`) | OK (phase 3, re-run after review r1; not part of the suite) |
+| Unity-define compile check of the changed Unity files (C# 9, netstandard2.1, `UNITY_5_3_OR_NEWER`, stub `UnityEngine`) | OK (phase 3, re-run after review r1 and r2; not part of the suite) |
 
-## Review r1 (2026-12-03, CONDITIONAL → fixed in `401716a`, `c406f8c`)
+## Review r1 and r2 (2026-12-03, both CONDITIONAL → fixed in `401716a`, `c406f8c`, `9da69b7`)
 
 | Finding | Fix |
 | --- | --- |
@@ -280,6 +280,10 @@ results here.
 | m5 "exactly the factory's exception message" | "the message passed to the `ArgumentException`" |
 | m6 second half of an interleaved read | rechecks open / unavailable; test |
 | m7 release draft counts and example | 21 test files; `STORE_UNAVAILABLE` login example dropped |
+| r2 C1 the resend path started certain | `ResendPendingAsync` and a caller-owned id still pending start uncertain (`9da69b7`); BC-5 extended |
+| r2 m1 `Committed` false after an uncertain attempt | `CommandResult<T>.EarlierAttemptMayHaveCommitted` |
+| r2 m2 cancellation after the first attempt | `SendCommandAsync` XML: unknown outcome, resend the pending entry |
+| r2 m3 code-set discovery scanned test assemblies | skips `*.Tests` and `GameServer.Tests.Shared` |
 | m8 guard list hand-written; committable "not committed" codes | code sets discovered by reflection (+ non-vacuous check); `AGGREGATE_TOO_LARGE` / `COMMAND_OUTPUT_TOO_LARGE` refused at commit (BC-6) |
 
 ### VERIFY on Couchbase (round gate, T062 — not run: no Couchbase or Docker on the build machine)

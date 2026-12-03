@@ -305,3 +305,5 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   pending entry (same id), never a new id.
 - [x] m3 `LoginCommitSemanticsTests.FrameworkCodeSets` skips assemblies named `*.Tests` and `GameServer.Tests.Shared`; the presence
   check of the five framework sets stays.
+- [x] Review r2 verification: Release `--no-incremental` build 0 warnings / 0 errors at `9da69b7`; full suite in-memory 3533 / 3400
+  passed / 0 failed / 133 skipped, File 3533 / 3400 / 0 / 133 (first run each); Unity-define compile check OK. No flaky test.
