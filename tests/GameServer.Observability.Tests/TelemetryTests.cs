@@ -22,8 +22,10 @@ public sealed class TelemetryTests
         var requestId = Guid.NewGuid().ToString("D");
         await player.CommandAsync(GameServer.Modules.Economy.CheatModule.GrantRoute, new GameServer.Modules.Economy.Protocol.V1.CheatGrantRequest { Resource = "gold", Quantity = 7 }, requestId);
 
+        // The runner's span stops before the response; the server request span may stop after the client has it (021 review r2).
         var command = observed.Activities.Single(a => a.DisplayName == "command cheat.grant");
-        var http = observed.Activities.Single(a => a.TraceId == command.TraceId && a.Source.Name == "Microsoft.AspNetCore");
+        var activities = await observed.ActivitiesOnceAsync(a => a.TraceId == command.TraceId && a.Source.Name == "Microsoft.AspNetCore");
+        var http = activities.Single(a => a.TraceId == command.TraceId && a.Source.Name == "Microsoft.AspNetCore");
         command.ParentSpanId.ShouldBe(http.SpanId);
         http.GetTagItem("gs.request_id").ShouldBe(requestId);
         command.GetTagItem("gs.request_id").ShouldBe(requestId);
@@ -49,30 +51,33 @@ public sealed class TelemetryTests
         platform.AggregateReadFailed("wallet", "unreadable");
         platform.CommandOutputTooLarge("test.command", "result");
 
-        observed.Host.Services.GetRequiredService<MeterProvider>().ForceFlush().ShouldBeTrue();
-        var names = observed.Metrics.Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
-        foreach (var expected in new[]
-                 {
-                     "txn_attempts_total", "txn_duration_seconds", "receipt_size_bytes", "aggregate_size_bytes",
-                     "command_results_total", "http_errors_total", "config_version_info", "client_config_version_info",
-                     "config_compression_skipped_total", "login_total",
-                     "account_creations_total", "account_initializer_failures_total", "aggregate_read_failures_total",
-                     "command_output_too_large_total",
-                     "http.server.request.duration", "log_sink_errors_total", "log_dropped_total",
-                 })
+        string[] expectedNames =
+        [
+            "txn_attempts_total", "txn_duration_seconds", "receipt_size_bytes", "aggregate_size_bytes",
+            "command_results_total", "http_errors_total", "config_version_info", "client_config_version_info",
+            "config_compression_skipped_total", "login_total",
+            "account_creations_total", "account_initializer_failures_total", "aggregate_read_failures_total",
+            "command_output_too_large_total",
+            "http.server.request.duration", "log_sink_errors_total", "log_dropped_total",
+        ];
+
+        // http.server.request.duration is recorded when the response completes, which may follow the client's read (021 review r2).
+        var metrics = await observed.FlushMetricsAsync(expectedNames);
+        var names = metrics.Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var expected in expectedNames)
         {
             names.ShouldContain(expected);
         }
 
         // FR-044 (slice 015 T037): config_version_info keeps the server version; the client version has its own gauge.
         var config = observed.Host.Services.GetRequiredService<GameServer.Config.IGameConfig>();
-        Tag(observed.Metrics.Last(m => m.Name == "config_version_info").MetricPoints.Single(), "version").ShouldBe(config.ConfigVersion);
-        Tag(observed.Metrics.Last(m => m.Name == "client_config_version_info").MetricPoints.Single(), "version").ShouldBe(config.ClientConfigVersion);
+        Tag(metrics.Last(m => m.Name == "config_version_info").MetricPoints.Single(), "version").ShouldBe(config.ConfigVersion);
+        Tag(metrics.Last(m => m.Name == "client_config_version_info").MetricPoints.Single(), "version").ShouldBe(config.ClientConfigVersion);
 
-        var results = observed.Metrics.Last(m => m.Name == "command_results_total");
+        var results = metrics.Last(m => m.Name == "command_results_total");
         results.MetricPoints.ShouldContain(p => Tag(p, "operation") == "cheat.grant" && Tag(p, "code") == "OK");
 
-        var tagKeys = observed.Metrics.SelectMany(m => m.MetricPoints).SelectMany(Tags).Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var tagKeys = metrics.SelectMany(m => m.MetricPoints).SelectMany(Tags).Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var forbidden in new[] { "playerId", "player_id", "requestId", "request_id", "gs.player_id", "gs.request_id" })
         {
             tagKeys.ShouldNotContain(forbidden);

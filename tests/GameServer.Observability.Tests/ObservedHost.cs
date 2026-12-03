@@ -29,24 +29,75 @@ public sealed class ObservedHost : IAsyncDisposable
     public const string Pepper = "pepper-SECRET-9f3a71";
     public const string StaffPassword = "staff-PASSWORD-77e1";
 
-    private readonly TempLogDirectory? _ownedLogDirectory;
+    /// <summary>
+    /// How long a test waits for telemetry recorded after the response reached the client: ASP.NET Core stops the server
+    /// request activity and records <c>http.server.request.duration</c> once the response is complete (021 review r2).
+    /// </summary>
+    private static readonly TimeSpan CaptureWait = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan CapturePoll = TimeSpan.FromMilliseconds(20);
 
-    private ObservedHost(TestHost host, string logDirectory, TempLogDirectory? ownedLogDirectory, List<Activity> activities, List<MetricSnapshot> metrics)
+    private readonly TempLogDirectory? _ownedLogDirectory;
+    private readonly TelemetryCapture<Activity> _activities;
+    private readonly TelemetryCapture<MetricSnapshot> _metrics;
+
+    private ObservedHost(
+        TestHost host, string logDirectory, TempLogDirectory? ownedLogDirectory, TelemetryCapture<Activity> activities, TelemetryCapture<MetricSnapshot> metrics)
     {
         Host = host;
         LogDirectory = logDirectory;
         _ownedLogDirectory = ownedLogDirectory;
-        Activities = activities;
-        Metrics = metrics;
+        _activities = activities;
+        _metrics = metrics;
     }
 
     public TestHost Host { get; }
 
     public string LogDirectory { get; }
 
-    public List<Activity> Activities { get; }
+    /// <summary>The spans exported so far (a snapshot).</summary>
+    public IReadOnlyList<Activity> Activities => _activities.Snapshot();
 
-    public List<MetricSnapshot> Metrics { get; }
+    /// <summary>The metric snapshots exported so far (a snapshot).</summary>
+    public IReadOnlyList<MetricSnapshot> Metrics => _metrics.Snapshot();
+
+    /// <summary>The exported spans once one matches <paramref name="match"/>, or after <see cref="CaptureWait"/> (the caller asserts).</summary>
+    public async Task<IReadOnlyList<Activity>> ActivitiesOnceAsync(Func<Activity, bool> match)
+    {
+        var waited = Stopwatch.StartNew();
+        var activities = _activities.Snapshot();
+        while (!activities.Any(match) && waited.Elapsed < CaptureWait)
+        {
+            await Task.Delay(CapturePoll);
+            activities = _activities.Snapshot();
+        }
+
+        return activities;
+    }
+
+    /// <summary>
+    /// Flushes the meter provider until every metric in <paramref name="names"/> was exported, or for <see cref="CaptureWait"/>,
+    /// and returns the exported snapshots (the caller asserts).
+    /// </summary>
+    public async Task<IReadOnlyList<MetricSnapshot>> FlushMetricsAsync(IReadOnlyCollection<string> names)
+    {
+        var provider = Host.Services.GetRequiredService<MeterProvider>();
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            if (!provider.ForceFlush())
+            {
+                throw new InvalidOperationException("ObservedHost: the meter provider did not flush; the exported metrics would be incomplete.");
+            }
+
+            var metrics = _metrics.Snapshot();
+            if (names.All(name => metrics.Any(m => m.Name == name)) || waited.Elapsed >= CaptureWait)
+            {
+                return metrics;
+            }
+
+            await Task.Delay(CapturePoll);
+        }
+    }
 
     public static async Task<ObservedHost> StartAsync(
         string? logDirectory = null,
@@ -57,8 +108,8 @@ public sealed class ObservedHost : IAsyncDisposable
     {
         var owned = logDirectory is null ? new TempLogDirectory() : null;
         logDirectory ??= owned!.Path;
-        var activities = new List<Activity>();
-        var metrics = new List<MetricSnapshot>();
+        var activities = new TelemetryCapture<Activity>();
+        var metrics = new TelemetryCapture<MetricSnapshot>();
         TestHost host;
         try
         {
@@ -77,8 +128,8 @@ public sealed class ObservedHost : IAsyncDisposable
         string logDirectory,
         Action<Dictionary<string, string?>>? settings,
         Action<WebApplication>? beforeUseGameServer,
-        List<Activity> activities,
-        List<MetricSnapshot> metrics,
+        TelemetryCapture<Activity> activities,
+        TelemetryCapture<MetricSnapshot> metrics,
         Action<GameServerBuilder>? extra,
         Action<IServiceCollection>? services) =>
         SampleTestHost.StartAsync(
