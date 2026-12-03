@@ -701,7 +701,35 @@ Contract: `docs/pcr/platform.md` §13.
 
 Each game module picks its own sub-range inside 50000–89999 (the fixture: 50000–50099). The framework never puts a code
 in the game band (architecture test), so a framework bump cannot collide with game codes. Overlapping ranges or duplicate
-names/numbers between registered modules fail startup. From `tests/ConsumerFixture/src/Fixture.Game/FixtureModuleDefinition.cs`:
+names/numbers between registered modules fail startup.
+
+**What a code says about a commit (slice 022, FG-034).** SDK `ErrorCodes.IsDefinitelyNotCommitted(code)` /
+`GameServerError.IsDefinitelyNotCommitted` is `true` only for codes whose server paths answer an attempt before or instead of any
+commit for it; every other code (including one a newer server adds) is unknown. It describes **this attempt**: an earlier
+attempt with the same request id may have committed (a retried deletion answered `ACCOUNT_DELETED`).
+
+| Framework code | HTTP | Retryable | Committed by this attempt |
+| --- | --- | --- | --- |
+| `OK` | 200 | — | yes |
+| `BAD_REQUEST`, `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE` | 400, 401, 403, 404, 405, 413, 415 | no | no |
+| `RATE_LIMITED` | 429 | yes | no |
+| `MAINTENANCE`, `UPDATE_REQUIRED` | 503, 426 | yes (SDK raises the event, no retry), no | no |
+| `IDEMPOTENCY_PAYLOAD_MISMATCH` | 409 | no | no (the first use of the id may have) |
+| `CONCURRENT_UPDATE` | 409 | yes | no (login: the identity mapping may exist, a retry reuses it) |
+| `ACCOUNT_SUSPENDED`, `ACCOUNT_DELETED`, `SESSION_REPLACED`, `IDENTITY_CONFLICT`, `SWITCH_ACCOUNT`, `CSRF_FAILED` | 403, 401, 401, 409, 409, 403 | no | no |
+| `IDENTITY_PROOF_INVALID`, `PROVIDER_UNAVAILABLE` (identity) | 401, 503 | no, yes | no |
+| `STORE_UNAVAILABLE` (iap) | 503 | yes | no (receipt verification runs before the command) |
+| `AGGREGATE_VERSION_AHEAD`, `AGGREGATE_UNREADABLE` | 503, 500 | yes, no | no (refused before the handler) |
+| `AGGREGATE_TOO_LARGE`, `COMMAND_OUTPUT_TOO_LARGE` | 200 (business) | no | no |
+| `COMMIT_UNKNOWN_RETRY` | 503 | yes | **unknown** |
+| `INTERNAL` | 500 | no | **unknown** (a failure after the commit) |
+| `REQUEST_TIMEOUT` | 503 | yes | **unknown** |
+| `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | — | — | **unknown** |
+
+Commands are deduplicated by request id, so the SDK retries every retryable code with the same bytes; the column matters for
+logins (not deduplicated, section 13.1) and for a game's own retry decisions. A game's business codes (HTTP 200) never commit.
+
+From `tests/ConsumerFixture/src/Fixture.Game/FixtureModuleDefinition.cs`:
 
 ```csharp
 /// <summary>Game error codes: the first block of the game band (50000–89999).</summary>
@@ -1538,7 +1566,28 @@ server checks), and must not keep tokens of earlier logins (they are refused). L
 
 A section the server cannot read is left out and listed (section 13.3). Login store failures answer typed codes instead of
 500 (016/BC-10): an ambiguous commit `COMMIT_UNKNOWN_RETRY` (503, retryable), an expired transaction or three lost insert races
-`CONCURRENT_UPDATE` (409, retryable). The SDK never retries a login after an unknown outcome; the game shows a retry.
+`CONCURRENT_UPDATE` (409, retryable).
+
+**What a failed login wrote (slice 022, FG-034)** — the same table as PCR identity and PCR unity-sdk. The identity mapping is
+written outside and before the profile transaction (guest: a KV insert on the first login; provider: its own claim
+transaction), so it exists after every failed first login past that step; the next login reuses it. Which failures keep
+`is_new_player = true` for the retry: every "nothing" and "only the mapping" row; after `COMMIT_UNKNOWN_RETRY`, `INTERNAL`,
+`REQUEST_TIMEOUT` or no answer the creation may be committed and the retry may answer `false`.
+
+| Code (HTTP) | What the failed login wrote | Retry of a first login | SDK retries the login |
+| --- | --- | --- | --- |
+| `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | nothing (answered before the mapping or right after reading it) | `is_new_player = true` | `RATE_LIMITED` (guest and provider) |
+| `ACCOUNT_SUSPENDED` (403), `ACCOUNT_DELETED` (401), `SWITCH_ACCOUNT` (409) | nothing (before the profile transaction or inside a rolled-back attempt) | — (the account exists) | no |
+| `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) of `profile` | nothing (read before the transaction or inside a rolled-back attempt) | — | no |
+| `CONCURRENT_UPDATE` (409) | **only the mapping** (first login): the profile transaction expired or lost three races, the guest mapping vanished, the provider claim raced or expired | `is_new_player = true` | **guest: yes** (same bytes, `retry_after_ms`, up to `MaxRetries`); provider: no (single-use Play Games codes) |
+| `COMMIT_UNKNOWN_RETRY` (503) | **may have committed** the profile (epoch + 1; first login: account, initializers, receipt) | may be `false` | no |
+| `INTERNAL` (500) | failed transaction or initializer: only the mapping; **after** the profile commit (session write, section read) or an ambiguous/failed provider claim: the profile **may be committed** | may be `false` | no |
+| `REQUEST_TIMEOUT` (503) | **may have committed**: the profile transaction ignores the request token, the session write and the section read take it | may be `false` | no |
+| `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | unknown | may be `false` | no (the game calls again) |
+
+The SDK retries a guest login answered `CONCURRENT_UPDATE` by itself (same bytes, `retry_after_ms`, up to `MaxRetries`);
+it never retries a login after an unknown outcome — the game shows a retry, and may use `ex.Error.IsDefinitelyNotCommitted`
+(section 9) to retry silently when nothing was committed.
 
 ### 13.2 Account initializers
 

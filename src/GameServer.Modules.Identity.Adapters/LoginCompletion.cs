@@ -85,6 +85,13 @@ public sealed class LoginCompletion(
     /// </summary>
     internal Func<string, Task>? AfterMappingRead { get; set; }
 
+    /// <summary>
+    /// Test seam (slice 022 FR-010): awaited after the profile transaction committed and before the session is written, so a test
+    /// can fail the login after the commit (an exception here answers 500 <c>INTERNAL</c> with the epoch already raised). Null in
+    /// production.
+    /// </summary>
+    internal Func<string, Task>? AfterProfileWritten { get; set; }
+
     /// <param name="correlationId">
     /// Correlation id of the login request, stored in the creation receipt of a new account (FG-015); null stores none.
     /// </param>
@@ -108,6 +115,10 @@ public sealed class LoginCompletion(
         var written = await WriteEpochAsync(playerId, mappingKey, correlationId, cancellationToken);
         var updated = written.Profile;
         profiles.Set(playerId, updated);
+        if (AfterProfileWritten is { } committed)
+        {
+            await committed(playerId);
+        }
 
         var (token, expiresAt) = await sessions.CreateAsync(playerId, updated.SessionEpoch, cancellationToken);
         var snapshot = await snapshots.ReadAvailableAsync(playerId, null, cancellationToken);

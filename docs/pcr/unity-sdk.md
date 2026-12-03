@@ -32,9 +32,22 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
 - **Command**: body serialize **một lần**, mọi lần retry gửi lại đúng mảng bytes đó cùng `X-Request-Id` **và cùng token** (đọc một lần
   trước vòng retry) → server replay, một hiệu ứng. Khi server đã trả lời, `SendCommandAsync` **không ném lỗi**: refetch section thất bại
   → `SectionsStale = true`, result không đọc được → `ResultUnreadable = true` (game retry bằng request mới sẽ áp dụng hai lần).
-- **Login không tự retry** khi kết quả không chắc (mất response, timeout, 503): server không khử trùng login và mỗi login thu hồi
-  phiên cũ, một bản trùng đến muộn sẽ làm phiên client đang giữ bị `SESSION_REPLACED`. Chỉ retry `RATE_LIMITED` (server từ chối trước
-  khi xử lý); `NETWORK_ERROR` → game gọi login lại.
+- **Login không tự retry** khi kết quả không chắc (mất response, timeout, 503, 500): server không khử trùng login và mỗi login thu hồi
+  phiên cũ, một bản trùng đến muộn sẽ làm phiên client đang giữ bị `SESSION_REPLACED`. Chỉ retry câu trả lời chứng minh không có gì
+  được commit: `RATE_LIMITED` (guest và provider) và, **chỉ guest login**, 409 `CONCURRENT_UPDATE` (slice 022: đã trả lời nên không
+  có bản trùng muộn, chỉ mapping có thể đã ghi; cùng bytes, `retry_after_ms`, `MaxRetries`, `MaxRetryAfter`). Provider login không
+  retry 409 (code Play Games dùng một lần). `NETWORK_ERROR` → game gọi login lại.
+- **Commit theo mã** (slice 022, FG-034): `ErrorCodes.IsDefinitelyNotCommitted(code)` / `GameServerError.IsDefinitelyNotCommitted`
+  = true chỉ cho mã mà server trả lời lần thử này trước hoặc thay cho mọi commit của nó (allow-list: `BAD_REQUEST`,
+  `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`, `RATE_LIMITED`,
+  `MAINTENANCE`, `UPDATE_REQUIRED`, `IDEMPOTENCY_PAYLOAD_MISMATCH`, `CONCURRENT_UPDATE`, `ACCOUNT_SUSPENDED`, `ACCOUNT_DELETED`,
+  `SESSION_REPLACED`, `IDENTITY_CONFLICT`, `SWITCH_ACCOUNT`, `CSRF_FAILED`, `IDENTITY_PROOF_INVALID`, `PROVIDER_UNAVAILABLE`,
+  `AGGREGATE_VERSION_AHEAD`, `AGGREGATE_UNREADABLE`, `STORE_UNAVAILABLE`, `AGGREGATE_TOO_LARGE`, `COMMAND_OUTPUT_TOO_LARGE`); mọi mã
+  khác (`OK`, `COMMIT_UNKNOWN_RETRY`, `INTERNAL`, `REQUEST_TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`, mã lạ) = không rõ (false). Nói
+  về **lần thử này**: lần thử trước cùng request id có thể đã commit. Hằng mới: `Internal`, `Forbidden`, `NotFound`,
+  `MethodNotAllowed`, `PayloadTooLarge`, `UnsupportedMediaType`, `IdempotencyPayloadMismatch`, `CsrfFailed`, `StoreUnavailable`,
+  `AggregateTooLarge`; mọi hằng có XML doc (HTTP, retryable, nghĩa commit). Test guard: mọi mã của `CoreErrorCodes` và mọi mã
+  non-200 của Identity, Iap, Economy, Gm nằm trong allow-list hoặc danh sách "có thể đã commit" của SDK.
 - **Retry** (request idempotent, mặc định 4 lần sau lần đầu): lỗi mạng/không có response, mã `retryable` (`COMMIT_UNKNOWN_RETRY`,
   `CONCURRENT_UPDATE`, `RATE_LIMITED`, `REQUEST_TIMEOUT`), response không phải Protobuf của server (200 HTML của proxy/captive portal,
   502/503/504). Chờ `max(200 ms × 2^n ≤ 5 s ± 20 %, retryAfterMs)`; `retryAfterMs` > `MaxRetryAfter` (30 s) → kết thúc ngay, game
@@ -214,6 +227,19 @@ và config của consumer fixture trong mọi build framework, nên gói và cli
 
 - `LoginResponse.IsNewPlayer` (field 8, member sinh): `true` chỉ khi login này tạo player; retry của login đầu bị mất response trả
   `false` (server đã commit). Với server trước 016 luôn `false`. Chỉ để hiển thị.
+- **Login thất bại: đã ghi gì** (slice 022, FG-034; cùng bảng với PCR identity và consumer guide §13.1). Mapping identity được ghi
+  ngoài và trước transaction profile, nên tồn tại sau mọi login đầu thất bại sau bước đó (login sau dùng lại nó):
+
+  | Mã (HTTP) | Login đã ghi gì | Retry của login đầu | SDK tự retry login |
+  | --- | --- | --- | --- |
+  | `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | không gì (trả lời trước mapping hoặc ngay sau khi đọc mapping) | `is_new_player = true` | `RATE_LIMITED` (guest và provider) |
+  | `ACCOUNT_SUSPENDED` (403), `ACCOUNT_DELETED` (401), `SWITCH_ACCOUNT` (409) | không gì (trước transaction profile hoặc trong attempt bị rollback) | — (tài khoản đã có) | không |
+  | `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) của `profile` | không gì (đọc trước transaction hoặc load trong attempt bị rollback) | — | không |
+  | `CONCURRENT_UPDATE` (409) | **chỉ mapping** (login đầu): transaction profile hết hạn hoặc thua 3 vòng race, mapping guest biến mất, claim provider đua/hết hạn | `is_new_player = true` | **guest: có** (cùng bytes, `retry_after_ms`, tối đa `MaxRetries`); provider: không (code Play Games dùng một lần) |
+  | `COMMIT_UNKNOWN_RETRY` (503) | **có thể đã commit** profile (epoch + 1; login đầu: tạo tài khoản, initializer, receipt) | có thể `false` | không |
+  | `INTERNAL` (500) | transaction fail hoặc initializer lỗi: chỉ mapping; **sau** commit profile (ghi session, đọc section) hoặc claim provider mơ hồ/lỗi: profile **có thể đã commit** | có thể `false` | không |
+  | `REQUEST_TIMEOUT` (503) | **có thể đã commit**: transaction profile không nhận token của request, ghi session và đọc section thì có | có thể `false` | không |
+  | `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | không rõ | có thể `false` | không (game gọi lại) |
 - **Login sections là một snapshot đầy đủ**: mọi section client-visible kèm `rev`; client boot trên đó, không cần gọi snapshot
   thứ hai (FG-013). Section server không đọc được bị bỏ và liệt kê (dưới).
 

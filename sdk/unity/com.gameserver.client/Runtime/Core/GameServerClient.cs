@@ -129,9 +129,17 @@ namespace GameServer.Client
 
             /// <summary>
             /// Login is not deduplicated by the server and every login revokes older sessions: retry only answers that
-            /// prove the server did not process it (RATE_LIMITED), never a lost or ambiguous attempt (review M1).
+            /// prove the server did not process it (RATE_LIMITED), never a lost or ambiguous attempt (review M1). Provider login:
+            /// its proof may be a single-use code, so nothing else is retried.
             /// </summary>
             RejectedOnly,
+
+            /// <summary>
+            /// Guest login (slice 022 FR-013): <see cref="RejectedOnly"/> plus CONCURRENT_UPDATE. An answered 409 has no late duplicate
+            /// that could revoke the kept session, and it committed nothing but the identity mapping (a retry reuses it), so a retried
+            /// first login still reports <c>IsNewPlayer = true</c>. Never a lost, ambiguous or failed attempt.
+            /// </summary>
+            GuestLogin,
         }
 
         /// <summary>The token was revoked by a newer login elsewhere (IDN-10). The SDK cleared it and will not log in again.</summary>
@@ -188,6 +196,10 @@ namespace GameServer.Client
         /// <summary>
         /// Guest login (IDN-01): stores the token and the returned sections. Not retried after a lost or ambiguous attempt
         /// (a late duplicate would revoke the session the client keeps); on <c>NETWORK_ERROR</c> the game calls it again.
+        /// <c>RATE_LIMITED</c> and <c>CONCURRENT_UPDATE</c> (nothing committed but the identity mapping) are retried with the same bytes
+        /// after <c>retry_after_ms</c>, up to <c>MaxRetries</c> and only when the delay is within <c>MaxRetryAfter</c>.
+        /// <c>COMMIT_UNKNOWN_RETRY</c>, <c>INTERNAL</c> and <c>REQUEST_TIMEOUT</c> may have committed the login (a retried first login
+        /// can then answer <c>IsNewPlayer = false</c>); <see cref="GameServerError.IsDefinitelyNotCommitted"/> tells them apart.
         /// The sections are applied as one batch before the first <see cref="SectionStore"/> event (FG-033): a section the store
         /// held and the login does not carry raises <see cref="SectionStore.SectionChanged"/> as removed, then
         /// <see cref="SectionStore.SectionsReset"/> runs once. A failed login changes no section and raises nothing.
@@ -195,7 +207,7 @@ namespace GameServer.Client
         public async Task<LoginResponse> LoginGuestAsync(string localId, byte[] secret, CancellationToken cancellationToken = default)
         {
             var request = new GuestLoginRequest { LocalId = localId, Secret = ByteString.CopyFrom(secret) };
-            var response = await SendAsync("POST", LoginRoute, request.ToByteArray(), null, RetryMode.RejectedOnly, LoginResponse.Parser, r => r.ServerTimeUtcMs, NewRequestId(), cancellationToken);
+            var response = await SendAsync("POST", LoginRoute, request.ToByteArray(), null, RetryMode.GuestLogin, LoginResponse.Parser, r => r.ServerTimeUtcMs, NewRequestId(), cancellationToken);
             return ApplyLogin(response);
         }
 
@@ -204,8 +216,9 @@ namespace GameServer.Client
         /// device, or a new player for an unknown identity. The current session (if any) is sent so the server can answer
         /// SWITCH_ACCOUNT (session kept, <see cref="AccountBlocked"/> raised) instead of silently leaving this player; pass
         /// <paramref name="switchAccount"/> = true once the player confirmed. Not retried after a lost attempt (like guest
-        /// login); Play Games codes are single use, so request a new one for every call. Sections and their events: as
-        /// <see cref="LoginGuestAsync"/>.
+        /// login); Play Games codes are single use, so request a new one for every call. Only <c>RATE_LIMITED</c> is retried:
+        /// a 409 <c>CONCURRENT_UPDATE</c> is thrown at once (it committed nothing; call again with a fresh code). Sections and their
+        /// events: as <see cref="LoginGuestAsync"/>.
         /// </summary>
         public async Task<LoginResponse> LoginWithProviderAsync(ProviderCredential credential, bool switchAccount = false, CancellationToken cancellationToken = default)
         {
@@ -471,7 +484,12 @@ namespace GameServer.Client
                     throw new GameServerException(error);
                 }
 
-                var retryable = mode == RetryMode.Idempotent ? error.Retryable : error.Code == ErrorCodes.RateLimited;
+                var retryable = mode switch
+                {
+                    RetryMode.Idempotent => error.Retryable,
+                    RetryMode.GuestLogin => error.Code == ErrorCodes.RateLimited || error.Code == ErrorCodes.ConcurrentUpdate,
+                    _ => error.Code == ErrorCodes.RateLimited,
+                };
                 var retryAfter = TimeSpan.FromMilliseconds(Math.Max(0, error.RetryAfterMs));
                 if (retryable && attempt < _options.MaxRetries && retryAfter <= _options.MaxRetryAfter)
                 {

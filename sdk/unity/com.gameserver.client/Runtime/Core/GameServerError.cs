@@ -5,46 +5,201 @@ using GameServer.Protocol.Core.V1;
 
 namespace GameServer.Client
 {
-    /// <summary>Catalog names the SDK reacts to (API-11). Business codes are returned to the game unchanged.</summary>
+    /// <summary>
+    /// Catalog names the SDK reacts to (API-11). Business codes are returned to the game unchanged. Each constant states its HTTP
+    /// status, whether the server marks it retryable and whether the attempt that got it may have committed
+    /// (<see cref="IsDefinitelyNotCommitted"/>, slice 022 FG-034).
+    /// </summary>
     public static class ErrorCodes
     {
+        /// <summary>HTTP 200, success. The command committed (or was replayed).</summary>
         public const string Ok = "OK";
+
+        /// <summary>HTTP 400, not retryable. Refused before anything ran: not committed.</summary>
         public const string BadRequest = "BAD_REQUEST";
+
+        /// <summary>HTTP 401, not retryable. No valid session (or a guest secret mismatch at login): not committed. Log in again.</summary>
         public const string Unauthenticated = "UNAUTHENTICATED";
+
+        /// <summary>HTTP 403, not retryable. The caller may not perform the action: not committed.</summary>
+        public const string Forbidden = "FORBIDDEN";
+
+        /// <summary>HTTP 404, not retryable. Unknown route or resource: not committed.</summary>
+        public const string NotFound = "NOT_FOUND";
+
+        /// <summary>HTTP 405, not retryable. Wrong HTTP method for the route: not committed.</summary>
+        public const string MethodNotAllowed = "METHOD_NOT_ALLOWED";
+
+        /// <summary>HTTP 413, not retryable. The request body is over the server limit: not committed.</summary>
+        public const string PayloadTooLarge = "PAYLOAD_TOO_LARGE";
+
+        /// <summary>HTTP 415, not retryable. Not a protobuf body: not committed.</summary>
+        public const string UnsupportedMediaType = "UNSUPPORTED_MEDIA_TYPE";
+
+        /// <summary>HTTP 429, retryable (<c>retry_after_ms</c>). Refused before anything ran: not committed. Every call retries it.</summary>
         public const string RateLimited = "RATE_LIMITED";
+
+        /// <summary>
+        /// HTTP 503, retryable. The server stopped waiting: the work may have committed (unknown). A command is retried with the same
+        /// bytes and request id (replay). Login: the profile write (epoch + 1, creation of a new player) may have committed, so a
+        /// retried first login can answer <c>IsNewPlayer = false</c>; the SDK never retries a login on it.
+        /// </summary>
         public const string RequestTimeout = "REQUEST_TIMEOUT";
+
+        /// <summary>HTTP 503, retryable by the server's mark; the SDK raises <c>Maintenance</c> and does not retry. Refused at the gate: not committed.</summary>
         public const string Maintenance = "MAINTENANCE";
+
+        /// <summary>HTTP 426, not retryable. Refused at the gate (raises <c>UpdateRequired</c>): not committed.</summary>
         public const string UpdateRequired = "UPDATE_REQUIRED";
+
+        /// <summary>
+        /// HTTP 409, not retryable. The request id was used before with other bytes: this attempt committed nothing (the first use of the
+        /// id may have).
+        /// </summary>
+        public const string IdempotencyPayloadMismatch = "IDEMPOTENCY_PAYLOAD_MISMATCH";
+
+        /// <summary>
+        /// HTTP 409, retryable (<c>retry_after_ms</c>). The transaction expired or lost three races: not committed. A command is retried
+        /// with the same bytes. Login: only the identity mapping may have been written (a retry reuses it), so a retried first login still
+        /// answers <c>IsNewPlayer = true</c>; the guest login retries it (up to <c>MaxRetries</c>), the provider login does not
+        /// (single-use Play Games codes).
+        /// </summary>
         public const string ConcurrentUpdate = "CONCURRENT_UPDATE";
+
+        /// <summary>
+        /// HTTP 503, retryable. The commit's outcome is unknown: it may have committed. A command is retried with the same bytes and
+        /// request id (replay). Login: the profile write may have committed, so a retried first login can answer
+        /// <c>IsNewPlayer = false</c>; the SDK never retries a login on it.
+        /// </summary>
         public const string CommitUnknownRetry = "COMMIT_UNKNOWN_RETRY";
+
+        /// <summary>
+        /// HTTP 500, not retryable. Unknown: a failed transaction committed nothing, but a failure after the commit (for a login: after
+        /// the profile write, while writing the session or reading the sections) leaves it committed, so a retried first login can answer
+        /// <c>IsNewPlayer = false</c>.
+        /// </summary>
+        public const string Internal = "INTERNAL";
+
+        /// <summary>HTTP 403, not retryable (raises <c>AccountBlocked</c>). Refused before any write: not committed.</summary>
         public const string AccountSuspended = "ACCOUNT_SUSPENDED";
+
+        /// <summary>
+        /// HTTP 401, not retryable (raises <c>AccountBlocked</c>). This attempt wrote nothing; from <c>RequestAccountDeletionAsync</c> it
+        /// still means the deletion was committed by an earlier attempt.
+        /// </summary>
         public const string AccountDeleted = "ACCOUNT_DELETED";
+
+        /// <summary>HTTP 401, not retryable (raises <c>SessionReplaced</c>). Refused at authentication: not committed.</summary>
         public const string SessionReplaced = "SESSION_REPLACED";
+
+        /// <summary>HTTP 409, not retryable (raises <c>AccountBlocked</c>, session kept). Asked before entering the other account: not committed.</summary>
         public const string SwitchAccount = "SWITCH_ACCOUNT";
+
+        /// <summary>HTTP 409, not retryable. Another player owns the identity; nothing was merged: not committed.</summary>
         public const string IdentityConflict = "IDENTITY_CONFLICT";
 
-        /// <summary>Business code of <c>LinkProviderAsync</c>: the player already has another account of that provider.</summary>
+        /// <summary>HTTP 403, not retryable. Cookie-authenticated (GM console) request without a valid CSRF token: not committed.</summary>
+        public const string CsrfFailed = "CSRF_FAILED";
+
+        /// <summary>Business code (HTTP 200) of <c>LinkProviderAsync</c>: the player already has another account of that provider.</summary>
         public const string ProviderAlreadyLinked = "PROVIDER_ALREADY_LINKED";
 
-        /// <summary>The provider rejected the proof (expired or reused code, bad signature). Get a fresh one before retrying.</summary>
+        /// <summary>
+        /// HTTP 401, not retryable. The provider rejected the proof (expired or reused code, bad signature): not committed. Get a fresh
+        /// one before retrying.
+        /// </summary>
         public const string IdentityProofInvalid = "IDENTITY_PROOF_INVALID";
 
+        /// <summary>HTTP 503, retryable. The sign-in provider could not be reached; nothing was written: not committed.</summary>
         public const string ProviderUnavailable = "PROVIDER_UNAVAILABLE";
 
-        /// <summary>Business code (FG-016): the command's result or receipt is over its server limit; nothing was committed.</summary>
+        /// <summary>Business code (HTTP 200, FG-016): the command's result or receipt is over its server limit; not committed.</summary>
         public const string CommandOutputTooLarge = "COMMAND_OUTPUT_TOO_LARGE";
 
-        /// <summary>A section was written by a newer server version (rolling deploy, FG-029). Retryable.</summary>
+        /// <summary>Business code (HTTP 200): a written aggregate would exceed its size limit; not committed.</summary>
+        public const string AggregateTooLarge = "AGGREGATE_TOO_LARGE";
+
+        /// <summary>
+        /// HTTP 503, retryable. A section was written by a newer server version (rolling deploy, FG-029); the request was refused before its
+        /// handler: not committed.
+        /// </summary>
         public const string AggregateVersionAhead = "AGGREGATE_VERSION_AHEAD";
 
-        /// <summary>A section cannot be read on the server (FG-029). Not retryable.</summary>
+        /// <summary>HTTP 500, not retryable. A section cannot be read on the server (FG-029); refused before its handler: not committed.</summary>
         public const string AggregateUnreadable = "AGGREGATE_UNREADABLE";
 
-        /// <summary>Client-side code: no HTTP response after every retry.</summary>
+        /// <summary>
+        /// HTTP 503, retryable (IAP purchase). The store could not verify the receipt; verification runs before the command: this attempt
+        /// committed nothing.
+        /// </summary>
+        public const string StoreUnavailable = "STORE_UNAVAILABLE";
+
+        /// <summary>Client-side code: no HTTP response after every retry. Unknown: the server may have committed.</summary>
         public const string NetworkError = "NETWORK_ERROR";
 
-        /// <summary>Client-side code: the response could not be parsed.</summary>
+        /// <summary>Client-side code: the response could not be parsed. Unknown: the server may have committed.</summary>
         public const string InvalidResponse = "INVALID_RESPONSE";
+
+        // The server answered this attempt before or instead of any commit for it (research R2/R3 throw sites). Every other code,
+        // including a code a newer server adds, is unknown.
+        private static readonly HashSet<string> NotCommitted = new HashSet<string>(StringComparer.Ordinal)
+        {
+            BadRequest,
+            Unauthenticated,
+            Forbidden,
+            NotFound,
+            MethodNotAllowed,
+            PayloadTooLarge,
+            UnsupportedMediaType,
+            RateLimited,
+            Maintenance,
+            UpdateRequired,
+            IdempotencyPayloadMismatch,
+            ConcurrentUpdate,
+            AccountSuspended,
+            AccountDeleted,
+            SessionReplaced,
+            IdentityConflict,
+            SwitchAccount,
+            CsrfFailed,
+            IdentityProofInvalid,
+            ProviderUnavailable,
+            AggregateVersionAhead,
+            AggregateUnreadable,
+            StoreUnavailable,
+            CommandOutputTooLarge,
+            AggregateTooLarge,
+        };
+
+        /// <summary>
+        /// Codes classified on purpose as "may have committed" (<see cref="IsDefinitelyNotCommitted"/> false): success, the unknown
+        /// outcomes, the client-side codes, and GM-only codes no player route answers. Used by the classification guard test.
+        /// </summary>
+        internal static readonly string[] MayHaveCommitted =
+        {
+            Ok,
+            RequestTimeout,
+            CommitUnknownRetry,
+            Internal,
+            NetworkError,
+            InvalidResponse,
+            "DELETION_NOT_PENDING",
+            "DELETION_GRACE_OVER",
+            "STAFF_EXISTS",
+            "LAST_STAFF_MANAGER",
+            "PERMISSION_NOT_GRANTABLE",
+        };
+
+        /// <summary>The codes <see cref="IsDefinitelyNotCommitted"/> answers true for (the allow-list).</summary>
+        internal static IReadOnlyCollection<string> NotCommittedCodes => NotCommitted;
+
+        /// <summary>
+        /// True when the server answered the attempt with <paramref name="code"/> before or instead of any commit for that attempt (it may
+        /// still have written an idempotent identity mapping at login, which a retry reuses); false when the outcome is unknown or the
+        /// code is not known to this SDK (including success). It describes this attempt only: an earlier attempt with the same request
+        /// id may have committed.
+        /// </summary>
+        public static bool IsDefinitelyNotCommitted(string code) => code != null && NotCommitted.Contains(code);
     }
 
     /// <summary>An error answered by the server (<c>ErrorEnvelope</c>) or produced by the SDK.</summary>
@@ -86,6 +241,12 @@ namespace GameServer.Client
 
         /// <summary>Safe structured details, e.g. <c>until</c> for ACCOUNT_SUSPENDED.</summary>
         public IReadOnlyDictionary<string, string> Details { get; }
+
+        /// <summary>
+        /// True when this attempt definitely committed nothing (<see cref="ErrorCodes.IsDefinitelyNotCommitted"/> of <see cref="Code"/>);
+        /// false = unknown. Use it to decide whether a retry of a non-deduplicated call (a login) is safe and keeps <c>IsNewPlayer</c>.
+        /// </summary>
+        public bool IsDefinitelyNotCommitted => ErrorCodes.IsDefinitelyNotCommitted(Code);
 
         public static GameServerError FromEnvelope(ErrorEnvelope envelope, int httpStatus) =>
             new GameServerError(

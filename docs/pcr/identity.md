@@ -221,8 +221,32 @@ Section (mapper typed `AddAggregateWireMapper<ProfileState, Wire.ProfileState>` 
 | Account initializer | chỉ chạy ở attempt tạo tài khoản, trong cùng transaction với profile (PCR platform §2, §22); lỗi → không tạo gì, login 500 `INTERNAL`, login sau thử lại; receipt `identity.create_account` chỉ khi có hiệu ứng (actor `system`, actor id = player, id receipt ở dòng log `Account {PlayerId} created: …` và danh sách receipt GM, không có trên wire) |
 | Login sections | mọi section client-visible kèm `rev` = lần đọc boot của client (không cần snapshot thứ hai). Section không đọc được bị bỏ và liệt kê trong `LoginResponse.unavailable_sections` (field 9) |
 | `profile` hỏng | login (guest và provider) và mọi request xác thực bearer trả `AGGREGATE_VERSION_AHEAD` (503, `retry_after_ms = 1000`) hoặc `AGGREGATE_UNREADABLE` (500), `details.aggregate = profile`; profile hỏng không bao giờ được cache, document sửa xong phục vụ ngay request sau. Profile chỉ có *mapper* ném thì chỉ bị liệt kê (server vẫn giữ state) |
-| Lỗi store của login (BC-10) | commit mơ hồ → 503 `COMMIT_UNKNOWN_RETRY` (retryable, `retry_after_ms = 1000`); transaction hết hạn hoặc thua 3 vòng race insert → 409 `CONCURRENT_UPDATE` (retryable, `retry_after_ms = 200`); transaction fail → 500 `INTERNAL` (log `Request failed with INTERNAL: Login transaction failed for player {id}.`). Không ghi gì trong mọi trường hợp. SDK không tự retry login sau kết quả không rõ |
+| Lỗi store của login (BC-10) | commit mơ hồ → 503 `COMMIT_UNKNOWN_RETRY` (retryable, `retry_after_ms = 1000`); transaction hết hạn hoặc thua 3 vòng race insert → 409 `CONCURRENT_UPDATE` (retryable, `retry_after_ms = 200`); transaction fail → 500 `INTERNAL` (log `Request failed with INTERNAL: Login transaction failed for player {id}.`). Cái gì đã được ghi tuỳ mã: bảng "Login thất bại: đã ghi gì" dưới (slice 022 sửa câu cũ "không ghi gì trong mọi trường hợp", sai cho `COMMIT_UNKNOWN_RETRY`, `INTERNAL` sau commit và `REQUEST_TIMEOUT`) |
 | `LoginResult` (BC-7) | thêm init property `IsNewPlayer`, `Unavailable`; `LoginCompletion.CompleteAsync`, `GuestLoginService.LoginAsync`, `ProviderLoginService.LoginAsync` thêm tham số tuỳ chọn cuối `string? correlationId = null` (request id của request, ghi vào receipt tạo tài khoản) |
+
+### Login thất bại: đã ghi gì (slice 022 — FG-034, FR-010..FR-014)
+
+Thứ tự ghi của một login: (W1) mapping identity — guest: `InsertAsync` KV **ngoài** mọi transaction, chỉ ở login đầu
+(`GuestLoginService`); provider: claim trong transaction riêng (`ClaimStore`) — rồi (W2) **một** transaction profile (epoch + 1;
+login đầu: tạo tài khoản, initializer, receipt; `AccountWriter`), rồi (W3) document session (KV), rồi đọc section. Mapping là
+idempotent: login sau dùng lại nó, nên nó tồn tại sau **mọi** login đầu thất bại sau W1. Không đổi hành vi server.
+
+| Mã (HTTP) | Login đã ghi gì | Retry của login đầu | SDK tự retry login |
+| --- | --- | --- | --- |
+| `RATE_LIMITED` (429), `BAD_REQUEST` (400), `UNAUTHENTICATED` (401), `IDENTITY_PROOF_INVALID` (401), `PROVIDER_UNAVAILABLE` (503) | không gì (trả lời trước mapping hoặc ngay sau khi đọc mapping) | `is_new_player = true` | `RATE_LIMITED` (guest và provider) |
+| `ACCOUNT_SUSPENDED` (403), `ACCOUNT_DELETED` (401), `SWITCH_ACCOUNT` (409) | không gì (trước transaction profile hoặc trong attempt bị rollback) | — (tài khoản đã có) | không |
+| `AGGREGATE_VERSION_AHEAD` (503), `AGGREGATE_UNREADABLE` (500) của `profile` | không gì (đọc trước transaction hoặc load trong attempt bị rollback) | — | không |
+| `CONCURRENT_UPDATE` (409) | **chỉ mapping** (login đầu): transaction profile hết hạn hoặc thua 3 vòng race, mapping guest biến mất, claim provider đua/hết hạn | `is_new_player = true` | **guest: có** (cùng bytes, `retry_after_ms`, tối đa `MaxRetries`); provider: không (code Play Games dùng một lần) |
+| `COMMIT_UNKNOWN_RETRY` (503) | **có thể đã commit** profile (epoch + 1; login đầu: tạo tài khoản, initializer, receipt) | có thể `false` | không |
+| `INTERNAL` (500) | transaction fail hoặc initializer lỗi: chỉ mapping; **sau** commit profile (ghi session, đọc section) hoặc claim provider mơ hồ/lỗi: profile **có thể đã commit** | có thể `false` | không |
+| `REQUEST_TIMEOUT` (503) | **có thể đã commit**: transaction profile không nhận token của request, ghi session và đọc section thì có | có thể `false` | không |
+| `NETWORK_ERROR`, `INVALID_RESPONSE` (SDK) | không rõ | có thể `false` | không (game gọi lại) |
+
+Test: `LoginCommitStateTests` (Platform.Web: 409 hết hạn, 500 transaction fail, 503 `AmbiguousAfterCommit`, 500 sau commit qua
+seam `LoginCompletion.AfterProfileWritten`; login đầu và login quay lại; in-memory và File), `AccountWriterTests` (3 vòng race).
+`REQUEST_TIMEOUT` sau W2 không tái hiện được in-memory (đọc in-memory bỏ qua token) — phân loại theo code. Couchbase: transaction
+hết hạn chưa tới commit point (`CbTransactionExpired`) — VERIFY ở round gate. SDK: `GameServerError.IsDefinitelyNotCommitted`
+(PCR unity-sdk, mục Login).
 
 ## Session: một document mỗi player (slice 019 — FG-053, FR-040..FR-045)
 

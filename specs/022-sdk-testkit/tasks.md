@@ -54,34 +54,62 @@ Checkpoint 1: commit `feat(sdk): section store events at login and clear (FG-033
 
 ## Phase 2 — Login commit semantics (US2, FG-034)
 
-- [ ] T020 Server seam `LoginCompletion.AfterProfileWritten` (internal `Func<string, Task>?`, null in production, like
+- [x] T020 Server seam `LoginCompletion.AfterProfileWritten` (internal `Func<string, Task>?`, null in production, like
   `AfterMappingRead`) awaited between W2 and W3 (research R2). Done when: no production path sets it (grep) and
   `InternalsVisibleTo` already covers the test project or is added.
-- [ ] T021 Server tests (`AccountCreationTests` or new `LoginCommitStateTests`, Platform.Web.Tests) (FR-010, SC-002): 409 from
+  — awaited after `profiles.Set` (W2 committed) and before `SessionService.CreateAsync`; only tests set it (grep);
+  `InternalsVisibleTo` for Platform.Web.Tests already in the Identity.Adapters csproj.
+- [x] T021 Server tests (`AccountCreationTests` or new `LoginCommitStateTests`, Platform.Web.Tests) (FR-010, SC-002): 409 from
   an expired W2 (`ExpirationSeconds` small + `ConflictOnce` until expiry) → profile/session unchanged, retry `IsNewPlayer`
   true; 503 with `AmbiguousAfterCommit` on the profile collection → profile created + epoch 1, retry `IsNewPlayer` false,
   creation receipt once; 500 `FailBeforeCommit` → nothing (exists, keep); 500 after W2 via the seam → epoch + 1 and a returning
   player's old token answers `SESSION_REPLACED`; the guest mapping exists after each failed first login. Done when: 5 cases
   green on in-memory and File.
-- [ ] T022 SDK `ErrorCodes`: new constants (`Internal`, `Forbidden`, `NotFound`, `MethodNotAllowed`, `PayloadTooLarge`,
+  — new `LoginCommitStateTests` (Platform.Web), 4 theories × {first, returning} = 8 tests, green on in-memory and File: 409
+  (`ExpirationSeconds = 0` + one `ConflictOnce`: the first conflict expires the transaction), 500 `FailBeforeCommit`, 503
+  `AmbiguousAfterCommit`, 500 via the seam. Each first login checks the mapping, the retry's `IsNewPlayer` and the creation
+  counts (receipt once); each returning login checks the epoch and the old token (OK / `SESSION_REPLACED`). Deviation: the "3 lost
+  races" 409 is not repeated over HTTP (the in-memory store cannot fake an insert race without a store wrapper); it stays pinned
+  by `AccountWriterTests.Exhausted_race_rounds_are_concurrent_update_and_write_nothing` (profile count 0). The existing
+  `AccountCreationTests` 500/503-before-commit theory is kept.
+- [x] T022 SDK `ErrorCodes`: new constants (`Internal`, `Forbidden`, `NotFound`, `MethodNotAllowed`, `PayloadTooLarge`,
   `UnsupportedMediaType`, `IdempotencyPayloadMismatch`, `CsrfFailed`, `StoreUnavailable`); XML doc on every constant (HTTP,
   retryable, commit meaning, login specifics) (FR-014). Done when: every public const of `ErrorCodes` has a `<summary>`
   (reflection/XML-doc test or analyzer) and values equal the server catalog names.
-- [ ] T023 `ErrorCodes.IsDefinitelyNotCommitted(string)` + `GameServerError.IsDefinitelyNotCommitted` with the FR-012
+  — also `AggregateTooLarge` (HTTP 200 core code, needed by the guard). Check = source test (the SDK builds no XML doc file):
+  every literal of `ErrorCodes` is preceded by a `</summary>` line; every value is a server code name or a client-side code.
+- [x] T023 `ErrorCodes.IsDefinitelyNotCommitted(string)` + `GameServerError.IsDefinitelyNotCommitted` with the FR-012
   allow-list; unknown and client codes false (FR-011, FR-012). Done when: unit test over every allow-listed and unknown code
   (incl. an unknown future code) green.
-- [ ] T024 Guard test (Client.Tests, references the server catalogs): every code of `CoreErrorCodes` and every non-200 code of
+  — `LoginCommitSemanticsTests` (theories over both lists, empty and future code false). Deviation: the allow-list also holds the
+  two HTTP 200 core rejections `AGGREGATE_TOO_LARGE` and `COMMAND_OUTPUT_TOO_LARGE` (runner rejections, nothing commits): the
+  guard covers every core code and they are not commits. `OK` is false (it committed).
+- [x] T024 Guard test (Client.Tests, references the server catalogs): every code of `CoreErrorCodes` and every non-200 code of
   Identity, Iap, Economy and Gm code sets is in the SDK allow-list or in an explicit SDK "unknown" list (FR-012). Verify
   `STORE_UNAVAILABLE` is thrown before the runner (IAP verify) before allow-listing it; record the throw site under this task.
   Done when: adding a fake code to a set makes the test fail with a line naming it.
-- [ ] T025 Guest login retries `CONCURRENT_UPDATE` (same bytes and request id, `retry_after_ms`, `MaxRetries`,
+  — `Every_server_code_is_classified_by_the_sdk` + `A_new_server_code_fails_the_guard_with_its_name` (line `SOME_NEW_CODE (998,
+  HTTP 503): add it to …`); the "unknown" list is internal `ErrorCodes.MayHaveCommitted` (`OK`, the unknown outcomes, the client
+  codes and the GM-only `DELETION_*`, `STAFF_EXISTS`, `LAST_STAFF_MANAGER`, `PERMISSION_NOT_GRANTABLE`, kept unknown because no player
+  route answers them). **STORE_UNAVAILABLE verified**: thrown only by `IapModule.VerifyAsync` (`IapModule.cs:61-63`, wrapping the
+  verifiers' `StoreUnavailableException`), which is the endpoint's `toDomainAsync`, awaited in `CommandEndpointFactory.MapCommand`
+  (`CommandEndpointFactory.cs:194-197`) before `runner.ExecuteAsync` (`:198`); with `replayFirst` a committed retry is replayed
+  before verification. So the attempt answered `STORE_UNAVAILABLE` never ran the command → allow-listed.
+- [x] T025 Guest login retries `CONCURRENT_UPDATE` (same bytes and request id, `retry_after_ms`, `MaxRetries`,
   `MaxRetryAfter`); provider login unchanged (FR-013). Tests (Client.Tests, transport stub + TestServer): 409 then OK → one
   `LoginResponse`, `IsNewPlayer` true on a first login; 409 × (MaxRetries + 1) → `GameServerException` 409; provider 409 →
   thrown at once; no retry for 503 `COMMIT_UNKNOWN_RETRY` / 500 / no answer. Done when: green; `RetryMode` XML doc updated.
-- [ ] T026 Docs (FR-014): `pcr/identity.md:224` per-code table (W1 outside the transaction, which codes may have committed,
+  — new `RetryMode.GuestLogin` (`RATE_LIMITED` + `CONCURRENT_UPDATE`); provider keeps `RejectedOnly`. Tests in
+  `LoginCommitSemanticsTests`: 409 then OK (2 requests, same body and `X-Request-Id`, delay ≥ `retry_after_ms`, `IsNewPlayer`
+  true), 409 × 5 → thrown, `retry_after_ms` over `MaxRetryAfter` → 1 request, 503/500/`REQUEST_TIMEOUT` and no answer → 1 request,
+  provider 409 → 1 request. Client.Tests 299 / 297 / 2.
+- [x] T026 Docs (FR-014): `pcr/identity.md:224` per-code table (W1 outside the transaction, which codes may have committed,
   `is_new_player` after retry); `pcr/unity-sdk.md` Login (`:210-216`) + Retry (`:38-40`); consumer guide §9 (commit column for
   framework codes) and §13.1 (`:1526-1528` replaced; which failures keep `is_new_player`). Done when: no doc says login writes
   nothing on `COMMIT_UNKNOWN_RETRY`/`INTERNAL`/`REQUEST_TIMEOUT`; the three docs give the same table.
+  — PCR identity: BC-10 row points to the new subsection "Login thất bại: đã ghi gì" (write order W1..W3 + table); PCR unity-sdk:
+  login retry rule, new "Commit theo mã" bullet, Login table; guide §9 code table with the commit column, §13.1 table (same rows,
+  English). `v0.7.0.md` not edited (correction goes to the release-notes draft).
 
 Checkpoint 2: commit `feat(sdk): login commit semantics per error code (FG-034)`; Client.Tests + Platform.Web.Tests green.
 
