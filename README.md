@@ -72,6 +72,7 @@ test kit `src/GameServer.TestKit` (`TestHost`, `LocalFlavorFactory<Program>`, `C
 version (`GameServerVersion`, dòng log khởi động, GM `GET /gm/v1/ops/version`), request log, dải error code của game 50000–89999, gói
 Unity theo tag và checklist khi nâng tag: `docs/guides/consumer-guide.md` (tiếng Anh). Framework version `0.7.0` (phát hành 2026-11-04) khai
 một lần trong `Directory.Build.props` (`GameServerFrameworkVersion`), bằng version của gói Unity; tag phát hành là `v0.7.0`.
+Release note: `docs/releases/` (`v0.7.0.md`; `v0.8.0.md` cho slice 017–023, chưa tag).
 Khai báo route, kiểm tra endpoint lúc startup và sinh code Unity (route, section, message) từ repo game bằng `tools/GameServer.WireGen`:
 `docs/guides/consumer-guide.md` mục 10.
 

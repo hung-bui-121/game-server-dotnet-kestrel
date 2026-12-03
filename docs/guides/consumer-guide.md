@@ -1,7 +1,7 @@
 # Consumer guide — building a game on the framework
 
-> Matches framework v0.7.0 (released 2026-11-04, tag `v0.7.0`) + branches `017-gm-api-contract` and
-> `018-gm-console-hosting-shell` (unreleased).
+> Matches framework v0.8.0 (slices 017–023, release notes `docs/releases/v0.8.0.md`; not tagged yet: until the round-close
+> step the newest tag is `v0.7.0`, which the commands below pin).
 
 This guide is for a **game repository** that uses this framework as a git submodule (the first consumer is
 `zh-pvp-server`). Every code sample below is taken from `tests/ConsumerFixture`, a consumer-shaped repository inside the
@@ -2246,7 +2246,7 @@ a game theme ships its CSS variables as static CSS (the CSP keeps `style-src 'se
 `.npmrc` with `@gameserver:registry=https://registry.invalid/` (npm reads the `.npmrc` of the workspace root it runs in; without
 it a missing workspace link could resolve `@gameserver/gm-shell` from the public registry).
 
-## 16. Add a query (slice 020, unreleased)
+## 16. Add a query (slice 020, v0.8.0)
 
 A **query** is a read-only module operation: it reads aggregates by key and answers, with no transaction, no receipt, no
 outbox, no claim and no write (FG-048). Use it for anything that only looks, e.g. another player's profile card; use a command
@@ -2393,7 +2393,7 @@ The SDK retries a query like a read (transport failures, retryable codes), with 
 query in the pending-command store and applies no section. `QueryResult<T>` holds `Code`, `IsOk`, `Value` and `Details`; a
 business code is a result, a non-200 code throws `GameServerException`.
 
-## 17. In-app purchases (slice 023, unreleased)
+## 17. In-app purchases (slice 023, v0.8.0)
 
 PCR iap is the reference (flow, codes, startup lines); this section is what a game and its client do.
 
