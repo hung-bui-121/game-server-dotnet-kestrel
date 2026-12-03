@@ -252,6 +252,28 @@ public sealed class QueryPipelineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_profile_mapper_override_without_hidden_members_keeps_the_replaced_mappers_hidden()
+    {
+        // Review r2 m1: the game replaces identity's profile mapper and forgets o.Hidden(…); Ban, Deleted and Identities stay hidden.
+        await using var host = await QueryProbeModule.StartAsync(extra: b => b.ConfigureExtensions(e =>
+            e.ReplaceWireMapper<ProfileState, IdentityWire.ProfileState>(
+                IdentityAggregates.Profile,
+                s => new IdentityWire.ProfileState { DisplayName = s.DisplayName },
+                o => o.Hidden(nameof(ProfileState.SessionEpoch)))));
+        var caller = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        var target = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        await host.Services.GetRequiredService<GameServer.Platform.Aggregates.IPlayerAggregateWriter>().UpdateAsync<ProfileState>(
+            target.PlayerId, IdentityAggregates.Profile, p => p with { DisplayName = "Bob", Ban = new BanInfo { Scope = ["qprobe"] } }, CancellationToken.None);
+
+        var http = await host.BearerClient(caller.SessionToken)
+            .PostProtobufAsync(QueryProbeModule.CardRoute.Template, QueryProbeModule.Request(target.PlayerId, ProbeMode.Profile));
+
+        Result(await http.ReadProtobufAsync<QueryResponse>()).ShouldBe("Bob|ban:False|ids:0");
+        host.Services.GetRequiredService<GameServer.Platform.Aggregates.IHiddenStateMembers>().For(IdentityAggregates.Profile)
+            .ShouldBe(["Ban", "Deleted", "Identities", nameof(ProfileState.SessionEpoch)], "the override's own hidden members join the inherited ones");
+    }
+
+    [Fact]
     public async Task No_failing_query_path_writes_or_opens_a_transaction()
     {
         QueryProbeModule.SeedBrokenCard(_host, _target.PlayerId);

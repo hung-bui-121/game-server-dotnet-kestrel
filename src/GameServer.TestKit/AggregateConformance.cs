@@ -98,7 +98,8 @@ internal sealed class AggregateConformance
             else if (onWire && hidden)
             {
                 Report(WireConformanceProblem.HiddenMemberOnWire, leaf.Path,
-                    "the member is declared hidden but changing it changes the wire message. Fix: remove it from o.Hidden(…) or stop mapping it (FG-027).");
+                    "the member is declared hidden but changing it changes the wire message. Fix: remove it from o.Hidden(…) or stop mapping it; " +
+                    "a ReplaceWireMapper override inherits the hidden members of the mapper it replaces, so stop mapping a member the replaced mapper hid (FG-027).");
             }
         }
     }

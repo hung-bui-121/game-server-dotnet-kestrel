@@ -202,8 +202,8 @@ internal static partial class WireCatalogRules
                 {
                     errors.Add(
                         $"[aggregate {id}] hidden member '{path}' {reason}, and query {string.Join(", ", entry.OtherPlayerQueries.Select(q => $"'{q}'"))} " +
-                        "reads the aggregate of other players without its hidden members. Fix: give the member a default (an optional property, " +
-                        "or a nullable or defaulted constructor parameter), or read the aggregate with QueryTarget.Self (FG-027, review r1 M1).");
+                        "reads the aggregate of other players without its hidden members. Fix: give the member a default (an initializer, a nullable " +
+                        "type, or a defaulted constructor parameter), or read the aggregate with QueryTarget.Self (FG-027, review r1 M1).");
                 }
             }
         }

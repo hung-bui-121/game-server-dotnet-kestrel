@@ -128,6 +128,12 @@ public interface ITransactionOnlyAwareStore
 /// <summary>Marker for stores allowed only in Development/Test deployments (startup validation).</summary>
 public interface IDevelopmentOnlyStore;
 
+/// <summary>
+/// Marker for public types that hand out the store's raw connection or contents outside the store interfaces (the Couchbase cluster
+/// connection, the file store's backing store). A query handler may not take one (slice 020 review r2 m2).
+/// </summary>
+public interface IRawStoreAccess;
+
 /// <summary>Operations available inside a transaction attempt. Call them sequentially (V23).</summary>
 public interface ITransactionContext
 {

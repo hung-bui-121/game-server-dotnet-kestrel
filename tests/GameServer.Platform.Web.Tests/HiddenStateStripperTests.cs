@@ -69,6 +69,57 @@ public sealed class HiddenStateStripperTests
             .Active.ShouldBe(Stored.Active);
     }
 
+    public sealed record Defaults(string Positional, string? NullablePositional, string DefaultedPositional = "d")
+    {
+        public required string Required { get; init; }
+
+        public string NullByDefault { get; init; } = null!;
+
+        public string Initialized { get; init; } = string.Empty;
+
+        public string? Nullable { get; init; }
+
+        public IReadOnlyList<Inner> Items { get; init; } = null!;
+
+        public int Number { get; init; }
+    }
+
+    /// <summary>A constructor that refuses default arguments: no default instance can be built.</summary>
+    public sealed class Guarded
+    {
+        public Guarded(string name)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            Name = name;
+        }
+
+        public string Name { get; }
+
+        public string NullByDefault { get; init; } = null!;
+    }
+
+    [Theory]
+    [InlineData("Required", "is required")]
+    [InlineData("Positional", "is a constructor parameter of a non-nullable reference type without a default value")]
+    [InlineData("NullByDefault", "is a non-nullable reference member whose default is null")]
+    [InlineData("Items", "is a non-nullable reference member whose default is null")]
+    [InlineData("NullablePositional", null)]
+    [InlineData("DefaultedPositional", null)]
+    [InlineData("Initialized", null)]
+    [InlineData("Nullable", null)]
+    [InlineData("Number", null)]
+    [InlineData("Nope", null)]
+    public void Members_that_cannot_come_back_as_a_usable_default_are_named(string path, string? reason) =>
+        HiddenStateStripper.Unstrippable(typeof(Defaults), path).ShouldBe(reason);
+
+    [Fact]
+    public void A_nested_member_whose_default_is_null_is_named_and_an_unbuildable_type_is_not_guessed()
+    {
+        HiddenStateStripper.Unstrippable(typeof(Outer), "Active.Secret").ShouldBeNull("Inner.Secret has an initializer");
+        HiddenStateStripper.Unstrippable(typeof(Guarded), nameof(Guarded.NullByDefault)).ShouldBeNull(
+            "review r2 m3: the rule names a member only when it can build a default instance; Guarded's constructor refuses null");
+    }
+
     [Fact]
     public void A_null_nested_object_is_left_alone()
     {

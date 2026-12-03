@@ -40,7 +40,9 @@ public sealed class ExtensionRegistry(IServiceCollection services, ModuleRegistr
     /// documented way to change a framework section's payload). Removes the mappers registered for the id so far through
     /// <c>AddAggregateWireMapper</c> and adds the typed one; without an earlier mapper it simply registers it. The override must keep
     /// the message of the typed mapper it replaces (<typeparamref name="TWire"/>): the client parses the section with that message's
-    /// parser, so another message fails startup (FG-021); a new payload needs a new aggregate.
+    /// parser, so another message fails startup (FG-021); a new payload needs a new aggregate. The override inherits the hidden members of
+    /// the mapper it replaces, joined with its own <c>o.Hidden(…)</c> (review r2 m1): a member the framework keeps on the server stays
+    /// hidden from other players' queries, and mapping it onto the wire is reported by the conformance check (FG-027).
     /// </summary>
     public ExtensionRegistry ReplaceWireMapper<TState, TWire>(string aggregateId, Func<TState, TWire> map, Action<WireMapperOptions>? configure = null)
         where TState : class
@@ -62,6 +64,14 @@ public sealed class ExtensionRegistry(IServiceCollection services, ModuleRegistr
         // The first earlier mapper is the one that served (first registration wins); a second override keeps the original message.
         var replaced = earlier.Select(d => d.ImplementationInstance).FirstOrDefault();
         var options = new WireMapperOptions();
+
+        // Members the replaced mapper kept on the server stay hidden (review r2 m1): queries strip them from other players' state, so
+        // an override that forgot o.Hidden(…) would hand them to handlers. Mapping one onto the wire is reported by the conformance check.
+        if (replaced is IAggregateWireContract replacedContract)
+        {
+            options.Hidden([.. replacedContract.HiddenMembers]);
+        }
+
         configure?.Invoke(options);
         services.AddSingleton<IAggregateWireMapper>(new AggregateWireMapper<TState, TWire>(aggregateId, map, options)
         {

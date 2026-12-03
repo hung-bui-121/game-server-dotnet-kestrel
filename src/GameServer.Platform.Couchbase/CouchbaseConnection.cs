@@ -3,6 +3,7 @@ using Couchbase;
 using Couchbase.Core.IO.Serializers;
 using Couchbase.Core.IO.Transcoders;
 using Couchbase.KeyValue;
+using GameServer.Platform.Persistence;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -14,7 +15,7 @@ namespace GameServer.Platform.Couchbase;
 /// and the settings of <see cref="CouchbaseOptions"/> (<see cref="CouchbaseClusterOptionsFactory"/>).
 /// A failed connection attempt is not cached: the next caller retries (review M5).
 /// </summary>
-public sealed class CouchbaseConnection : IAsyncDisposable
+public sealed class CouchbaseConnection : IAsyncDisposable, IRawStoreAccess
 {
     public const string TransactionMetadataCollection = "txn_meta";
 

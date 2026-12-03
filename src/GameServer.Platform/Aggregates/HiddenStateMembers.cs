@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 
 namespace GameServer.Platform.Aggregates;
 
@@ -16,6 +17,21 @@ public interface IHiddenStateMembers
 /// <summary>Removes hidden members from stored state JSON, so the state deserializes with their default values (review r1 M1).</summary>
 internal static class HiddenStateStripper
 {
+    /// <summary>The platform options with no member required, so <c>{}</c> builds an instance carrying only initializers and defaults.</summary>
+    private static readonly Lazy<JsonSerializerOptions> DefaultInstanceOptions = new(() =>
+    {
+        var options = new JsonSerializerOptions(GameServerJson.Options);
+        options.TypeInfoResolver = options.TypeInfoResolver!.WithAddedModifier(info =>
+        {
+            foreach (var member in info.Properties)
+            {
+                member.IsRequired = false;
+            }
+        });
+        options.MakeReadOnly();
+        return options;
+    });
+
     /// <summary>
     /// <paramref name="stateJson"/> without the members at <paramref name="hiddenPaths"/> (unknown paths are ignored: the startup
     /// check reports them); the same array when there is nothing to remove.
@@ -41,8 +57,8 @@ internal static class HiddenStateStripper
 
     /// <summary>
     /// Why the member at <paramref name="path"/> cannot be removed before deserialization, or null when it comes back as its default:
-    /// a <c>required</c> member fails the read, and a constructor parameter without a default value of a non-nullable reference type
-    /// comes back null.
+    /// a <c>required</c> member fails the read, and a constructor parameter without a default value of a non-nullable reference type,
+    /// or a non-nullable reference member whose default (initializer) is null (review r2 m3), comes back null.
     /// </summary>
     public static string? Unstrippable(Type stateType, string path)
     {
@@ -70,8 +86,31 @@ internal static class HiddenStateStripper
             { IsRequired: true } => "is required",
             { AssociatedParameter: { HasDefaultValue: false, IsNullable: false } parameter } when !parameter.ParameterType.IsValueType =>
                 "is a constructor parameter of a non-nullable reference type without a default value",
+            { IsSetNullable: false, Get: { } get } when !property.PropertyType.IsValueType && ComesBackNull(parentType, get) =>
+                "is a non-nullable reference member whose default is null",
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Whether the member read by <paramref name="get"/> is null on an instance of <paramref name="declaringType"/> deserialized from
+    /// <c>{}</c>: what the stripped document gives it (review r2 m3). False when no such instance can be built (its constructor throws
+    /// on default arguments): the rule cannot tell, and the member comes back as whatever that constructor gives.
+    /// </summary>
+    private static bool ComesBackNull(Type declaringType, Func<object, object?> get)
+    {
+        object? instance;
+        try
+        {
+            instance = JsonSerializer.Deserialize("{}", declaringType, DefaultInstanceOptions.Value);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException
+                                       or System.Reflection.TargetInvocationException)
+        {
+            return false;
+        }
+
+        return instance is not null && get(instance) is null;
     }
 
     private static Type? ObjectType(StateNode node) => node switch

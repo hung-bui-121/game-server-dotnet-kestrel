@@ -13,7 +13,7 @@ namespace GameServer.Platform.Testing;
 /// <see cref="IDevelopmentOnlyStore"/> rule, before the folder is touched (the folder opens in
 /// <see cref="EnsureInitializedAsync"/>).
 /// </summary>
-public sealed class FileDocumentStore : IStoreInitializer, IHostedService, IDisposable
+public sealed class FileDocumentStore : IStoreInitializer, IHostedService, IDisposable, IRawStoreAccess
 {
     private readonly IClock _clock;
     private readonly ILogger<FileDocumentStore> _logger;

@@ -248,7 +248,34 @@ public sealed class QueryStartupAndLimitTests
         ex.Violations.ShouldContain(
             "[module test.handler_shapes] query 'qhandler.wrapped' handler WrappedHandler takes CardLookup 'lookup', which reaches " +
             $"ITransactionalDocumentStore through its constructor{Rule}");
-        ex.Violations.ShouldNotContain(v => v.Contains("qhandler.fine", StringComparison.Ordinal));
+        ex.Violations.ShouldNotContain(v => v.Contains("qhandler.fine", StringComparison.Ordinal), "a logger's category is not a dependency");
+    }
+
+    [Fact]
+    public async Task A_query_handler_that_reaches_the_store_through_a_wrapper_an_initializer_or_raw_access_fails_startup()
+    {
+        var ex = await StartFailsAsync(new HandlerShapes());
+
+        // Review r2 m2: wrappers resolve their type argument, the store initializer and raw access types reach the store too.
+        const string Rule =
+            ": a query reads only through IQueryContext (declared reads, target rule, hidden members, no writes). " +
+            "Fix: read through the context; inject only services that never reach the store (review r1 M2).";
+        const string Module = "[module test.handler_shapes] query";
+        ex.Violations.ShouldContain(
+            $"{Module} 'qhandler.wrappers' handler WrappersHandler takes IEnumerable<IKeyValueStore> 'stores', whose type argument reaches IKeyValueStore{Rule}");
+        ex.Violations.ShouldContain(
+            $"{Module} 'qhandler.wrappers' handler WrappersHandler takes Lazy<PlayerSnapshotReader> 'reader', whose type argument reaches PlayerSnapshotReader{Rule}");
+        ex.Violations.ShouldContain(
+            $"{Module} 'qhandler.wrappers' handler WrappersHandler takes Func<IPlayerAggregateWriter> 'writer', whose type argument reaches IPlayerAggregateWriter{Rule}");
+        ex.Violations.ShouldContain(
+            $"{Module} 'qhandler.wrappers' handler WrappersHandler takes IKeyValueStore[] 'array', whose element type reaches IKeyValueStore{Rule}");
+        ex.Violations.ShouldContain(
+            $"{Module} 'qhandler.wrappers' handler WrappersHandler takes Lazy<CardLookup> 'lookup', whose type argument reaches ITransactionalDocumentStore{Rule}");
+        ex.Violations.ShouldContain($"{Module} 'qhandler.raw' handler RawHandler takes IStoreInitializer 'initializer'{Rule}");
+        ex.Violations.ShouldContain($"{Module} 'qhandler.raw' handler RawHandler takes CouchbaseConnection 'connection'{Rule}");
+        ex.Violations.ShouldContain($"{Module} 'qhandler.raw' handler RawHandler takes FileDocumentStore 'files'{Rule}");
+        typeof(IRawStoreAccess).IsAssignableFrom(typeof(GameServer.Platform.Couchbase.CouchbaseConnection)).ShouldBeTrue();
+        typeof(IRawStoreAccess).IsAssignableFrom(typeof(GameServer.Platform.Testing.FileDocumentStore)).ShouldBeTrue();
     }
 
     [Fact]
@@ -258,12 +285,17 @@ public sealed class QueryStartupAndLimitTests
 
         ex.Violations.ShouldContain(
             "[aggregate qr_required] hidden member 'Secret' is required, and query 'qrequired.card' reads the aggregate of other players without its " +
-            "hidden members. Fix: give the member a default (an optional property, or a nullable or defaulted constructor parameter), or read the " +
+            "hidden members. Fix: give the member a default (an initializer, a nullable type, or a defaulted constructor parameter), or read the " +
             "aggregate with QueryTarget.Self (FG-027, review r1 M1).");
         ex.Violations.ShouldContain(v => v.StartsWith(
             "[aggregate qr_positional] hidden member 'Secret' is a constructor parameter of a non-nullable reference type without a default value",
             StringComparison.Ordinal));
         ex.Violations.ShouldNotContain(v => v.Contains("'Note'", StringComparison.Ordinal), "a nullable constructor parameter comes back null");
+        ex.Violations.ShouldContain(v => v.StartsWith(
+            "[aggregate qr_uninitialized] hidden member 'Secret' is a non-nullable reference member whose default is null, and query 'qrequired.card'",
+            StringComparison.Ordinal), "review r2 m3");
+        ex.Violations.ShouldNotContain(v => v.Contains("'Kept'", StringComparison.Ordinal), "a member with an initializer comes back as it");
+        ex.Violations.ShouldNotContain(v => v.Contains("'Tags'", StringComparison.Ordinal), "a nullable member may come back null");
 
         // The same aggregates read by a Self query keep their hidden members: nothing is removed, the host starts.
         await using var host = await SampleTestHost.StartAsync(modules: b =>
@@ -319,11 +351,34 @@ public sealed class QueryStartupAndLimitTests
             ValueTask.FromResult(QueryOutcome<string>.Ok($"{lookup}"));
     }
 
-    /// <summary>Clock, config and logger never reach the store: no fault.</summary>
-    public sealed class FineHandler(IClock clock, IGameConfig config, ILogger<FineHandler> logger) : IQueryHandler<ProbeQuery, string>
+    /// <summary>Clock, config and loggers never reach the store, whatever the logger's category: no fault.</summary>
+    public sealed class FineHandler(IClock clock, IGameConfig config, ILogger<FineHandler> logger, ILogger<StoreHandler> category)
+        : IQueryHandler<ProbeQuery, string>
     {
         public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(QueryOutcome<string>.Ok($"{clock}{config}{logger}"));
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{clock}{config}{logger}{category}"));
+    }
+
+    /// <summary>Review r2 m2: wrappers that resolve a forbidden service.</summary>
+    public sealed class WrappersHandler(
+        IEnumerable<IKeyValueStore> stores,
+        Lazy<PlayerSnapshotReader> reader,
+        Func<IPlayerAggregateWriter> writer,
+        IKeyValueStore[] array,
+        Lazy<CardLookup> lookup) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{stores}{reader}{writer}{array}{lookup}"));
+    }
+
+    /// <summary>Review r2 m2: the store initializer and the public raw-access types of the store packages.</summary>
+    public sealed class RawHandler(
+        IStoreInitializer initializer,
+        GameServer.Platform.Couchbase.CouchbaseConnection connection,
+        GameServer.Platform.Testing.FileDocumentStore files) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{initializer}{connection}{files}"));
     }
 
     /// <summary>Review r1 M2: one query per handler shape, no route.</summary>
@@ -339,6 +394,8 @@ public sealed class QueryStartupAndLimitTests
                 Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.locator", [QueryProbeModule.Card])).HandledBy<LocatorHandler>(),
                 Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.wrapped", [QueryProbeModule.Card])).HandledBy<WrappedHandler>(),
                 Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.fine", [QueryProbeModule.Card])).HandledBy<FineHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.wrappers", [QueryProbeModule.Card])).HandledBy<WrappersHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.raw", [QueryProbeModule.Card])).HandledBy<RawHandler>(),
             ],
         };
 
@@ -356,6 +413,18 @@ public sealed class QueryStartupAndLimitTests
 
     public sealed record PositionalHiddenState(string Secret, string? Note, long Score);
 
+    /// <summary>Review r2 m3: <c>Secret</c> is declared non-nullable but nothing gives it a value when it is absent.</summary>
+    public sealed record UninitializedHiddenState
+    {
+        public string Secret { get; init; } = null!;
+
+        public string Kept { get; init; } = string.Empty;
+
+        public IReadOnlyList<string>? Tags { get; init; }
+
+        public long Score { get; init; }
+    }
+
     /// <summary>Review r1 M1: client-visible aggregates whose mappers hide a member that cannot come back as its default.</summary>
     private sealed class RequiredHiddenModule(QueryTarget target) : IGameModule
     {
@@ -366,10 +435,12 @@ public sealed class QueryStartupAndLimitTests
             [
                 new PlayerAggregateDescriptor<RequiredHiddenState>("qr_required", 1, clientVisible: true, () => new RequiredHiddenState { Secret = string.Empty }),
                 new PlayerAggregateDescriptor<PositionalHiddenState>("qr_positional", 1, clientVisible: true, () => new PositionalHiddenState(string.Empty, null, 0)),
+                new PlayerAggregateDescriptor<UninitializedHiddenState>("qr_uninitialized", 1, clientVisible: true, () => new UninitializedHiddenState { Secret = string.Empty }),
             ],
             Queries =
             [
-                Query.Define<ProbeQuery, string>(new QueryDescriptor("qrequired.card", ["qr_required", "qr_positional"], target)).HandledBy<ProbeCardHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qrequired.card", ["qr_required", "qr_positional", "qr_uninitialized"], target))
+                    .HandledBy<ProbeCardHandler>(),
             ],
         };
 
@@ -383,6 +454,11 @@ public sealed class QueryStartupAndLimitTests
                 "qr_positional",
                 s => new CounterWire.CounterState { Value = s.Score },
                 o => o.Hidden(nameof(PositionalHiddenState.Secret), nameof(PositionalHiddenState.Note)).MayStayDefault("increments"));
+            services.AddAggregateWireMapper<UninitializedHiddenState, CounterWire.CounterState>(
+                "qr_uninitialized",
+                s => new CounterWire.CounterState { Value = s.Score },
+                o => o.Hidden(nameof(UninitializedHiddenState.Secret), nameof(UninitializedHiddenState.Kept), nameof(UninitializedHiddenState.Tags))
+                    .MayStayDefault("increments"));
         }
     }
 
