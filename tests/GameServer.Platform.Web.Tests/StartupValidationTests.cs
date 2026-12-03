@@ -42,6 +42,26 @@ public sealed class StartupValidationTests
         });
     }
 
+    /// <summary>Review r1 M7: startup hands the maintenance store the state format of every aggregate collection.</summary>
+    [Fact]
+    public async Task The_started_host_refuses_a_due_query_in_another_format_than_the_aggregate_state_writes()
+    {
+        await using var host = await SampleTestHost.StartAsync();
+        var queries = host.Services.GetRequiredService<GameServer.Platform.Persistence.IMaintenanceQueryStore>();
+        var collection = IdentityAggregates.ProfileDescriptor.Collection;
+
+        var ex = await Should.ThrowAsync<ArgumentException>(() => queries.QueryDueAsync(
+            new GameServer.Platform.Persistence.DueQuery(
+                collection, "state.deleted.purgeAfterUtc", DateTimeOffset.UnixEpoch, 10, Format: GameServer.Platform.Persistence.DueTimeFormat.UnixMilliseconds),
+            CancellationToken.None));
+
+        ex.Message.ShouldContain("stored Standard");
+        (await queries.QueryDueAsync(
+            new GameServer.Platform.Persistence.DueQuery(
+                collection, "state.deleted.purgeAfterUtc", DateTimeOffset.UnixEpoch, 10, Format: GameServer.Platform.Persistence.DueTimeFormat.Json),
+            CancellationToken.None)).ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task Endpoint_without_profile_fails()
     {

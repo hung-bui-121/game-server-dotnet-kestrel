@@ -139,6 +139,36 @@ public sealed class CompactStateTests : IDisposable
         failure.ExceptionType.ShouldBe(typeof(JsonException).FullName);
     }
 
+    /// <summary>
+    /// Review r1 M7: a due query on a compact aggregate's time finds the Unix milliseconds it writes and the ISO string a document
+    /// written before the switch still holds; told the registry's state formats, the store refuses the ISO format there.
+    /// </summary>
+    [Fact]
+    public async Task A_due_query_on_a_compact_time_finds_milliseconds_and_iso_strings_left_by_the_standard_format()
+    {
+        var collection = CompactAggregates.CompactDescriptor.Collection;
+        await _h.RunAsync(SetCompactHandler.Descriptor.Operation, new SetCompact(CompactAggregates.Compact, new CompactState { StartedAtUtc = Started }), "p-due");
+        await _h.RunAsync(
+            SetCompactHandler.Descriptor.Operation, new SetCompact(CompactAggregates.Compact, new CompactState { StartedAtUtc = Started.AddHours(1) }), "p-later");
+        _h.Store.Seed(
+            new DocumentKey(collection, "p-old"),
+            new JsonObject
+            {
+                ["schemaVersion"] = 1,
+                ["rev"] = 1,
+                ["state"] = JsonNode.Parse("""{"note":null,"count":0,"startedAtUtc":"2026-01-01T00:00:00+00:00","seenAtUtc":null,"tags":[]}"""),
+            });
+        _h.Store.UseAggregateStateFormats(_h.Registry.AggregateStateFormats());
+        var now = Started.AddMinutes(1);
+        var format = DueQuery.StateTimeFormat(CompactAggregates.CompactDescriptor.StateFormat);
+
+        var due = await _h.Store.QueryDueAsync(new DueQuery(collection, "state.startedAtUtc", now, 10, Format: format), CancellationToken.None);
+
+        due.Select(d => d.Key.Key).ShouldBe(["p-due", "p-old"]);
+        await Should.ThrowAsync<ArgumentException>(
+            () => _h.Store.QueryDueAsync(new DueQuery(collection, "state.startedAtUtc", now, 10, Format: DueTimeFormat.Json), CancellationToken.None));
+    }
+
     private Task<CommandExecution> Set(string aggregateId, CompactState state) =>
         _h.RunAsync(SetCompactHandler.Descriptor.Operation, new SetCompact(aggregateId, state), PlayerId);
 

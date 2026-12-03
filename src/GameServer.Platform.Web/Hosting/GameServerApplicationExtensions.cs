@@ -365,6 +365,7 @@ public static class GameServerApplicationExtensions
             var transactionOnly = registry.TransactionOnlyCollections();
             (store as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);
             (services.GetService<IKeyValueStore>() as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);
+            (services.GetService<IMaintenanceQueryStore>() as IStateFormatAwareStore)?.UseAggregateStateFormats(registry.AggregateStateFormats());
         }
 
         if (!options.AllowsDevelopmentTools && services.GetService<TestAuthenticationMarker>() is not null)

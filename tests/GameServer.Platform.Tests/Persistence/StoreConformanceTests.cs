@@ -497,6 +497,63 @@ public abstract class StoreConformanceTests
         due.Select(d => d.Key.Key).ShouldBe([group + "-a", group + "-b"]);
     }
 
+    /// <summary>
+    /// Review r1 M7: a compact aggregate writes its times as Unix milliseconds; documents written before the switch to compact still
+    /// hold the ISO string of the standard format. Numbers first, then those strings, each oldest first; other types never match.
+    /// </summary>
+    [Fact]
+    public async Task Due_query_in_unix_milliseconds_returns_due_numbers_then_iso_strings()
+    {
+        var maintenance = (IMaintenanceQueryStore)Store;
+        var group = "msdue-" + Guid.NewGuid().ToString("N");
+        var now = new DateTimeOffset(2026, 1, 1, 0, 0, 5, 500, TimeSpan.Zero);
+        var nowMs = now.ToUnixTimeMilliseconds();
+        await Store.RunTransactionAsync(async tx =>
+        {
+            await tx.InsertAsync(new(Docs, group + "-a"), new JsonObject { ["msDueAt"] = nowMs - 1000 });
+            await tx.InsertAsync(new(Docs, group + "-b"), new JsonObject { ["msDueAt"] = nowMs - 2000 });
+            await tx.InsertAsync(new(Docs, group + "-c"), new JsonObject { ["msDueAt"] = nowMs });
+            await tx.InsertAsync(new(Docs, group + "-d"), new JsonObject { ["msDueAt"] = nowMs + 1 });
+            await tx.InsertAsync(new(Docs, group + "-e"), new JsonObject { ["msDueAt"] = "2026-01-01T00:00:01+00:00" });
+            await tx.InsertAsync(new(Docs, group + "-f"), new JsonObject { ["msDueAt"] = "2026-01-01T00:00:05.75+00:00" });
+            await tx.InsertAsync(new(Docs, group + "-g"), new JsonObject { ["msDueAt"] = true });
+            await tx.InsertAsync(new(Docs, group + "-h"), new JsonObject { ["msDueAt"] = nowMs - 3000, ["doneAt"] = "x" });
+            return true;
+        }, Options);
+
+        var all = await maintenance.QueryDueAsync(new DueQuery(Docs, "msDueAt", now, 100, "doneAt", DueTimeFormat.UnixMilliseconds), CancellationToken.None);
+        all.Select(d => d.Key.Key).ShouldBe([group + "-b", group + "-a", group + "-c", group + "-e"]);
+
+        var limited = await maintenance.QueryDueAsync(new DueQuery(Docs, "msDueAt", now, 2, "doneAt", DueTimeFormat.UnixMilliseconds), CancellationToken.None);
+        limited.Select(d => d.Key.Key).ShouldBe([group + "-b", group + "-a"]);
+
+        var strings = await maintenance.QueryDueAsync(new DueQuery(Docs, "msDueAt", now, 100, "doneAt", DueTimeFormat.Json), CancellationToken.None);
+        strings.Select(d => d.Key.Key).ShouldBe([group + "-e"]);
+    }
+
+    /// <summary>Review r1 M7: told the aggregate state formats, the store refuses a state field queried in another format.</summary>
+    [Fact]
+    public async Task Due_query_on_aggregate_state_in_another_format_than_its_aggregate_writes_is_refused()
+    {
+        if (Store is not IStateFormatAwareStore aware)
+        {
+            return;
+        }
+
+        aware.UseAggregateStateFormats(new Dictionary<string, GameServer.Aggregates.StateFormat>(StringComparer.Ordinal)
+        {
+            ["pa_conf_compact"] = GameServer.Aggregates.StateFormat.Compact,
+            ["pa_conf_standard"] = GameServer.Aggregates.StateFormat.Standard,
+        });
+        var maintenance = (IMaintenanceQueryStore)Store;
+
+        var ex = await Should.ThrowAsync<ArgumentException>(() => maintenance.QueryDueAsync(
+            new DueQuery("pa_conf_compact", "state.dueAtUtc", DateTimeOffset.UnixEpoch, 10, Format: DueTimeFormat.Json), CancellationToken.None));
+        ex.Message.ShouldContain("DueTimeFormat.UnixMilliseconds");
+        await Should.ThrowAsync<ArgumentException>(() => maintenance.QueryDueAsync(
+            new DueQuery("pa_conf_standard", "state.dueAtUtc", DateTimeOffset.UnixEpoch, 10, Format: DueTimeFormat.UnixMilliseconds), CancellationToken.None));
+    }
+
     [Fact]
     public async Task Reference_query_returns_matching_keys_in_key_order_up_to_the_limit()
     {

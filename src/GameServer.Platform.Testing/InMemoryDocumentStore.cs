@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using GameServer.Aggregates;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Commands;
 using GameServer.Platform.Persistence;
@@ -15,7 +18,7 @@ namespace GameServer.Platform.Testing;
 /// </summary>
 public sealed class InMemoryDocumentStore(IClock? clock = null)
     : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, ICollectionAwareStore, IDevelopmentOnlyStore,
-        ITransactionOnlyAwareStore
+        ITransactionOnlyAwareStore, IStateFormatAwareStore
 {
     /// <summary>
     /// A store fed by <paramref name="persistence"/> (research R6): closed until <see cref="LoadCommitted"/>, except for the
@@ -31,9 +34,13 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     private readonly IDocumentPersistence? _persistence;
     private volatile bool _open = true;
     private IReadOnlySet<string> _transactionOnly = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlyDictionary<string, StateFormat>? _aggregateStateFormats;
 
     /// <summary>Collections that refuse plain key-value writes (set at startup from the module registry).</summary>
     public void UseTransactionOnlyCollections(IReadOnlySet<string> collections) => _transactionOnly = collections;
+
+    /// <summary>State format per aggregate collection (set at startup from the module registry; review r1 M7).</summary>
+    public void UseAggregateStateFormats(IReadOnlyDictionary<string, StateFormat> formats) => _aggregateStateFormats = formats;
 
     private readonly Dictionary<DocumentKey, Entry> _documents = [];
     private readonly Lock _lock = new();
@@ -76,22 +83,29 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
-    /// <summary>String comparison like N1QL: the due field is compared with the query value as written, oldest first.</summary>
+    /// <summary>
+    /// Comparison like N1QL: the due field is compared with the query value as written, oldest first; strings only, or for
+    /// <see cref="DueTimeFormat.UnixMilliseconds"/> the numbers first, then the ISO strings (see the Couchbase store).
+    /// </summary>
     public Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken)
     {
         EnsureOpen();
-        query.Validate();
+        query.Validate(_aggregateStateFormats);
         var now = query.NowValue;
+        var nowMilliseconds = query.NowMilliseconds;
+        var numbers = query.Format == DueTimeFormat.UnixMilliseconds;
         lock (_lock)
         {
             EnsureCollection(new DocumentKey(query.Collection, string.Empty));
             IReadOnlyList<StoredDocument> result = _documents
                 .Where(d => d.Key.Collection == query.Collection && IsLive(d.Value))
-                .Select(d => (d.Key, d.Value.Content, Due: PageCursor.StringAt(d.Value.Content, query.DueField)))
-                .Where(r => r.Due is not null
-                            && string.CompareOrdinal(r.Due, now) <= 0
+                .Select(d => (d.Key, d.Value.Content, Due: NodeAt(d.Value.Content, query.DueField) as JsonValue))
+                .Select(r => (r.Key, r.Content, Number: numbers ? NumberOf(r.Due) : null, Text: StringOf(r.Due)))
+                .Where(r => (r.Number <= nowMilliseconds || (r.Text is not null && string.CompareOrdinal(r.Text, now) <= 0))
                             && (query.UnsetField is null || NodeAt(r.Content, query.UnsetField) is null))
-                .OrderBy(r => r.Due, StringComparer.Ordinal)
+                .OrderBy(r => r.Number is null)
+                .ThenBy(r => r.Number)
+                .ThenBy(r => r.Text, StringComparer.Ordinal)
                 .ThenBy(r => r.Key.Key, StringComparer.Ordinal)
                 .Take(query.Limit)
                 .Select(r => new StoredDocument(r.Key, Clone(r.Content), null))
@@ -547,6 +561,12 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
 
     /// <summary>Expiry check without removal (safe while enumerating the documents).</summary>
     private bool IsLive(Entry entry) => entry.ExpiresAt is not { } expiresAt || expiresAt > _clock.UtcNow;
+
+    /// <summary>A JSON number as a double (built from any numeric type); null for any other value.</summary>
+    private static double? NumberOf(JsonValue? value) =>
+        value?.GetValueKind() == JsonValueKind.Number ? double.Parse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture) : null;
+
+    private static string? StringOf(JsonValue? value) => value?.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : null;
 
     /// <summary>Node at a dotted path; null when missing or JSON null (N1QL "not valued").</summary>
     private static JsonNode? NodeAt(JsonObject document, string path)

@@ -6,6 +6,7 @@ using Couchbase.Client.Transactions.Config;
 using Couchbase.KeyValue;
 using Couchbase.Core.Exceptions.Query;
 using Couchbase.Query;
+using GameServer.Aggregates;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Commands;
 using GameServer.Platform.Persistence;
@@ -23,12 +24,16 @@ namespace GameServer.Platform.Couchbase;
 /// CMD-05). The only component of the framework that calls the Couchbase SDK.
 /// </summary>
 public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
-    : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, ITransactionOnlyAwareStore
+    : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, ITransactionOnlyAwareStore, IStateFormatAwareStore
 {
     private IReadOnlySet<string> _transactionOnly = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlyDictionary<string, StateFormat>? _aggregateStateFormats;
 
     /// <summary>Collections that refuse plain key-value writes (set at startup from the module registry).</summary>
     public void UseTransactionOnlyCollections(IReadOnlySet<string> collections) => _transactionOnly = collections;
+
+    /// <summary>State format per aggregate collection (set at startup from the module registry; review r1 M7).</summary>
+    public void UseAggregateStateFormats(IReadOnlyDictionary<string, StateFormat> formats) => _aggregateStateFormats = formats;
 
     private const int CasRetries = 5;
 
@@ -240,25 +245,49 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         return new Page(items, next);
     }
 
+    /// <summary>
+    /// One range scan of the due index; for <see cref="DueTimeFormat.UnixMilliseconds"/> the numbers first, then (while the limit
+    /// is not reached) the ISO strings of documents written before the aggregate switched to compact. Two statements rather than
+    /// one OR: numbers sort before strings, so a single range up to the ISO value would scan every number, due or not.
+    /// </summary>
     public async Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken)
     {
-        query.Validate();
-        var scope = await connection.GetScopeAsync();
-        var result = await scope.QueryAsync<PendingRow>(
-            DueStatement(query),
-            new QueryOptions()
-                .Parameter("now", query.NowValue)
-                .Parameter("limit", query.Limit)
-                .ScanConsistency(QueryScanConsistency.RequestPlus)
-                .CancellationToken(cancellationToken));
-
+        query.Validate(_aggregateStateFormats);
         var rows = new List<StoredDocument>();
+        if (query.Format == DueTimeFormat.UnixMilliseconds)
+        {
+            await QueryDueRangeAsync(query, numbers: true, query.Limit, rows, cancellationToken);
+        }
+
+        if (rows.Count < query.Limit)
+        {
+            await QueryDueRangeAsync(query, numbers: false, query.Limit - rows.Count, rows, cancellationToken);
+        }
+
+        return rows;
+    }
+
+    private async Task QueryDueRangeAsync(DueQuery query, bool numbers, int limit, List<StoredDocument> rows, CancellationToken cancellationToken)
+    {
+        var options = new QueryOptions()
+            .Parameter("limit", limit)
+            .ScanConsistency(QueryScanConsistency.RequestPlus)
+            .CancellationToken(cancellationToken);
+        if (numbers)
+        {
+            options.Parameter("now", query.NowMilliseconds);
+        }
+        else
+        {
+            options.Parameter("now", query.NowValue);
+        }
+
+        var scope = await connection.GetScopeAsync();
+        var result = await scope.QueryAsync<PendingRow>(DueStatement(query, numbers), options);
         await foreach (var row in result.Rows.WithCancellation(cancellationToken))
         {
             rows.Add(new StoredDocument(new DocumentKey(query.Collection, row.Id), row.Doc, null));
         }
-
-        return rows;
     }
 
     public async Task<IReadOnlyList<DocumentKey>> QueryReferencesAsync(ReferenceQuery query, CancellationToken cancellationToken)
@@ -315,15 +344,17 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     }
 
     /// <summary>
-    /// N1QL of <see cref="QueryDueAsync"/> (internal for the EXPLAIN checks of the integration tests, PERF-07). The predicate
-    /// repeats the partial index's WHERE (unset field IS NOT VALUED) so the index serves the query.
+    /// N1QL of <see cref="QueryDueAsync"/> over the string or the number values of the due field (internal for the EXPLAIN checks
+    /// of the integration tests, PERF-07). The predicate repeats the partial index's WHERE (unset field IS NOT VALUED) so the index
+    /// serves the query; the type test keeps values of the other JSON type out (N1QL compares across types by collation order).
     /// </summary>
-    internal static string DueStatement(DueQuery query)
+    internal static string DueStatement(DueQuery query, bool numbers = false)
     {
         var due = Path(query.DueField);
+        var type = numbers ? "IS_NUMBER" : "IS_STRING";
         return
             $"SELECT META(d).id AS id, d AS doc FROM `{query.Collection}` AS d " +
-            $"WHERE {due} <= $now AND IS_STRING({due}) " +
+            $"WHERE {due} <= $now AND {type}({due}) " +
             (query.UnsetField is null ? string.Empty : $"AND {Path(query.UnsetField)} IS NOT VALUED ") +
             $"ORDER BY {due}, META(d).id LIMIT $limit";
     }

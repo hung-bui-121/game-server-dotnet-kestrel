@@ -1,22 +1,38 @@
 using System.Text.Json;
+using GameServer.Aggregates;
 using GameServer.Platform.Aggregates;
 
 namespace GameServer.Platform.Persistence;
 
-/// <summary>How the time field of a <see cref="DueQuery"/> was written; the query value is formatted the same way so string order equals time order.</summary>
+/// <summary>
+/// How the time field of a <see cref="DueQuery"/> was written; the query value is written the same way so the field's order equals
+/// time order. Aggregate state fields (<c>state.*</c> of a <c>pa_*</c> collection) take the format of their aggregate's
+/// <see cref="StateFormat"/> (<see cref="DueQuery.StateTimeFormat"/>); the store refuses any other (slice 019 review r1 M7).
+/// </summary>
 public enum DueTimeFormat
 {
     /// <summary><see cref="AggregateDocumentSerializer.FormatTime"/> (<c>yyyy-MM-ddTHH:mm:ss.fffZ</c>): platform documents.</summary>
     Platform,
 
-    /// <summary>System.Text.Json <see cref="DateTimeOffset"/> at offset 0 (<c>2026-11-29T10:00:00+00:00</c>): aggregate state written from <c>IClock.UtcNow</c>.</summary>
+    /// <summary>
+    /// System.Text.Json <see cref="DateTimeOffset"/> at offset 0 (<c>2026-11-29T10:00:00+00:00</c>): state of a
+    /// <see cref="StateFormat.Standard"/> aggregate written from <c>IClock.UtcNow</c>.
+    /// </summary>
     Json,
+
+    /// <summary>
+    /// Unix milliseconds (a JSON number): state of a <see cref="StateFormat.Compact"/> aggregate (slice 019 FR-030). The query also
+    /// matches the <see cref="Json"/> strings a document written before its aggregate switched to compact still holds (FR-031):
+    /// numbers first, then those strings, each oldest first.
+    /// </summary>
+    UnixMilliseconds,
 }
 
 /// <summary>
-/// Documents whose <paramref name="DueField"/> (a time string) is &lt;= <paramref name="Now"/> and whose
+/// Documents whose <paramref name="DueField"/> (a time in <paramref name="Format"/>) is &lt;= <paramref name="Now"/> and whose
 /// <paramref name="UnsetField"/> (when given) is missing or null; oldest first, then by key; at most <paramref name="Limit"/>;
-/// read at RequestPlus. Needs a partial index on <paramref name="DueField"/> with the same unset predicate (PERF-07).
+/// read at RequestPlus. Needs a partial index on <paramref name="DueField"/> with the same unset predicate (PERF-07). A field
+/// holding another JSON type than the format writes never matches.
 /// </summary>
 public sealed record DueQuery(
     string Collection,
@@ -26,14 +42,32 @@ public sealed record DueQuery(
     string? UnsetField = null,
     DueTimeFormat Format = DueTimeFormat.Platform)
 {
-    /// <summary>Query value compared with the field, as a string in the field's own format.</summary>
+    /// <summary>Aggregate documents keep the serialized state under this member; the envelope around it is platform format.</summary>
+    private const string StateFieldPrefix = "state.";
+
+    /// <summary>
+    /// Query value compared with a string field, in the field's own format; for <see cref="DueTimeFormat.UnixMilliseconds"/> the
+    /// <see cref="DueTimeFormat.Json"/> string a document written before the switch to compact holds.
+    /// </summary>
     public string NowValue => Format switch
     {
-        DueTimeFormat.Json => JsonSerializer.Serialize(Now.ToOffset(TimeSpan.Zero), GameServerJson.Options).Trim('"'),
-        _ => AggregateDocumentSerializer.FormatTime(Now),
+        DueTimeFormat.Platform => AggregateDocumentSerializer.FormatTime(Now),
+        _ => JsonSerializer.Serialize(Now.ToOffset(TimeSpan.Zero), GameServerJson.Options).Trim('"'),
     };
 
-    public void Validate()
+    /// <summary>Query value compared with a number field (<see cref="DueTimeFormat.UnixMilliseconds"/>).</summary>
+    public long NowMilliseconds => Now.ToUnixTimeMilliseconds();
+
+    /// <summary>The format the state of an aggregate stored as <paramref name="format"/> writes its <see cref="DateTimeOffset"/> members in.</summary>
+    public static DueTimeFormat StateTimeFormat(StateFormat format) =>
+        format == StateFormat.Compact ? DueTimeFormat.UnixMilliseconds : DueTimeFormat.Json;
+
+    /// <summary>
+    /// Refuses a malformed query and, given the state format of each aggregate collection (<see cref="IStateFormatAwareStore"/>),
+    /// a state field queried in another format than its aggregate writes: compared across JSON types the field never matches, so
+    /// the job would silently never find a due document (review r1 M7).
+    /// </summary>
+    public void Validate(IReadOnlyDictionary<string, StateFormat>? aggregateStateFormats = null)
     {
         MaintenanceQueryRules.ValidateCollection(Collection);
         MaintenanceQueryRules.ValidateField(DueField);
@@ -43,6 +77,17 @@ public sealed record DueQuery(
         }
 
         MaintenanceQueryRules.ValidateLimit(Limit);
+        if (aggregateStateFormats is not null
+            && aggregateStateFormats.TryGetValue(Collection, out var stateFormat)
+            && DueField.StartsWith(StateFieldPrefix, StringComparison.Ordinal)
+            && StateTimeFormat(stateFormat) is var expected
+            && expected != Format)
+        {
+            throw new ArgumentException(
+                $"Due query on '{Collection}'.{DueField} uses DueTimeFormat.{Format}, but the aggregate's state is stored {stateFormat} and " +
+                $"writes its times as {expected}: the compare would never match. Fix: query it with DueTimeFormat.{expected} " +
+                "(DueQuery.StateTimeFormat(descriptor.StateFormat)).");
+        }
     }
 }
 
@@ -64,10 +109,22 @@ public sealed record ReferenceQuery(string Collection, string Field, string Valu
 /// <summary>Bounded maintenance queries for jobs (PERF-07: N1QL only outside the hot path). Couchbase and in-memory.</summary>
 public interface IMaintenanceQueryStore
 {
-    /// <summary>Documents of <see cref="DueQuery"/> with their committed content (no write handle).</summary>
+    /// <summary>
+    /// Documents of <see cref="DueQuery"/> with their committed content (no write handle). Throws <see cref="ArgumentException"/>
+    /// for a query <see cref="DueQuery.Validate"/> refuses.
+    /// </summary>
     Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<DocumentKey>> QueryReferencesAsync(ReferenceQuery query, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Maintenance store told at startup the state format of every aggregate collection (<c>pa_*</c>), so a due query on a state
+/// field in the wrong <see cref="DueTimeFormat"/> fails on its first run instead of never finding a document (review r1 M7).
+/// </summary>
+public interface IStateFormatAwareStore
+{
+    void UseAggregateStateFormats(IReadOnlyDictionary<string, StateFormat> formats);
 }
 
 internal static class MaintenanceQueryRules
