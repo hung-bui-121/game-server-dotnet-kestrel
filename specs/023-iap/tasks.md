@@ -223,26 +223,47 @@ Platform.Web tests green.
 
 ## Phase 4 — Game grant resolver (US5, FG-043)
 
-- [ ] T040 Public types (FR-040): `IIapGrantResolver`, `IapGrantRequest`, `IIapGrantContext` (business project); the context
+- [x] T040 Public types (FR-040): `IIapGrantResolver`, `IapGrantRequest`, `IIapGrantContext` (business project); the context
   wraps the command context read-only (no `Set`, claim, outbox). Done when: architecture test — the business project still
   references Core only (ARC-01); API compiles with XML doc.
-- [ ] T041 Registration (FR-041): `IapModuleOptions.UseGrantResolver<T>(reads)`; `IapModule.Describe()` builds the `iap.purchase`
+  — `src/GameServer.Modules.Iap/IapGrantResolver.cs` (internal `IapGrantContext`, `IapGrantResolution`). `NewSeed` is namespaced
+  with `iap.grant_resolver:`. Architecture tests green.
+- [x] T041 Registration (FR-041): `IapModuleOptions.UseGrantResolver<T>(reads)`; `IapModule.Describe()` builds the `iap.purchase`
   descriptor per instance (Reads = declared reads); resolver registered transient. VERIFY the startup endpoint check (PCR platform
   §20) and the wire-contract export accept a descriptor that differs from `IapPurchaseHandler.Descriptor` only by Reads; record
   the finding here. Done when: unknown read aggregate → existing startup line; a second `UseGrantResolver` → `ArgumentException`.
-- [ ] T042 Handler integration (FR-042..FR-045): order verified → configured → binding (phase 5 slot) → claim → resolver → fit →
+  — `IapPurchaseHandler.Reading(reads)` + `IapModuleDefinition.Describe(purchaseReads)`; reads that are empty, repeated or touched
+  (`wallet`, `inventory`, `iap`) → `ArgumentException` too. The module registers the resolver transient (only through the option).
+  **Finding:** neither the startup endpoint check nor the wire-contract export reads a command's Reads: `RouteDeclaration.Command`
+  keeps operation, profile and permission only, and `WireCatalogBuilder` reads the Reads of queries only — so a descriptor that
+  differs from `IapPurchaseHandler.Descriptor` only by Reads is accepted (`IapGrantResolverHttpTests` starts such a host and buys).
+- [x] T042 Handler integration (FR-042..FR-045): order verified → configured → binding (phase 5 slot) → claim → resolver → fit →
   grant or park → count → `payment`; `PurchaseCount` reads `IapState.purchaseCounts`. Done when: tests — resolver grants by a
   seeded aggregate; resolver over cap → parked with its grants; not called for `ALREADY_GRANTED` and replay (call counter); first
   purchase count 0, second 1.
-- [ ] T043 Invalid output (FR-046): empty, unknown resource, quantity 0 or over `maxQuantity` → `InvalidOperationException`
+  — `IapPurchaseHandler(catalog, resources, reporter = null, grantResolver = null)`; `IapGrantResolverHandlerTests` (kit) and
+  `IapGrantResolverHttpTests` (HTTP).
+- [x] T043 Invalid output (FR-046): empty, unknown resource, quantity 0 or over `maxQuantity` → `InvalidOperationException`
   naming the resolver → `INTERNAL`, nothing committed (claim free: the same token then succeeds after the fix). Done when: green.
-- [ ] T044 Kit (FR-047): `CommandContextDouble.Create("iap.purchase", …, new IapModule(o => o.UseGrantResolver<T>(…)))` with
+  — also a null element and a negative quantity. HTTP: 500 `INTERNAL`, the host log holds the message with the resolver's full
+  name, the wallet is unchanged, and after the "fix" the same token is granted `OK`.
+- [x] T044 Kit (FR-047): `CommandContextDouble.Create("iap.purchase", …, new IapModule(o => o.UseGrantResolver<T>(…)))` with
   `SeedAggregate`; `PreviewCommit` of granted and parked outcomes. Done when: TestKit tests green; `TestKitArchitectureTests`
   allow-list changed only if a new internal is used (record which).
-- [ ] T045 Sample tests (FR-048, SC-004): test-only resolver (chapter-like value from a sample aggregate, first-time bonus) over
+  — no TestKit change was needed (`Create` already runs the given module instance's `Describe()`; the seeding method is `Seed`).
+  The tests live in `tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs` (the TestKit test project does not reference the IAP
+  or sample modules). Allow-list unchanged.
+- [x] T045 Sample tests (FR-048, SC-004): test-only resolver (chapter-like value from a sample aggregate, first-time bonus) over
   HTTP on in-memory and File. Done when: green; the sample host itself registers no resolver.
-- [ ] T046 Docs (FR-049): PCR `iap` "Resolver", consumer guide IAP section (register, read, test, first-time bonus, pre-023
+  — `StageGrantResolver` (100 gems per unlocked stage of `progression`, 500 gold the first time); theory over
+  `TestStoreKind.InMemory` and `File`; replay returns the same result bytes and `ALREADY_GRANTED` does not call the resolver.
+  `samples/SampleHost/Program.cs` unchanged (`AddModule<IapModule>()`).
+- [x] T046 Docs (FR-049): PCR `iap` "Resolver", consumer guide IAP section (register, read, test, first-time bonus, pre-023
   counts), module-authoring note on `ReplaceHandler`. Done when: the guide example compiles as a fixture or test.
+  — consumer guide §17.4; its example is compiled verbatim as `GuideStageGrantResolver` and run by
+  `The_consumer_guide_example_grants_by_stage_with_a_first_time_bonus`; module-authoring §6 note.
+
+Checkpoint 4 result: in-memory 3668 / 3535 / 133 skipped / 0 failed; File 3668 / 3535 / 133 / 0 failed.
 
 Checkpoint 4: commit `feat(iap): game grant resolver with read access and purchase counts (FG-043)`; Iap, TestKit,
 SampleGame, Architecture tests green.

@@ -12,9 +12,9 @@ SMP-04, ANA-01.
 command `iap.purchase` (Touches `wallet`, `inventory`, `iap` từ slice 023; 1 claim marker) cấp quà theo `iap.json`.
 
 Thứ tự trong handler (slice 023 FR-042): verify hợp lệ → sản phẩm có trong `iap.json` (`PRODUCT_NOT_CONFIGURED`) → claim
-(`ALREADY_GRANTED`) → kiểm **mọi** grant vừa cùng lúc (`EconomyOperations.Fits`, PCR economy) → vừa: cấp như trước; không vừa:
-**park** (mục "Purchase không vừa") → tăng `purchaseCounts` → record `payment`. Không có lần từ chối nào sau claim, trừ danh sách
-parked đầy (FR-005).
+(`ALREADY_GRANTED`) → resolver của game nếu có (mục "Resolver") → kiểm **mọi** grant vừa cùng lúc (`EconomyOperations.Fits`, PCR
+economy) → vừa: cấp như trước; không vừa: **park** (mục "Purchase không vừa") → tăng `purchaseCounts` → record `payment`. Không có
+lần từ chối nào sau claim, trừ danh sách parked đầy (FR-005).
 
 | Store | External reference | Claim key | Ledger |
 | --- | --- | --- | --- |
@@ -254,3 +254,35 @@ purchase chưa acknowledge và nó được cấp (Google trong 3 ngày); park s
 **Logs và metric.** Báo cáo của handler đi qua `IIapReporter` (business project không có logger, ARC-01; module đăng ký
 `IapReporter`): Error cho sản phẩm thiếu và parking đầy, Warning cho entry có resource lạ. `IapMetrics` (`GameServer.Iap`):
 `iap_parking_full_total`.
+
+## Resolver: game quyết định purchase cấp gì (slice 023 — FG-043, FR-040..FR-049)
+
+| Phần | Project | Ý nghĩa |
+| --- | --- | --- |
+| `IIapGrantResolver.ResolveAsync(IapGrantRequest, IIapGrantContext)` | business | trả `null` (= grant của `iap.json`) hoặc danh sách grant khác rỗng |
+| `IapGrantRequest(Purchase, CatalogGrants)` | business | purchase đã verify và grant cấu hình của product |
+| `IIapGrantContext` | business | **chỉ đọc**: `Actor`, `Now`, `Config`, `Get<T>(aggregateId)` (`wallet`, `inventory`, `iap` + Reads khai báo, trạng thái trước purchase này), `PurchaseCount(store, productId)`, `NewSeed(purpose)` (namespace riêng `iap.grant_resolver:`). Không có `Set`, claim, outbox |
+| `new IapModule(o => o.UseGrantResolver<T>(reads: [...]))` | adapter | một resolver mỗi deployment (gọi hai lần → `ArgumentException`; read rỗng, trùng hoặc là `wallet`/`inventory`/`iap` → `ArgumentException`); module đăng ký `T` transient, tạo mỗi attempt cùng handler |
+
+- **Descriptor theo instance (FR-041):** `IapModule.Describe()` = `IapModuleDefinition.Describe(reads)`; `iap.purchase` có Reads =
+  reads khai báo (`IapPurchaseHandler.Reading(reads)`), Touches và số claim không đổi. Aggregate lạ → dòng khởi động có sẵn
+  `[module iap] command 'iap.purchase' references unknown aggregate '<id>'. …`. Đã kiểm (T041): kiểm endpoint lúc khởi động và
+  export wire contract không đọc Reads của command (route chỉ mang operation, profile, permission; `WireCatalogBuilder` chỉ đọc
+  Reads của query), nên descriptor khác `IapPurchaseHandler.Descriptor` chỉ ở Reads được chấp nhận (test HTTP khởi động và mua).
+- **Khi nào chạy (FR-042):** sau claim, trước kiểm vừa: không bao giờ cho `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`,
+  `ALREADY_GRANTED` hay replay; grant của nó được cấp, hoặc park khi không vừa (FR-044), và là thứ receipt replay. Sản phẩm vẫn phải
+  có trong `iap.json` (danh sách cho phép, FR-043 **[DEFAULT]**).
+- **`PurchaseCount` (FR-045):** `IapState.purchaseCounts["{store}:{productId}"]`, tăng ở mọi `iap.purchase` commit (cấp hoặc park),
+  đọc trước khi tăng: lần mua đầu = 0. **Purchase trước slice 023 không được đếm**: bonus lần đầu sẽ được cấp thêm một lần cho người
+  đã mua trước khi nâng cấp (ghi trong release notes).
+- **Output sai (FR-046):** danh sách rỗng, phần tử null, resource không có trong `resources.json`, quantity ngoài 1..`maxQuantity` →
+  `InvalidOperationException` `IAP grant resolver <FullName> returned <vấn đề> for '<store>:<productId>'. Fix: …` → runner trả
+  `INTERNAL` (500) và log exception; không commit gì, claim còn trống: sửa xong, lần store đưa lại purchase thì được cấp. Client
+  không acknowledge `INTERNAL`.
+- **Không dùng `ReplaceHandler` cho việc này:** `ConfigureExtensions(x => x.ReplaceHandler(...))` thay handler nhưng giữ descriptor
+  (không thêm Reads) và bắt game tự làm claim, ledger, payment, park.
+- **Test:** kit — `CommandContextDouble.Create("iap.purchase", new EconomyModule(), <module có aggregate>, new IapModule(o =>
+  o.UseGrantResolver<T>([...])))`, `Seed` aggregate, `new IapPurchaseHandler(catalog, resources, grantResolver: resolver)`,
+  `PreviewCommit` (granted và parked) — `tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs`; HTTP —
+  `IapGrantResolverHttpTests` (in-memory và File). Resolver mẫu `tests/SampleGame.Tests/StageGrantResolver.cs` (chỉ trong test;
+  sample host không đăng ký resolver).

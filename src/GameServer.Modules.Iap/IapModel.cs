@@ -88,7 +88,11 @@ public static class IapModuleDefinition
 {
     public const string ModuleName = "iap";
 
-    public static GameServer.Modules.ModuleDescriptor Describe() => new()
+    /// <summary>
+    /// The module descriptor; <paramref name="purchaseReads"/> are the aggregates the host's grant resolver reads (FR-041), added to
+    /// the Reads of <c>iap.purchase</c> (startup refuses an unknown one).
+    /// </summary>
+    public static GameServer.Modules.ModuleDescriptor Describe(IReadOnlyList<string>? purchaseReads = null) => new()
     {
         Name = ModuleName,
         Version = "0.2.0",
@@ -99,7 +103,9 @@ public static class IapModuleDefinition
         Aggregates = [IapAggregates.IapDescriptor],
         Commands =
         [
-            Command.Define<IapPurchaseCommand, IapPurchaseResult>(IapPurchaseHandler.Descriptor).HandledBy<IapPurchaseHandler>(),
+            Command.Define<IapPurchaseCommand, IapPurchaseResult>(
+                    purchaseReads is { Count: > 0 } ? IapPurchaseHandler.Reading(purchaseReads) : IapPurchaseHandler.Descriptor)
+                .HandledBy<IapPurchaseHandler>(),
             Command.Define<IapDeliverParkedCommand, IapDeliverParkedResult>(IapDeliverParkedHandler.Descriptor).HandledBy<IapDeliverParkedHandler>(),
             Command.Define<IapDiscardParkedCommand, IapDiscardParkedResult>(IapDiscardParkedHandler.Descriptor).HandledBy<IapDiscardParkedHandler>(),
         ],

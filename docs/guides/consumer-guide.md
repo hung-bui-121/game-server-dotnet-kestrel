@@ -2435,3 +2435,41 @@ start with one line naming the keys; a broken value gives one line with the key 
 key and every alias get the OPS-08 check outside Development/Test (not in an `appsettings*.json`). `token_uri` in the file is
 ignored: `Iap:Google:TokenUri` stays the only source. A host workaround that decoded the key file and fed the pair (zh-pvp
 `GoogleServiceAccountJson.cs`) is no longer needed; see the slice 023 release notes.
+
+### 17.4 Deciding what a purchase grants
+
+`iap.json` stays the list of products the server sells; a game whose grants depend on game state registers a grant resolver:
+
+```csharp
+builder.AddModule(new IapModule(o => o.UseGrantResolver<StageGrantResolver>(reads: [SampleGameAggregates.Progression])));
+
+public sealed class StageGrantResolver : IIapGrantResolver
+{
+    public ValueTask<IReadOnlyList<IapGrant>?> ResolveAsync(IapGrantRequest request, IIapGrantContext context)
+    {
+        if (request.Purchase.ProductId != "gems_100")
+        {
+            return ValueTask.FromResult<IReadOnlyList<IapGrant>?>(null); // the iap.json grants
+        }
+
+        var stage = context.Get<ProgressionState>(SampleGameAggregates.Progression).Stage;
+        List<IapGrant> grants = [new IapGrant("gem", 100L * stage)];
+        if (context.PurchaseCount(request.Purchase.Store, request.Purchase.ProductId) == 0)
+        {
+            grants.Add(new IapGrant("gold", 500)); // first-time bonus
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<IapGrant>?>(grants);
+    }
+}
+```
+
+This example is compiled and run as written in `tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs`
+(`GuideStageGrantResolver`); `StageGrantResolver.cs` next to it is the same rule with a test probe, used over HTTP. The resolver is created
+from DI for every attempt, reads `wallet`, `inventory`, `iap` and the declared aggregates (read-only: no write, claim or outbox),
+runs after the claim (never for `ALREADY_GRANTED` or a replay), and its grants are granted or parked like catalog grants. Return null
+for the catalog grants; an empty list, an unknown resource or a quantity outside 1..`maxQuantity` fails the purchase with `INTERNAL`
+and commits nothing. `PurchaseCount` counts purchases from slice 023 on: players who bought before the upgrade get a first-time bonus
+once more. Test it with `CommandContextDouble.Create("iap.purchase", …, new IapModule(o => o.UseGrantResolver<T>(…)))` and `Seed`
+(`tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs`). Do not use `ReplaceHandler` for this: it keeps the descriptor, so the
+replacement cannot read game aggregates.

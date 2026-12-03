@@ -527,7 +527,9 @@ gameServer.ConfigureExtensions(x => x
 ```
 
 Gọi sau `AddModule` của module gốc. Handler thay thế vẫn chạy trong pipeline chung (auth, gate, idempotency,
-transaction).
+transaction). `ReplaceHandler` giữ **descriptor** của command gốc (Touches, Reads, số claim): handler thay thế không đọc được
+aggregate mà descriptor không khai báo. Module cần cho game đọc thêm aggregate thì cho một hook có descriptor theo instance, như
+IAP: `new IapModule(o => o.UseGrantResolver<T>(reads: [...]))` (slice 023, PCR iap "Resolver"), thay vì để game thay cả handler.
 
 ## 7. Dùng module như service
 

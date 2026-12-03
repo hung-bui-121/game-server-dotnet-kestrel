@@ -14,10 +14,60 @@ public sealed class IapModuleOptions
         GoogleServiceAccountSource.PrivateKeyKey,
     ];
 
+    private static readonly string[] PurchaseTouches = [.. IapPurchaseHandler.Descriptor.Touches];
+
     private readonly List<string> _googleJsonKeys = [];
 
     /// <summary>The aliases of the service account JSON, in the order they are read.</summary>
     public IReadOnlyList<string> GoogleServiceAccountJsonKeyAliases => _googleJsonKeys;
+
+    /// <summary>The game's grant resolver of <c>iap.purchase</c>; null keeps the catalog grants.</summary>
+    public Type? GrantResolverType { get; private set; }
+
+    /// <summary>The aggregates the grant resolver reads (the Reads of <c>iap.purchase</c>).</summary>
+    public IReadOnlyList<string> GrantResolverReads { get; private set; } = [];
+
+    /// <summary>
+    /// The game's rule for what a purchase grants (slice 023 FR-041): <typeparamref name="TResolver"/> is created from DI for every
+    /// <c>iap.purchase</c> attempt (registered transient by the module) and may read <paramref name="reads"/> besides <c>wallet</c>,
+    /// <c>inventory</c> and <c>iap</c>; an unknown aggregate fails the start like any command's Reads. One resolver per deployment.
+    /// </summary>
+    /// <exception cref="ArgumentException">A resolver is already set, or a read is empty, repeated or already touched by the command.</exception>
+    public IapModuleOptions UseGrantResolver<TResolver>(IEnumerable<string>? reads = null)
+        where TResolver : class, IIapGrantResolver
+    {
+        if (GrantResolverType is not null)
+        {
+            throw new ArgumentException(
+                $"The IAP grant resolver is already {GrantResolverType.FullName}; a deployment has one (UseGrantResolver called twice).",
+                nameof(TResolver));
+        }
+
+        List<string> declared = [];
+        foreach (var read in reads ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(read))
+            {
+                throw new ArgumentException("An aggregate id read by the grant resolver must not be empty.", nameof(reads));
+            }
+
+            if (PurchaseTouches.Contains(read, StringComparer.Ordinal))
+            {
+                throw new ArgumentException($"'{read}' is touched by iap.purchase and readable already; do not declare it as a read.", nameof(reads));
+            }
+
+            if (declared.Contains(read, StringComparer.Ordinal))
+            {
+                throw new ArgumentException($"The aggregate '{read}' is declared twice.", nameof(reads));
+            }
+
+            declared.Add(read);
+        }
+
+        GrantResolverType = typeof(TResolver);
+        GrantResolverReads = declared;
+        return this;
+    }
 
     /// <summary>
     /// Extra configuration keys holding the Google service account key file (its JSON text or base64), read in order before

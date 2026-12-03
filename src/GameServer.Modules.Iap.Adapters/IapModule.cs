@@ -31,22 +31,29 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
     public const string DiscardParkedRoute = IapRoutes.DiscardParkedTemplate;
 
     private readonly string[] _googleJsonKeyAliases;
+    private readonly Type? _grantResolverType;
+    private readonly string[] _purchaseReads;
 
     public IapModule()
         : this(_ => { })
     {
     }
 
-    /// <summary>The module with host options (slice 023 FR-032), e.g. the aliases of the Google service account JSON.</summary>
+    /// <summary>
+    /// The module with host options (slice 023): the aliases of the Google service account JSON (FR-032), the game's grant resolver
+    /// and what it reads (FR-041). The descriptor is built per instance.
+    /// </summary>
     public IapModule(Action<IapModuleOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
         var options = new IapModuleOptions();
         configure(options);
         _googleJsonKeyAliases = [.. options.GoogleServiceAccountJsonKeyAliases];
+        _grantResolverType = options.GrantResolverType;
+        _purchaseReads = [.. options.GrantResolverReads];
     }
 
-    public ModuleDescriptor Describe() => IapModuleDefinition.Describe();
+    public ModuleDescriptor Describe() => IapModuleDefinition.Describe(_purchaseReads);
 
     public void ConfigureServices(IServiceCollection services, ModuleContext context)
     {
@@ -63,6 +70,13 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
         services.AddHttpClient(GooglePlayReceiptVerifier.HttpClientName, (sp, client) =>
             client.Timeout = TimeSpan.FromSeconds(sp.GetRequiredService<IOptions<IapOptions>>().Value.StoreTimeoutSeconds));
         services.AddSingleton<IStoreReceiptVerifiers, StoreVerifiers>();
+        if (_grantResolverType is not null)
+        {
+            // Created per attempt with the handler (FR-041); a game's own registration of the interface without the option would
+            // run without its Reads, so the module owns the registration.
+            services.AddTransient(typeof(IIapGrantResolver), _grantResolverType);
+        }
+
         services.TryAddSingleton<IapMetrics>();
         services.TryAddSingleton<IIapReporter, IapReporter>();
         services.AddAggregateWireMapper<IapState, Wire.IapState>(IapAggregates.Iap, IapWireMapping.State);

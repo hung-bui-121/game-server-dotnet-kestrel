@@ -24,10 +24,15 @@ public sealed record IapPurchaseResult(IReadOnlyList<IapGrant> Granted)
 /// <summary>
 /// <c>iap.purchase</c> (SMP-04, IAP-02, ECO-08; slice 023): grants the catalog items once per external reference. The claim marker
 /// <c>extref::iap_{store}::{reference}</c> commits with the grant and the receipt. Order (FR-042): verified, product configured, claim,
-/// fit check, then grant or park (all or nothing, FR-001), purchase count, <c>payment</c> record. A purchase whose grants do not fit
-/// is parked and committed with <c>PURCHASE_PARKED</c>: the money was taken, so the claim and the payment record commit too.
+/// the game's <see cref="IIapGrantResolver"/> when one is registered (null = catalog grants), fit check, then grant or park (all or
+/// nothing, FR-001), purchase count, <c>payment</c> record. A purchase whose grants do not fit is parked and committed with
+/// <c>PURCHASE_PARKED</c>: the money was taken, so the claim and the payment record commit too.
 /// </summary>
-public sealed class IapPurchaseHandler(IapCatalog catalog, ResourceCatalog resources, IIapReporter? reporter = null)
+public sealed class IapPurchaseHandler(
+    IapCatalog catalog,
+    ResourceCatalog resources,
+    IIapReporter? reporter = null,
+    IIapGrantResolver? grantResolver = null)
     : ICommandHandler<IapPurchaseCommand, IapPurchaseResult>
 {
     public const string Operation = "iap.purchase";
@@ -38,8 +43,18 @@ public sealed class IapPurchaseHandler(IapCatalog catalog, ResourceCatalog resou
 
     private readonly IIapReporter _reporter = reporter ?? SilentIapReporter.Instance;
 
-    public static CommandDescriptor Descriptor { get; } =
-        new(Operation, touches: [EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap], maxClaimMarkers: 1);
+    /// <summary>The descriptor without a grant resolver (no Reads).</summary>
+    public static CommandDescriptor Descriptor { get; } = Reading([]);
+
+    /// <summary>
+    /// The descriptor of a module whose grant resolver reads <paramref name="reads"/> (FR-041): same operation, Touches and claim
+    /// count, Reads added. The route keeps <see cref="Descriptor"/> (a route carries the operation, profile and permission only).
+    /// </summary>
+    public static CommandDescriptor Reading(IReadOnlyList<string> reads)
+    {
+        ArgumentNullException.ThrowIfNull(reads);
+        return new(Operation, touches: [EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap], reads: reads, maxClaimMarkers: 1);
+    }
 
     public async ValueTask<CommandOutcome<IapPurchaseResult>> HandleAsync(IapPurchaseCommand request, ICommandContext context)
     {
@@ -51,7 +66,7 @@ public sealed class IapPurchaseHandler(IapCatalog catalog, ResourceCatalog resou
             return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.InvalidReceipt);
         }
 
-        if (catalog.Find(purchase.Store, purchase.ProductId) is not { } grants)
+        if (catalog.Find(purchase.Store, purchase.ProductId) is not { } catalogGrants)
         {
             // FR-009: a real payment of a product the server does not know. Not parked: once the config is fixed, the store presents
             // the unacknowledged purchase again and it is granted.
@@ -67,6 +82,7 @@ public sealed class IapPurchaseHandler(IapCatalog catalog, ResourceCatalog resou
         var transactionId = IapAnalytics.TransactionId(purchase);
         var orderId = string.IsNullOrEmpty(purchase.OrderId) ? null : purchase.OrderId;
         var state = context.Get<IapState>(IapAggregates.Iap);
+        var grants = await IapGrantResolution.ResolveAsync(grantResolver, resources, purchase, catalogGrants, context, state);
         IapPurchaseResult result;
         ErrorCode? code = null;
         if (EconomyOperations.Fits(context, resources, grants.Select(g => (g.Resource, g.Quantity))))
