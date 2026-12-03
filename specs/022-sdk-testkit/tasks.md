@@ -307,3 +307,15 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   check of the five framework sets stays.
 - [x] Review r2 verification: Release `--no-incremental` build 0 warnings / 0 errors at `9da69b7`; full suite in-memory 3533 / 3400
   passed / 0 failed / 133 skipped, File 3533 / 3400 / 0 / 133 (first run each); Unity-define compile check OK. No flaky test.
+
+## Review r3 (2026-12-03: CONDITIONAL — 1 Major, 1 minor)
+
+- [x] M1 `SendCommandAsync` with an id already in the pending store: `EnsureResendable(existing)` refuses an `Expired` entry
+  (`InvalidOperationException`: "Pending command {id} is Expired: a resend may run it again on the server. Discard it
+  (DiscardPendingCommand).") and an `OtherPlayer` entry (another player's, or no session; never overwritten), before any request or
+  disk write; a re-record keeps `existing.RecordedAtServerUtc`. Tests (`WholeCallCommitTests`): entry recorded `MaxAge` + 1 h ago →
+  refused, no request, entry untouched; two sends 10 h apart keep the first time and the entry turns `Expired` on schedule (then
+  refused); another player's entry → refused, `PlayerId` unchanged. Docs: XML of `SendCommandAsync`, consumer guide §13.5 (new
+  bullet), PCR unity-sdk, BC-5.
+- [x] m1 The same id with other body bytes → `ArgumentException` (param `requestId`) before recording or sending. Also another
+  route (same broken-entry defect: the stored route would not match the resend). Test: theory over both.

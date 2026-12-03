@@ -33,7 +33,11 @@ namespace GameServer.Client
         /// false, <see cref="CommandResult{TResult}.EarlierAttemptMayHaveCommitted"/> true) only while it is still in the pending
         /// store (review r2 C1): without a store, or after its entry was removed, the SDK cannot know the id was used. An
         /// <see cref="OperationCanceledException"/> after the first attempt was sent means the outcome is unknown: resend the pending
-        /// entry (same id), never a new id (review r2 m2).
+        /// entry (same id), never a new id (review r2 m2). Sending an id that is already pending (review r3): re-recording keeps the
+        /// first send's time, so the entry still ages towards <c>PendingCommandMaxAge</c>; an <see cref="PendingCommandStatus.Expired"/>
+        /// or <see cref="PendingCommandStatus.OtherPlayer"/> entry is refused with InvalidOperationException (a resend past the server's
+        /// replay window may run the command again; another player's entry is never taken over), and other bytes or another route for
+        /// the same id with ArgumentException — all before any network call or disk write.
         /// </summary>
         public async Task<CommandResult<TResult>> SendCommandAsync<TResult>(
             string route,
@@ -50,14 +54,44 @@ namespace GameServer.Client
             var playerId = _session.PlayerId;
 
             // An id already in the store was sent by an earlier call whose outcome stayed unknown (review r2 C1).
-            var sentBefore = store != null && store.Entries.Any(c => string.Equals(c.RequestId, id, StringComparison.Ordinal));
-            if (store != null && !string.IsNullOrEmpty(playerId))
+            var existing = store?.Entries.FirstOrDefault(c => string.Equals(c.RequestId, id, StringComparison.Ordinal));
+            if (existing != null)
             {
-                // Before the first attempt: from here on the command may reach the server.
-                store.Record(new PendingCommand(id, playerId!, route, body, ServerNow));
+                EnsureResendable(existing);
+                if (!string.Equals(existing.Route, route, StringComparison.Ordinal) || !existing.BodyBytes.SequenceEqual(body))
+                {
+                    // Review r3 m1: recording it would leave an entry whose resend the server refuses (IDEMPOTENCY_PAYLOAD_MISMATCH).
+                    throw new ArgumentException(
+                        $"Request id {id} is already pending with other bytes or another route: the server would refuse the resend with " +
+                        "IDEMPOTENCY_PAYLOAD_MISMATCH. Resend the pending entry as it is (ResendPendingAsync), or use a new request id.",
+                        nameof(requestId));
+                }
             }
 
-            return await SendCommandCoreAsync(route, body, id, token, resultParser, sentBefore, cancellationToken);
+            if (store != null && !string.IsNullOrEmpty(playerId))
+            {
+                // Before the first attempt: from here on the command may reach the server. A re-record keeps the first send's time,
+                // so repeated resends never keep an entry younger than the server's replay window (review r3 M1).
+                store.Record(new PendingCommand(id, playerId!, route, body, existing?.RecordedAtServerUtc ?? ServerNow));
+            }
+
+            return await SendCommandCoreAsync(route, body, id, token, resultParser, existing != null, cancellationToken);
+        }
+
+        /// <summary>Review r3 M1: an already-pending id is sent again only by the same player inside its resend window.</summary>
+        private void EnsureResendable(PendingCommand existing)
+        {
+            var id = existing.RequestId;
+            switch (StatusOf(existing))
+            {
+                case PendingCommandStatus.Expired:
+                    throw new InvalidOperationException(
+                        $"Pending command {id} is Expired: a resend may run it again on the server. Discard it (DiscardPendingCommand).");
+                case PendingCommandStatus.OtherPlayer:
+                    throw new InvalidOperationException(
+                        $"Pending command {id} was recorded for another player (or there is no session): only that player's session may " +
+                        "send it again. Log in as that player and resend it, or discard it (DiscardPendingCommand).");
+            }
         }
 
         /// <summary>

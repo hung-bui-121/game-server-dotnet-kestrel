@@ -125,6 +125,88 @@ public sealed class WholeCallCommitTests
         store.Entries.ShouldHaveSingleItem().RequestId.ShouldBe(CallerId);
     }
 
+    private static readonly TimeSpan MaxAge = new GameServerClientOptions(new Uri("http://x/"), "1", "p", "b").PendingCommandMaxAge;
+
+    /// <summary>
+    /// Review r3 M1: an Expired entry may be past the server's replay window, so sending its id again could run the command a second
+    /// time; it is refused before any request.
+    /// </summary>
+    [Fact]
+    public async Task Sending_an_expired_pending_id_is_refused_before_any_request()
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, _) = PendingClients.Create(store);
+        var old = new PendingCommand(
+            CallerId, PendingClients.PlayerId, PendingClients.Route, PendingClients.Request().ToByteArray(), client.ServerNow - MaxAge - TimeSpan.FromHours(1));
+        store.Record(old);
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(() => SendAsync(client));
+
+        ex.Message.ShouldBe($"Pending command {CallerId} is Expired: a resend may run it again on the server. Discard it (DiscardPendingCommand).");
+        transport.Requests.ShouldBeEmpty();
+        store.Entries.ShouldHaveSingleItem().RecordedAtServerUtc.ShouldBe(old.RecordedAtServerUtc);
+    }
+
+    /// <summary>Review r3 M1: every resend through SendCommandAsync keeps the first send's time, so the entry still ages.</summary>
+    [Fact]
+    public async Task Re_recording_a_pending_id_keeps_the_first_send_time()
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, clock) = PendingClients.Create(store);
+        transport.Otherwise = _ => FakeTransport.Envelope(503, ErrorCodes.Maintenance, retryable: true, codeNumber: 10);
+        await Should.ThrowAsync<GameServerException>(() => SendAsync(client));
+        var first = store.Entries.ShouldHaveSingleItem().RecordedAtServerUtc;
+
+        clock.UtcNow += TimeSpan.FromHours(10);
+        clock.Monotonic += TimeSpan.FromHours(10);
+        await Should.ThrowAsync<GameServerException>(() => SendAsync(client));
+
+        store.Entries.ShouldHaveSingleItem().RecordedAtServerUtc.ShouldBe(first);
+        client.StatusOf(store.Entries[0]).ShouldBe(PendingCommandStatus.Resendable);
+
+        clock.UtcNow += MaxAge;
+        clock.Monotonic += MaxAge;
+        client.StatusOf(store.Entries[0]).ShouldBe(PendingCommandStatus.Expired, "the resends did not make it younger");
+        await Should.ThrowAsync<InvalidOperationException>(() => SendAsync(client));
+        transport.Requests.Count.ShouldBe(2);
+    }
+
+    /// <summary>Review r3 M1: an entry recorded for another player is never taken over by this session.</summary>
+    [Fact]
+    public async Task Sending_another_player_s_pending_id_is_refused_and_the_entry_is_untouched()
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, _) = PendingClients.Create(store);
+        var other = new PendingCommand(CallerId, "p_other", PendingClients.Route, PendingClients.Request().ToByteArray(), client.ServerNow);
+        store.Record(other);
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(() => SendAsync(client));
+
+        ex.Message.ShouldStartWith($"Pending command {CallerId} was recorded for another player");
+        transport.Requests.ShouldBeEmpty();
+        store.Entries.ShouldHaveSingleItem().PlayerId.ShouldBe("p_other");
+    }
+
+    /// <summary>Review r3 m1: the same id with other bytes (or another route) would leave a broken entry; refused before anything.</summary>
+    [Theory]
+    [InlineData("other bytes")]
+    [InlineData("other route")]
+    public async Task Sending_a_pending_id_with_other_bytes_or_route_is_refused(string change)
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, _, _) = PendingClients.Create(store);
+        var entry = Pending(client);
+        store.Record(entry);
+
+        var ex = await Should.ThrowAsync<ArgumentException>(() => change == "other bytes"
+            ? client.SendCommandAsync(PendingClients.Route, PendingClients.Request("inventory"), SdkCore.SnapshotResponse.Parser, CallerId)
+            : client.SendCommandAsync("api/v1/test/other", PendingClients.Request(), SdkCore.SnapshotResponse.Parser, CallerId));
+
+        ex.Message.ShouldStartWith($"Request id {CallerId} is already pending with other bytes or another route");
+        transport.Requests.ShouldBeEmpty();
+        store.Entries.ShouldHaveSingleItem().Body.ShouldBe(entry.Body);
+    }
+
     [Fact]
     public async Task A_new_caller_owned_id_answered_by_the_gate_is_definitely_not_committed()
     {
