@@ -1,0 +1,132 @@
+# Tasks: 022 sdk-testkit
+
+Spec: `spec.md`; research with file:line: `research.md`. Owner order: FG-033, FG-034, FG-032, FG-035, FG-036, FG-031.
+Phases 1–2 are sequential (both touch `GameServerClient.cs`); phases 3, 4 and 5 touch disjoint files and may run in parallel
+after phase 2. Each phase ends with a commit and a green run of the projects it touches (checkpoint). Tests:
+`DOTNET_ROOT=$HOME/.dotnet10` (bash), in-memory and File (`TestStores`).
+
+## Phase 0 — Baseline
+
+- [ ] T001 Record the baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File (021 end:
+  3370 / 3237 passed / 133 skipped). Done when: numbers written under this task.
+
+## Phase 1 — Section store events (US1, FG-033)
+
+- [ ] T010 `SectionStore` batch apply: an internal entry point that applies a login (sections, unavailable list, same player or
+  not) or a clear with no event, computes the net change per id (removed, carried, kept-and-present) and the changed marks,
+  then raises `SectionChanged` (removed ordinal → carried wire order → kept ordinal, once per id), `AvailabilityChanged`,
+  `SectionsReset` (FR-001..FR-003). `ClearExcept`/`DropMarksExcept` folded in or removed. Done when: the store has one code
+  path for login/clear and no event is raised before the last mutation (test T014-c).
+- [ ] T011 `Clear()` (public) uses the batch: `SectionChanged` per removed id, `AvailabilityChanged` per dropped mark,
+  `SectionsReset` (FR-001, FR-004). Done when: T014-d green.
+- [ ] T012 `SectionStoreReset` (class, ctor + get-only `Removed`, `Kept`, `PlayerChanged`; C# 9, no record/`init`) and event
+  `SectionsReset`, both in `SectionStore.cs` (no new package file) (FR-005). Done when: `UnityPackageMetaTests` and
+  `SdkPublicApiTests` green.
+- [ ] T013 `GameServerClient.ApplyLogin` and `ClearSections()` (logout, deletion) call the batch; token and player id set before
+  it (FR-003). Done when: existing `UnavailableSectionTests` (T082 M1/M2) and `ClientReviewTests` green unchanged.
+- [ ] T014 Tests (`tests/GameServer.Client.Tests/SectionStoreEventTests.cs`, new): (a) same-player login drops a section →
+  one `SectionChanged`, `TryGet` false in the handler; (b) kept unavailable section → one `SectionChanged` with the old copy;
+  a listed section never held → none; (c) every handler of a login sees the complete login (a handler of the first event reads
+  the last section and the marks); (d) logout, deletion, other-player login, `Clear()` → removals + dropped marks + one
+  `SectionsReset` with the right lists; (e) throwing handler → `HandlerFailed`, other handlers and later events still run;
+  (f) failed login (409 after retries, `NETWORK_ERROR`) → no event, store unchanged; (g) re-entrant `Clear()` from a handler;
+  (h) FR-007: pure-event read model and zh-pvp pattern (drop before login, `Load()` after) both equal the store after every
+  case of (a)–(d) (SC-001).
+- [ ] T015 Docs (FR-008): XML doc of `SectionStore` (class, events, `Clear`), `LoginGuestAsync`, `LoginWithProviderAsync`,
+  `LogoutAsync`, `RequestAccountDeletionAsync`; consumer guide §10.5 example (`Absent` case) and §13.1/§13.3; `pcr/unity-sdk.md`
+  new "Sự kiện của section store" + fix the `Clear()` sentence (`:279`). Done when: no doc says `Clear` raises nothing; grep
+  `"not raised by"` in the package is empty.
+
+Checkpoint 1: commit `feat(sdk): section store events at login and clear (FG-033)`; Client.Tests green.
+
+## Phase 2 — Login commit semantics (US2, FG-034)
+
+- [ ] T020 Server seam `LoginCompletion.AfterProfileWritten` (internal `Func<string, Task>?`, null in production, like
+  `AfterMappingRead`) awaited between W2 and W3 (research R2). Done when: no production path sets it (grep) and
+  `InternalsVisibleTo` already covers the test project or is added.
+- [ ] T021 Server tests (`AccountCreationTests` or new `LoginCommitStateTests`, Platform.Web.Tests) (FR-010, SC-002): 409 from
+  an expired W2 (`ExpirationSeconds` small + `ConflictOnce` until expiry) → profile/session unchanged, retry `IsNewPlayer`
+  true; 503 with `AmbiguousAfterCommit` on the profile collection → profile created + epoch 1, retry `IsNewPlayer` false,
+  creation receipt once; 500 `FailBeforeCommit` → nothing (exists, keep); 500 after W2 via the seam → epoch + 1 and a returning
+  player's old token answers `SESSION_REPLACED`; the guest mapping exists after each failed first login. Done when: 5 cases
+  green on in-memory and File.
+- [ ] T022 SDK `ErrorCodes`: new constants (`Internal`, `Forbidden`, `NotFound`, `MethodNotAllowed`, `PayloadTooLarge`,
+  `UnsupportedMediaType`, `IdempotencyPayloadMismatch`, `CsrfFailed`, `StoreUnavailable`); XML doc on every constant (HTTP,
+  retryable, commit meaning, login specifics) (FR-014). Done when: every public const of `ErrorCodes` has a `<summary>`
+  (reflection/XML-doc test or analyzer) and values equal the server catalog names.
+- [ ] T023 `ErrorCodes.IsDefinitelyNotCommitted(string)` + `GameServerError.IsDefinitelyNotCommitted` with the FR-012
+  allow-list; unknown and client codes false (FR-011, FR-012). Done when: unit test over every allow-listed and unknown code
+  (incl. an unknown future code) green.
+- [ ] T024 Guard test (Client.Tests, references the server catalogs): every code of `CoreErrorCodes` and every non-200 code of
+  Identity, Iap, Economy and Gm code sets is in the SDK allow-list or in an explicit SDK "unknown" list (FR-012). Verify
+  `STORE_UNAVAILABLE` is thrown before the runner (IAP verify) before allow-listing it; record the throw site under this task.
+  Done when: adding a fake code to a set makes the test fail with a line naming it.
+- [ ] T025 Guest login retries `CONCURRENT_UPDATE` (same bytes and request id, `retry_after_ms`, `MaxRetries`,
+  `MaxRetryAfter`); provider login unchanged (FR-013). Tests (Client.Tests, transport stub + TestServer): 409 then OK → one
+  `LoginResponse`, `IsNewPlayer` true on a first login; 409 × (MaxRetries + 1) → `GameServerException` 409; provider 409 →
+  thrown at once; no retry for 503 `COMMIT_UNKNOWN_RETRY` / 500 / no answer. Done when: green; `RetryMode` XML doc updated.
+- [ ] T026 Docs (FR-014): `pcr/identity.md:224` per-code table (W1 outside the transaction, which codes may have committed,
+  `is_new_player` after retry); `pcr/unity-sdk.md` Login (`:210-216`) + Retry (`:38-40`); consumer guide §9 (commit column for
+  framework codes) and §13.1 (`:1526-1528` replaced; which failures keep `is_new_player`). Done when: no doc says login writes
+  nothing on `COMMIT_UNKNOWN_RETRY`/`INTERNAL`/`REQUEST_TIMEOUT`; the three docs give the same table.
+
+Checkpoint 2: commit `feat(sdk): login commit semantics per error code (FG-034)`; Client.Tests + Platform.Web.Tests green.
+
+## Phase 3 — Folder-name rule (US3, FG-032) — parallel with phases 4, 5
+
+- [ ] T030 `PersistentConfigCache.FolderNameProblem(string)` public (message unchanged), `MaxFolderNameLength` public const,
+  `PersistentPendingCommandStore.FolderNameProblem(string)` public (pending-store message); two-argument overload internal
+  (FR-020). Done when: `ConfigCacheNameTests` green without `InternalsVisibleTo` use for these calls.
+- [ ] T031 Unity forwards `UnityConfigCache.NameProblem` / `UnityPendingCommandStore.NameProblem`; factories throw with the
+  same calls (FR-021). Source test (Architecture or Client tests): both Unity files call exactly the matching public method in
+  `Create` and in `NameProblem`. Done when: test green; pending-store message test added.
+- [ ] T032 Docs (FR-022): factory XML doc `<seealso>`, consumer guide §12 cache paragraph (`:1440`) and §13.5 (`:1764`),
+  `pcr/unity-sdk.md` (`:83`, `:255`). Done when: each names the public method for an Editor `OnValidate` check.
+
+## Phase 4 — Kit commit preview (US4, US5, FG-035, FG-036) — parallel with phases 3, 5
+
+- [ ] T040 `CommitPreview` record (TestKit) + `CommandContextDouble.PreviewCommit(outcome)` / `PreviewCommit(outcome,
+  encodeResult)`; `CommitRules` returns the aggregate document size (helper inside `CommitRules`, research R6); `CheckCommit`
+  both overloads rewritten over the preview (FR-030, FR-032, FR-034). Done when: existing `CommandContextDouble` tests green
+  unchanged; the double's `Outbox` is unchanged after a preview of a Dev command.
+- [ ] T041 `PreviewAccountCreation()` on the initializer double; `CheckAccountCreation()` over it (FR-031). Done when: existing
+  account-creation kit tests green unchanged.
+- [ ] T042 Kit tests (FR-034): grant-then-reject handler → `Commits` false, empty lists, `context.Writes` not empty; OK over
+  `HardBytes` / result / receipt limit → `Commits` false, sizes present, lines = `CheckCommit`; Dev command → `Outbox` of the
+  preview ends with `dev_command`; rejection → no sizes. Done when: green.
+- [ ] T043 `ReceiptParityTests` read `ReceiptBytes` in all six cases; one test cross-checks it against the parsed line
+  (FR-033, SC-003). Done when: green on in-memory and File; `MeasuredBytes` used once.
+- [ ] T044 XML doc of `Writes`, `Written<T>`, `Outbox`, `Claims` (FR-035); consumer guide §5.1 table + rejection example,
+  §13.2 (`:1637-1639`) and §13.4 (`:1693`, `:1706`) use the preview; ConsumerFixture `SaveNoteHandlerTests` rejection test
+  asserts on the preview; TestKit allow-list updated only if a new internal is used (FR-036). Done when: fixture tests and
+  `TestKitArchitectureTests` green; guide no longer says a rejection's `Writes` is empty.
+
+## Phase 5 — Interleaved snapshot reads (US6, FG-031) — parallel with phases 3, 4
+
+- [ ] T050 `StoreFaultInjector.InterleaveNextGetMany(afterKeys, action, collection = null)`, `Pending`/`Clear` include it;
+  `InMemoryDocumentStore.GetManyAsync` splits the read around `action` outside the lock; transactional reads and `GetAsync`
+  never consume (FR-040, FR-041). Done when: `InMemoryDocumentStoreTests` cover consume/skip rules (fewer keys, collection
+  filter, transactional read, nested `GetManyAsync` inside `action`).
+- [ ] T051 Reproduction tests (SC-004): Platform test — snapshot of a player while a command commits between `profile` and
+  `wallet` keys → mixed revisions; HTTP test on `TestHost` (snapshot route) on in-memory and File; SDK test — skewed snapshot
+  then the command's update: store ends at the newest rev and never goes back. Done when: green.
+- [ ] T052 Docs (FR-042): environments guide §4.2 row, PCR platform §4 (`:96-100`) and §17 local store row (`:738`),
+  module-authoring test section (`:540`), consumer guide §5 example, `pcr/unity-sdk.md` snapshot sentence. Done when: each
+  states Local = atomic multi-key read, Couchbase = parallel reads, and names the hook.
+
+Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (FG-032)`, `feat(testkit): commit preview
+(FG-035, FG-036)`, `feat(localstore): interleaved multi-key reads (FG-031)`); touched projects green.
+
+## Phase 6 — Release and verify
+
+- [ ] T060 `release-notes-draft.md` (like 021): fixed list, BC-1..BC-4 with zh-pvp migration (handler null guard; `Load()`
+  kept, `SectionsReset` optional; delete `CommitSizes.cs` + FG-035 marker; replace the Editor copy of the folder rule; switch
+  `ChestHandlerTests` to the preview; optional auto-retry with `IsDefinitelyNotCommitted`), correction of `v0.7.0` 016/BC-10
+  text, "unchanged" list (no route/wire/proto/document change, versions stay `0.7.0`). zh-pvp list read against the game repo
+  (read-only). Done when: every BC of the spec has a row and a migration line.
+- [ ] T061 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
+  Architecture.Tests. Done when: totals recorded here (expected: baseline + new tests, 0 failed).
+- [ ] T062 Round gate (Couchbase, not run here): Couchbase integration suite; VERIFY an expired transaction never committed
+  (research R2) and that the docs' Local ↔ Couchbase read statement holds (R7). Done when: listed in the release notes VERIFY
+  table with the command to run.
+- [ ] T063 tech-lead review; fix; re-review.
