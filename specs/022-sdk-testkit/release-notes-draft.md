@@ -260,13 +260,13 @@ results here.
 
 | Item | Result (2026-12-03) |
 | --- | --- |
-| Release build `--no-incremental` (after review r3, `e450244`) | 0 warnings, 0 errors |
-| Full suite, in-memory (after review r3) | 3538 total, 3405 passed, 0 failed, 133 skipped (after r2: 3533 / 3400; after r1: 3523 / 3390; before r1: 3484 / 3351; baseline 3370 / 3237; 133 skipped throughout) |
-| Full suite, `GAMESERVER_TEST_STORE=File` (after review r3) | 3538 total, 3405 passed, 0 failed, 133 skipped |
+| Release build `--no-incremental` (after review r4) | 0 warnings, 0 errors |
+| Full suite, in-memory (after review r4) | 3539 total, 3406 passed, 0 failed, 133 skipped (after r3: 3538 / 3405; after r2: 3533 / 3400; after r1: 3523 / 3390; before r1: 3484 / 3351; baseline 3370 / 3237; 133 skipped throughout) |
+| Full suite, `GAMESERVER_TEST_STORE=File` (after review r4) | 3539 total, 3406 passed, 0 failed, 133 skipped |
 | `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests (before r1, `b7d0df4`) | 99 / 99 passed; not re-run after r1 (no script or architecture input changed; the regular Architecture.Tests run 99 / 89 / 10) |
-| Unity-define compile check of the changed Unity files (C# 9, netstandard2.1, `UNITY_5_3_OR_NEWER`, stub `UnityEngine`) | OK (phase 3, re-run after review r1 and r2; not part of the suite) |
+| Unity-define compile check of the changed Unity files (C# 9, netstandard2.1, `UNITY_5_3_OR_NEWER`, stub `UnityEngine`) | OK (phase 3, re-run after review r1, r2 and r4; not part of the suite) |
 
-## Review r1, r2 and r3 (2026-12-03, all CONDITIONAL → fixed in `401716a`, `c406f8c`, `9da69b7`, `e450244`)
+## Review r1–r4 (2026-12-03; r1–r3 CONDITIONAL, r4 APPROVE with one minor → fixed in `401716a`, `c406f8c`, `9da69b7`, `e450244` and the r4 commit)
 
 | Finding | Fix |
 | --- | --- |
@@ -286,6 +286,7 @@ results here.
 | r2 m3 code-set discovery scanned test assemblies | skips `*.Tests` and `GameServer.Tests.Shared` |
 | r3 M1 re-recording a pending id reset its age (a command could run twice past the replay window) | re-record keeps the first time; `Expired` / other-player ids refused before any request (BC-5) |
 | r3 m1 a pending id reused with other bytes | `ArgumentException` before recording or sending (also another route) |
+| r4 m1 a pending id sent before login got `IsDefinitelyNotCommitted` true | pending lookup before the session check; the client `UNAUTHENTICATED` reports the earlier call; entry untouched |
 | m8 guard list hand-written; committable "not committed" codes | code sets discovered by reflection (+ non-vacuous check); `AGGREGATE_TOO_LARGE` / `COMMAND_OUTPUT_TOO_LARGE` refused at commit (BC-6) |
 
 ### VERIFY on Couchbase (round gate, T062 — not run: no Couchbase or Docker on the build machine)

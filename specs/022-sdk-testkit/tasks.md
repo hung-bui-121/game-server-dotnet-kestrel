@@ -229,7 +229,8 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   — open: no Couchbase or Docker on this machine. What must run is in the release-notes draft, "VERIFY on Couchbase" (V1
   integration suite, V2 expired login transaction leaves profile/epoch unchanged, V3 ambiguity as documented, V4 parallel
   multi-key reads).
-- [ ] T063 tech-lead review; fix; re-review.
+- [x] T063 tech-lead review; fix; re-review. Review r1–r4 (r1–r3 CONDITIONAL, r4 APPROVE with one minor); every finding fixed,
+  the last (r4 m1) in the Review r4 commit. Sections below.
 
 ## Review r1 (2026-12-03: CONDITIONAL — 1 Critical, 2 Major, 8 minor)
 
@@ -321,3 +322,15 @@ Checkpoint 3: one commit per phase 3/4/5 (`feat(sdk): public folder-name rule (F
   route (same broken-entry defect: the stored route would not match the resend). Test: theory over both.
 - [x] Review r3 verification: Release `--no-incremental` build 0 warnings / 0 errors at `e450244`; full suite in-memory 3538 / 3405
   passed / 0 failed / 133 skipped, File 3538 / 3405 / 0 / 133 (first run each). No flaky test.
+
+## Review r4 (2026-12-03: APPROVE — 1 minor)
+
+- [x] m1 `SendCommandAsync` checked the session before the pending lookup, so a pending id sent before login got a client
+  `UNAUTHENTICATED` with `IsDefinitelyNotCommitted` true. Now: look up the entry, then `RequireToken(earlierCallMayHaveCommitted:
+  existing != null)` (the client error carries `AfterAttempts(true)` for a pending id), then `EnsureResendable` and the bytes check.
+  Test (`WholeCallCommitTests`): pending entry, session cleared → `UNAUTHENTICATED`, `EarlierAttemptMayHaveCommitted` true,
+  `IsDefinitelyNotCommitted` false, no request, entry unchanged (time, player, bytes); a new id without a session stays definitely
+  not committed. Docs: XML of `SendCommandAsync`, consumer guide §13.5, PCR unity-sdk.
+- [x] Review r4 verification: Release `--no-incremental` build 0 warnings / 0 errors (working tree of the r4 commit); full suite
+  in-memory 3539 / 3406 passed / 0 failed / 133 skipped, File 3539 / 3406 / 0 / 133 (first run each); Unity-define compile check
+  OK. No flaky test.

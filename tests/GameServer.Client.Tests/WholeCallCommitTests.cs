@@ -207,6 +207,32 @@ public sealed class WholeCallCommitTests
         store.Entries.ShouldHaveSingleItem().Body.ShouldBe(entry.Body);
     }
 
+    /// <summary>Review r4 m1: a pending id sent before login gets the client UNAUTHENTICATED, which must not claim nothing committed.</summary>
+    [Fact]
+    public async Task Sending_a_pending_id_without_a_session_is_unauthenticated_and_not_definitely_not_committed()
+    {
+        var store = new InMemoryPendingCommandStore();
+        var (client, transport, session, _) = PendingClients.Create(store);
+        var entry = Pending(client);
+        store.Record(entry);
+        session.Clear();
+
+        var ex = await Should.ThrowAsync<GameServerException>(() => SendAsync(client));
+
+        ex.Error.Code.ShouldBe(ErrorCodes.Unauthenticated);
+        ex.Error.EarlierAttemptMayHaveCommitted.ShouldBeTrue();
+        ex.Error.IsDefinitelyNotCommitted.ShouldBeFalse();
+        transport.Requests.ShouldBeEmpty();
+        var kept = store.Entries.ShouldHaveSingleItem();
+        kept.RecordedAtServerUtc.ShouldBe(entry.RecordedAtServerUtc);
+        kept.PlayerId.ShouldBe(entry.PlayerId);
+        kept.BodyBytes.ShouldBe(entry.BodyBytes);
+
+        var fresh = await Should.ThrowAsync<GameServerException>(() =>
+            client.SendCommandAsync(PendingClients.Route, PendingClients.Request(), SdkCore.SnapshotResponse.Parser, GameServerClient.NewRequestId()));
+        fresh.Error.IsDefinitelyNotCommitted.ShouldBeTrue("a new id without a session never reached the server");
+    }
+
     [Fact]
     public async Task A_new_caller_owned_id_answered_by_the_gate_is_definitely_not_committed()
     {

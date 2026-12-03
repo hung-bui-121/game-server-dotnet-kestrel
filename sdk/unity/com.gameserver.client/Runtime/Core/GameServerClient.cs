@@ -435,12 +435,17 @@ namespace GameServer.Client
             return ServerNow;
         }
 
-        private string RequireToken()
+        /// <param name="earlierCallMayHaveCommitted">
+        /// True when the call sends a request id an earlier call left unknown (a pending entry): the client-side
+        /// <c>UNAUTHENTICATED</c> must not claim nothing committed (review r4 m1).
+        /// </param>
+        private string RequireToken(bool earlierCallMayHaveCommitted = false)
         {
             var token = _session.Token;
             if (string.IsNullOrEmpty(token))
             {
-                throw new GameServerException(GameServerError.Client(ErrorCodes.Unauthenticated, "No session: log in first."));
+                var error = GameServerError.Client(ErrorCodes.Unauthenticated, "No session: log in first.");
+                throw new GameServerException(error.AfterAttempts(earlierCallMayHaveCommitted));
             }
 
             return token!;

@@ -51,7 +51,9 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
   replay). `ResendPendingAsync`, và `SendCommandAsync` với id của game còn trong kho chờ, bắt đầu ở trạng thái không rõ (review r2
   C1): entry tồn tại vì một lời gọi trước (có thể ở lần chạy app trước) không rõ kết quả. Gửi lại id đang chờ qua
   `SendCommandAsync` (review r3): ghi lại giữ thời điểm của lần gửi đầu; id `Expired` hoặc `OtherPlayer` bị từ chối
-  (`InvalidOperationException`), cùng id khác bytes/route bị từ chối (`ArgumentException`), trước mọi request. Login không bao giờ gửi lại lần thử không rõ, nên với login nghĩa của mã là nghĩa của cả lời gọi. Mã nghiệp vụ trong
+  (`InvalidOperationException`), cùng id khác bytes/route bị từ chối (`ArgumentException`), trước mọi request. Chưa có session
+  (review r4 m1): ném `UNAUTHENTICATED` phía client trước, entry giữ nguyên; với id đang chờ, lỗi đó có `IsDefinitelyNotCommitted`
+  false. Login không bao giờ gửi lại lần thử không rõ, nên với login nghĩa của mã là nghĩa của cả lời gọi. Mã nghiệp vụ trong
   `CommandResult.Code` có thể đã commit (`CommandOutcome.Commit(result, code)`): `CommandResult.Committed` = `ReceiptId` khác rỗng
   (review r1 M1); false = câu trả lời này là từ chối, còn `CommandResult.EarlierAttemptMayHaveCommitted` true thì lần thử/lời gọi
   trước cùng id vẫn có thể đã commit (review r2 m1). Hằng mới: `Internal`, `Forbidden`, `NotFound`,

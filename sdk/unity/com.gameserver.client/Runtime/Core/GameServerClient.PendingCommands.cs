@@ -37,7 +37,9 @@ namespace GameServer.Client
         /// first send's time, so the entry still ages towards <c>PendingCommandMaxAge</c>; an <see cref="PendingCommandStatus.Expired"/>
         /// or <see cref="PendingCommandStatus.OtherPlayer"/> entry is refused with InvalidOperationException (a resend past the server's
         /// replay window may run the command again; another player's entry is never taken over), and other bytes or another route for
-        /// the same id with ArgumentException — all before any network call or disk write.
+        /// the same id with ArgumentException — all before any network call or disk write. Without a session the call throws the
+        /// client <c>UNAUTHENTICATED</c> before any of that; for an id that is already pending it has
+        /// <see cref="GameServerError.EarlierAttemptMayHaveCommitted"/> true, and the entry is left as it is (review r4 m1).
         /// </summary>
         public async Task<CommandResult<TResult>> SendCommandAsync<TResult>(
             string route,
@@ -49,12 +51,13 @@ namespace GameServer.Client
         {
             var id = requestId == null ? NewRequestId() : NormalizeRequestId(requestId);
             var body = request.ToByteArray();
-            var token = RequireToken();
             var store = _options.PendingCommands;
-            var playerId = _session.PlayerId;
 
-            // An id already in the store was sent by an earlier call whose outcome stayed unknown (review r2 C1).
+            // An id already in the store was sent by an earlier call whose outcome stayed unknown (review r2 C1). Looked up before
+            // the session check, so even "no session" does not claim nothing committed for it (review r4 m1).
             var existing = store?.Entries.FirstOrDefault(c => string.Equals(c.RequestId, id, StringComparison.Ordinal));
+            var token = RequireToken(earlierCallMayHaveCommitted: existing != null);
+            var playerId = _session.PlayerId;
             if (existing != null)
             {
                 EnsureResendable(existing);

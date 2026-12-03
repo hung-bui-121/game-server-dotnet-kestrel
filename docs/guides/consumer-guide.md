@@ -1910,7 +1910,9 @@ with the **same request id and the same bytes** replays the committed command in
   a resend. Re-recording keeps the first send's time (`RecordedAtServerUtc`), so repeated resends never keep the entry younger
   than the server's replay window. An `Expired` id (a resend may run the command again on the server) or an `OtherPlayer` id
   (never taken over by this session) is refused with `InvalidOperationException`, and the same id with other bytes or another
-  route with `ArgumentException`, before any request or disk write. Prefer `ResendPendingAsync(entry, parser)`.
+  route with `ArgumentException`, before any request or disk write. Without a session the call throws the client
+  `UNAUTHENTICATED` first and leaves the entry as it is; for a pending id that error has `IsDefinitelyNotCommitted` false (the
+  earlier call may have committed, review r4 m1). Prefer `ResendPendingAsync(entry, parser)`.
 - **A token cancelled before the call** still records the entry (the record comes first) and sends nothing: the call throws
   `OperationCanceledException`, and a later resend runs the command for the first time (`Replayed` is `false`).
 - The stores: in Unity `UnityPendingCommandStore.Create(environmentName)` →
