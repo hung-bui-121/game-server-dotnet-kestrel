@@ -246,7 +246,7 @@ Section (mapper typed `AddAggregateWireMapper<ProfileState, Wire.ProfileState>` 
 - Mọi token server đã cấp mà session không còn giữ trả `SESSION_REPLACED` (như `v0.7.0`); token giả `{playerId}.{random}`
   trả `UNAUTHENTICATED` (review r1 M3, r2 M1). Game nên báo "đăng nhập ở thiết bị khác" cho `SESSION_REPLACED` thay vì tự login
   lại (login lại sẽ lấy session của thiết bị kia). Rotation `DataProtection:MasterKey`: giữ khoá cũ trong `PreviousMasterKeys`
-  ít nhất `Identity:SessionAbsoluteDays` (90 ngày), nếu không token ký bằng khoá cũ đã bị thay trả `UNAUTHENTICATED`.
+  ít nhất `Identity:SessionAbsoluteDays` (90 ngày), nếu không token ký bằng khoá cũ đã bị thay trả `UNAUTHENTICATED`. Đổi khoá theo **hai bước** khi deploy cuốn chiếu: (1) deploy khoá mới chỉ trong `PreviousMasterKeys` ở mọi instance (ai cũng kiểm được token ký bằng nó); (2) đổi `MasterKey` sang khoá mới và đưa khoá cũ vào `PreviousMasterKeys`. Đổi một bước thì trong lúc cuốn chiếu instance còn cấu hình cũ trả `UNAUTHENTICATED` cho token đã bị thay ký bằng khoá mới (review r3 m2).
 - `SessionService`: key là player id (`KeyOf(playerId)`), `ValidateAsync` trả `SessionValidation` (Valid/Replaced/Unknown),
   `RemoveAsync(playerId, tokenHash, …)` trả `bool`. Claim session của bearer giữ `tokenHash` thay vì key document.
 - Store tự viết phải cài `IKeyValueStore.RemoveAsync(StoredDocument existing, …)` (CAS remove, PCR platform mục 25).

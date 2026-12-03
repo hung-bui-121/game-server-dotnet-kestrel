@@ -366,9 +366,13 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     {
         var due = Path(query.DueField);
         var type = numbers ? "IS_NUMBER" : "IS_STRING";
+
+        // Numbers sort before strings: a literal lower bound keeps the string scan off the numeric entries of the index
+        // (span ["", $now] instead of (null, $now]), so LIMIT can be pushed down (019 review r3 m1).
+        var lowerBound = numbers ? string.Empty : $"AND {due} >= \"\" ";
         return
             $"SELECT META(d).id AS id, d AS doc FROM `{query.Collection}` AS d " +
-            $"WHERE {due} <= $now AND {type}({due}) " +
+            $"WHERE {due} <= $now {lowerBound}AND {type}({due}) " +
             (query.UnsetField is null ? string.Empty : $"AND {Path(query.UnsetField)} IS NOT VALUED ") +
             $"ORDER BY {due}, META(d).id LIMIT $limit";
     }

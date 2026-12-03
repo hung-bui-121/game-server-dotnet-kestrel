@@ -169,6 +169,9 @@ aggregate envelope, session lookup aside, claim marker, identity mapping); the U
   Development/Test without a master key it comes from fixed development material (local flavors and the TestKit need no
   setting). **Operators:** when rotating the master key, keep the old one in `PreviousMasterKeys` for at least
   `Identity:SessionAbsoluteDays` (90 days); a replaced token signed with a dropped key answers `UNAUTHENTICATED`.
+  Rotate in **two steps** on a rolling deploy: (1) deploy the new key in `PreviousMasterKeys` only, everywhere; (2) make it
+  `MasterKey` and move the old one to `PreviousMasterKeys` (one step lets not-yet-updated instances answer `UNAUTHENTICATED`
+  for replaced tokens signed with the new key, review r3 m2).
 - **Login** reads the player's session and writes it with Insert or CAS Replace, keeping a session with a higher epoch (two
   racing logins never let the older one win). **Check order:** malformed token, no session or expired → `UNAUTHENTICATED`;
   a token the session does not hold whose MAC verifies (any older login, however many logins ago, or one whose login lost a
@@ -267,6 +270,15 @@ Every finding was checked against the code first (each claim held) and fixed; co
 Found while fixing m4: the Couchbase test fixture had no index on `msDueAt`, so the r1 Unix-ms conformance test could not have run
 on a cluster (N1QL needs an index; the fixture provisions no primary index). The fixture now declares `ix_conf_docs_ms_due` and
 `ix_conf_docs_share_due`.
+
+## Review r3 (tech-lead, 2026-12-03)
+
+Verdict CONDITIONAL (Couchbase gate only), 0 blocker, 0 major, 2 minor:
+
+| # | Fix |
+| --- | --- |
+| m1 | Due query string pass gets a literal lower bound `>= ""` so its index span skips the numeric entries (LIMIT pushed down); EXPLAIN of the string branch joins the Couchbase gate |
+| m2 | Two-step master-key rotation documented (PCR identity, operator section above) |
 
 ## Breaking changes
 
@@ -401,6 +413,8 @@ Do not mix `v0.7.0` and 019 instances; stop the old ones first (read from the co
 | T025 / FR-044: re-login path | SDK unchanged and does not re-login by itself: the game does on `UNAUTHENTICATED` | `InMemorySessionStore`; the login is the game's call |
 
 ## Couchbase verification pending
+
+- EXPLAIN of the `UnixMilliseconds` due query, both branches: numeric (`IS_NUMBER`) and string with the `>= ""` lower bound (review r3 m1) — span bounded, LIMIT pushed down.
 
 No Couchbase on the implementing machines (2026-12-03). Written and skipped without `COUCHBASE_CONNSTR`; run them on a
 cluster (EE 7.6) before the round tag:

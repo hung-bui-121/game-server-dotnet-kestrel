@@ -99,3 +99,8 @@ Every claim checked against the code at `cdecf03` first; all held. Build 0 warni
 - [x] R2-m5 `ModuleRegistry.KnownCollections()` = required + retired, given to `ICollectionAwareStore`; File store test with a
   hand-written `v0.7.0` `ledger` file anonymized on disk by the purge; r1 purge test no longer declares `ledger` by hand
   (both fail without the fix) — `e56347e`
+
+## Review r3 (tech-lead, 2026-12-03) — CONDITIONAL (Couchbase gate only)
+
+- [x] m1 Due query string pass bounded below by `""` (`CouchbaseDocumentStore.DueStatement`); EXPLAIN check added to the Couchbase gate
+- [x] m2 Two-step master-key rotation documented (`docs/pcr/identity.md`, release note)
