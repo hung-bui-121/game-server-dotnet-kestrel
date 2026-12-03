@@ -71,6 +71,11 @@
 
 ## Phase 7 — Release and verify
 
-- [ ] T060 `release-notes-draft.md` (breaking changes, zh-pvp migration)
-- [ ] T061 Build 0 warnings; full suite in-memory + File
+- [x] T060 `release-notes-draft.md` (breaking changes, zh-pvp migration) — BC-1..BC-6; zh-pvp list read against `c800188`
+  (not run in a temp clone). Deviation: zh-pvp keeps the explicit composition (its IAP step needs the host mode, and
+  `AddDevelopmentTools()` would turn test auth on in its shared `dev`), and only the FG-039 part of `ZhPvpDevToolsCheck` goes.
+  `dev_command` entry measured: 203 B / 222 B (player / GM) before relay.
+- [x] T061 Build 0 warnings; full suite in-memory + File — `--no-incremental` Release build 0 warnings; 3360 total, 3227 passed,
+  133 skipped (Couchbase, opt-in) in both stores; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99/99 (run-local with the new
+  SampleHost `Program.cs`).
 - [ ] T062 tech-lead review; fix; re-review
