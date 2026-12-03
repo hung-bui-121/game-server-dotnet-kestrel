@@ -31,7 +31,8 @@ https://gm-api.<env>.<domain>    reverse proxy → Kestrel, chỉ /gm/**; TLS k�
   (401 → trang đăng nhập) → so game/môi trường → `GET /gm/v1/console/openapi.json` (catalog, một lần mỗi phiên) → menu.
 - Trang tĩnh cũ `/gm/v1/ui` chỉ còn ở Development/Test (404 ở beta, uat, live).
 - Các trang (GM-2, chỉ đọc): **Players** = ô tìm player (theo player id, mapping key hoặc display name; trang trống lúc đầu là
-  bình thường) → trang player (aggregate, trạng thái xoá, tab Receipts / Audit / Ledger); **Staff** = danh sách staff → chi tiết
+  bình thường) → trang player (aggregate, trạng thái xoá, tab Receipts / Audit; tab Ledger bỏ ở slice 019 — ledger là analytics,
+  receipt chỉ phủ `ReceiptRetentionHours` gần nhất); **Staff** = danh sách staff → chi tiết
   + tab Audit; **Operations** = thẻ health, version, gate. Menu chỉ hiện trang mà staff có quyền và server có route.
 
 ## 2. Chạy local

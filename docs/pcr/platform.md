@@ -11,7 +11,8 @@ readiness, 2026-11-03 — mục 19; slice 014 wire contract, 2026-11-03 — mụ
 độ bền command, 2026-11-04 — mục 22, transaction tạo tài khoản ở mục 2, giới hạn ở mục 3 và 5, đọc suy giảm ở mục 4 và 6, ba mã ở
 mục 8, kit ở mục 19). Đúng với framework v0.7.0 (phát hành / released 2026-11-04) + nhánh `017-gm-api-contract` (chưa phát
 hành): slice 017 hợp đồng GM API — mục 23, OpenAPI GM ở mục 14; + nhánh `018-gm-console-hosting-shell` (chưa phát hành):
-slice 018 GM console (hosting và shell) — mục 24, CORS ở mục 14, `/gm/v1/ui` ở mục 9.
+slice 018 GM console (hosting và shell) — mục 24, CORS ở mục 14, `/gm/v1/ui` ở mục 9; + nhánh `019-storage-footprint` (chưa
+phát hành): slice 019 dung lượng lưu trữ — mục 25, receipt ở mục 3, 7, 16, 22.
 
 ## 1. Limits và timeout theo nhóm endpoint (vận hành — API-06, PERF-04)
 
@@ -81,6 +82,7 @@ Budget tổng = giá trị × số instance.
 | Replay cùng body | cùng `code`, `receipt_id`, `result` (byte-identical), `replayed = true`; `updates` chứa aggregate **hiện hành** (`full = true`, `new_rev` = rev hiện tại ≥ rev đã commit, `base_rev` = rev đã commit − 1) |
 | Replay khác body | 409 `IDEMPOTENCY_PAYLOAD_MISMATCH` |
 | Ngoài window | như request mới; receipt cũ được thay bằng receipt mới |
+| Lưu giữ receipt (slice 019) | receipt đã relay hết hạn ở `committedAt + ReceiptRetentionHours` (mặc định 25 h); sau đó cùng request id chạy như request mới. Receipt chỉ để phát hiện lệnh trùng và replay (mục 25) |
 | Commit không rõ | 503 `COMMIT_UNKNOWN_RETRY` + `retry_after_ms`; retry cùng bytes |
 | Receipt / resultCompact | ≤ `ReceiptMaxBytes` (4096) / ≤ `ResultCompactMaxBytes` (512) (setting, mục 22); vượt → từ chối nghiệp vụ `COMMAND_OUTPUT_TOO_LARGE` (HTTP 200, `details` `part`/`bytes`/`limit`), không commit, không receipt; đúng bằng giới hạn thì commit (slice 016, BC-1) |
 | Lookup | `GET /api/v1/player/receipts/{receiptId}` — chỉ actor sở hữu; actor khác nhận 404 |
@@ -133,7 +135,9 @@ Entry `{entryId = <receiptId>:<index>, kind, payload}` trong receipt. Relay inli
 sweeper mỗi 30 s ±20 % cho receipt pending cũ hơn 10 s (partial index `ix_receipts_outbox_pending`). Consumer
 idempotent theo `entryId`; projection mặc định Insert-if-absent `<kind>::<entryId>`. Relay thất bại → backoff
 `30 s × 2^(n-1)` (tối đa 1 h) theo `outboxNextAttemptAtUtc`; sau 10 lần → `outboxDeadLetter = true`, ra khỏi hàng
-đợi, metric `outbox_dead_letter_total` (cần vận hành xử lý). Kind không có consumer tính là thất bại.
+đợi, metric `outbox_dead_letter_total` (cần vận hành xử lý). Kind không có consumer tính là thất bại. Slice 019: **mọi** receipt
+(kể cả không có entry) commit với `outboxPending = true`; relay giao hết thì một mutation CAS bỏ `outbox` + các field relay và
+đặt expiry của receipt; dead letter giữ outbox và không có expiry (mục 25).
 
 ## 8. Error-code catalog — core (semantic — API-05, API-11)
 
@@ -557,7 +561,7 @@ Remove theo key; `receipts`, `gm_audit` = Anonymize (`playerId`); `leases`, `dat
 không phải `IAccountDeletionStep` → startup fail. `PlayerField` = đường dẫn trường chứa player id (mặc định `playerId`).
 
 Provisioner tạo index tham chiếu `ix_{collection}_player_ref (playerField, META().id)` cho **mọi** collection Anonymize/Remove
-(kể cả `receipts`, `ledger`, `gm_audit`), trừ khi đã có index khai báo đúng hai key đó và không có WHERE (review T054: index
+(kể cả `receipts`, `gm_audit`; `ledger` cho tới slice 019), trừ khi đã có index khai báo đúng hai key đó và không có WHERE (review T054: index
 partial không phục vụ mọi tham chiếu; index lịch sử `(player, time, id)` làm mỗi batch sort toàn bộ lịch sử của player);
 `ix_receipts_player (playerId, committedAtUtc DESC, META().id DESC)` chuyển từ module gm sang platform (lịch sử GM).
 
@@ -590,7 +594,8 @@ partial không phục vụ mọi tham chiếu; index lịch sử `(player, time,
 - **Anonymous id**: `anon_` + 26 base32 (128 bit, `RandomNumberGenerator`), một id cho mọi bản ghi giữ lại của player; chỉ nằm
   trong record khi đang purging, bị xoá khi `purged`; **không bao giờ log** (log purge chỉ có player id, step, kiểu exception).
 - **Receipt outbox đang chờ**: sau khi viết lại receipt, purge tự relay outbox còn pending (`IOutboxRelay`) để projection mang
-  anonymous id.
+  anonymous id. Receipt đã relay bị transaction viết lại mất expiry: purge đặt lại expiry (`IOutboxRelay.TryRefinishAsync`, slice
+  019); thất bại chỉ log Error (receipt đó ở lại tới khi xoá tay).
 - **Module step**: nhận `IPlayerDataEraser` (`PlayerId`, `AnonymousId`, `BatchSize`, `FindAsync`, `RewriteAsync` — trả null =
   xoá, `ScrubOutboxAsync` cho projection kind của chính module), chỉ trên collection của chính module; `pa_*`, `receipts`,
   `gm_audit`, collection module khác → từ chối. `FindAsync` trả tối đa `min(limit, BatchSize)` key; `RewriteAsync` > `BatchSize`
@@ -614,7 +619,7 @@ trường chỉ gồm định danh:
 | Truy vấn | Dùng cho | Index (EXPLAIN trên Couchbase 7.6.12, 2026-10-30) |
 | --- | --- | --- |
 | `QueryDueAsync(DueQuery)`: trường thời gian `<= now`, trường unset `IS NOT VALUED`, cũ nhất trước rồi theo key | record đến hạn (`nextAttemptAtUtc`), profile hết grace (`state.deleted.purgeAfterUtc`, định dạng STJ — `DueTimeFormat.Json`) | `ix_account_deletions_due (nextAttemptAtUtc, META().id) WHERE purgedAtUtc IS NOT VALUED`, `ix_profile_deletion_due (state.deleted.purgeAfterUtc, META().id) WHERE state.deleted.purgeStartedAtUtc IS NOT VALUED`: đọc theo thứ tự index, không sort. (Bản đầu không có `META().id` trong key → planner sort **toàn bộ backlog đến hạn** mỗi run — sửa khi chạy EXPLAIN ở T052) |
-| `QueryReferencesAsync(ReferenceQuery)`: trường = giá trị, theo key, `AfterKey` (thêm ở slice 010, additive) để phân trang qua document job không đổi | các step purge, `ScrubOutboxAsync` | index `_player_ref (field, META().id)` của **cả bảy** collection (receipts, gm_audit, ledger, identities, sessions, extref_claims, counter_log): thứ tự index, LIMIT đẩy xuống, không sort (assert trên EXPLAIN). Bản trước review T054 dùng `ix_receipts_player`/`ix_ledger_player`/`ix_gm_audit_player` (khoá thứ hai `committedAtUtc`) → sort toàn bộ lịch sử của player mỗi batch (~n²/BatchSize) — đã sửa. Không truy vấn nào primary/sequential scan |
+| `QueryReferencesAsync(ReferenceQuery)`: trường = giá trị, theo key, `AfterKey` (thêm ở slice 010, additive) để phân trang qua document job không đổi | các step purge, `ScrubOutboxAsync` | index `_player_ref (field, META().id)` của mọi collection Anonymize/Remove (receipts, gm_audit, identities, sessions, extref_claims, counter_log; `ledger` cho tới slice 019): thứ tự index, LIMIT đẩy xuống, không sort (assert trên EXPLAIN). Bản trước review T054 dùng `ix_receipts_player`/`ix_ledger_player`/`ix_gm_audit_player` (khoá thứ hai `committedAtUtc`) → sort toàn bộ lịch sử của player mỗi batch (~n²/BatchSize) — đã sửa. Không truy vấn nào primary/sequential scan |
 
 **Store primitive mới:** `ITransactionContext.RemoveAsync(StoredDocument existing)` (Couchbase `AttemptContext.RemoveAsync`;
 in-memory: staged remove, có version check, rollback giữ document; conformance chạy cả hai store).
@@ -633,7 +638,7 @@ Couchbase thật, cả mapping do login guest ghi bằng KV).
 | `GameServer:Purge:MaxRetryDelayMinutes` | 1440 | ≥ RetryDelayMinutes |
 
 **Throughput:** mặc định 50 player / 10 phút ≈ 7 200 player/ngày; player có 100 k document lịch sử cần ~20 run. Đo trên
-Couchbase 7.6.12 một node localhost (2026-10-30): purge trọn một player (9 receipt, 2 ledger, 1 audit, claim, counter log,
+Couchbase 7.6.12 một node localhost (2026-10-30, trước slice 019): purge trọn một player (9 receipt, 2 ledger, 1 audit, claim, counter log,
 2 identity, session, các `pa_*`) trong một run ≈ 0,9 s — chỉ số tương đối, không phải capacity.
 
 **Metrics và cảnh báo:** `account_purges_total{result}` (`completed`, `incomplete`, `failed`, `fenced_out`),
@@ -645,7 +650,7 @@ báo trong 2 × interval của job (giờ thật) rồi biến mất: instance k
 hạn đã biết: player đang chờ backoff sau lỗi (`nextAttemptAtUtc` ở tương lai) không nằm trong danh sách, nên lỗi lặp lại không
 làm gauge tăng; theo dõi thêm `account_purge_step_failures_total`.
 
-**Ngoại lệ CMD-08/SEC-14 (Complexity Tracking của plan 010):** `ledger` và `gm_audit` không bao giờ bị xoá, nhưng purge **ghi đè**
+**Ngoại lệ CMD-08/SEC-14 (Complexity Tracking của plan 010):** `gm_audit` (và `ledger` cho tới slice 019) không bao giờ bị xoá, nhưng purge **ghi đè**
 các giá trị bằng player id (anonymous id) trong chúng, và xoá `payload.correlationId` của audit (trường correlation của SEC-14 trở
 thành rỗng cho player đã purge; tham chiếu receipt giữ nguyên — review T054, B1) — chỉ qua `AccountPurgeWriter`, trong
 transaction có fencing. `AuditedStore` vẫn từ chối sửa audit ở mọi đường khác.
@@ -1106,8 +1111,8 @@ và được nêu trong consumer guide. Bộ hiện tại (8 key): `FileStore:Fo
 hạn claim, claim `receipts`/`pa_*`, claim trùng hoặc có sẵn) ném đúng exception và thông báo của runner; `NewId`/`NewSeed`
 bằng của runner với cùng receipt id (test conformance). `Writes` như runner: `Set` lại state đã nạp (hoặc đổi rồi đặt lại)
 không phải là ghi. `CheckCommit(outcome)` trả đúng thông báo commit-rule của runner (dùng chung `CommitRules`): code commit
-không có trong catalog hoặc ≠ HTTP 200, aggregate ghi vượt `HardBytes` (runner trả `AGGREGATE_TOO_LARGE`; envelope đo với
-GameId/EnvironmentId của actor, mặc định `test`/`test`), luật audit GM; `CheckCommit(outcome, encodeResult)` thêm giới hạn
+không có trong catalog hoặc ≠ HTTP 200, aggregate ghi vượt `HardBytes` (runner trả `AGGREGATE_TOO_LARGE`; envelope đo như
+runner — từ slice 019 `{schemaVersion, rev, updatedAtUtc, state}`, không phụ thuộc id của actor), luật audit GM; `CheckCommit(outcome, encodeResult)` thêm giới hạn
 resultCompact (`ResultCompactMaxBytes`, giới hạn = mặc định framework hoặc `WithCommandSettings`) và, từ slice 016 (FG-016,
 FR-034), kích thước receipt (`ReceiptMaxBytes`) đo bằng chính receipt builder của runner từ actor, request id, receipt id, config
 version, `At`, revision đã seed (`Seed(id, state, rev)`), claim và outbox; body hash của request là placeholder 64 ký tự (cùng độ
@@ -1571,23 +1576,30 @@ giá trị mặc định đều hợp lệ.
 | `GameServer:Commands:ReplayWindowHours` | 24 | setting | 1..168 | receipt giữ lâu hơn (dung lượng `receipts`); retry muộn hơn vẫn replay | ngoài window: command chạy như mới, receipt cũ bị thay (mục 3) |
 | `GameServer:Commands:ReceiptRetentionHours` | `ReplayWindowHours` + 1 (25) | setting (slice 019) | ≥ `ReplayWindowHours` | receipt giữ lâu hơn (dung lượng `receipts`) | dưới `ReplayWindowHours`: startup fail; receipt đã relay hết hạn `committedAt` + giá trị này rồi bị xoá |
 | `GameServer:Commands:PerPlayerQueueLimit` | 2 | setting | 0..16 | nhiều request chờ hơn mỗi player mỗi instance (bộ nhớ, latency) | 429 `RATE_LIMITED` |
-| `GameServer:Commands:ReceiptMaxBytes` | 4096 | setting | 1112..65536, và luật chéo bên dưới | receipt lớn hơn: lưu suốt replay window, đọc ở mỗi replay | `COMMAND_OUTPUT_TOO_LARGE` part `receipt` (HTTP 200, không commit); tạo tài khoản: `INTERNAL` |
-| `GameServer:Commands:ResultCompactMaxBytes` | 512 | setting | 64..16384 | result lưu base64 trong receipt và replay byte-identical; cần `ReceiptMaxBytes` lớn hơn | `COMMAND_OUTPUT_TOO_LARGE` part `result` |
+| `GameServer:Commands:ReceiptMaxBytes` | 4096 | setting | 1110..65536, và luật chéo bên dưới | receipt lớn hơn: lưu suốt replay window, đọc ở mỗi replay | `COMMAND_OUTPUT_TOO_LARGE` part `receipt` (HTTP 200, không commit); tạo tài khoản: `INTERNAL` |
+| `GameServer:Commands:ResultCompactMaxBytes` | 512 | setting | 64..16384 | result lưu base64url trong receipt và replay byte-identical; cần `ReceiptMaxBytes` lớn hơn | `COMMAND_OUTPUT_TOO_LARGE` part `result` |
 | `GameServer:Commands:MaxAggregatesPerGame` | 16 | setting | 1..16 | — (DAT-09 chặn trên 16) | startup fail `[deployment] {n} player aggregates registered (max …)` |
 | `CommandDescriptor.MaxTouches` | 4 | hằng số (DAT-09) | — | — | startup fail (command, và `profile` + touches của account initializer) |
 | `CommandDescriptor.MaxClaimMarkersLimit` | 2 | hằng số (DAT-04) | — | — | startup fail (khai báo); claim vượt `maxClaimMarkers` đã khai ném lỗi lập trình khi chạy |
 | Ngân sách document aggregate (`HardBytes`) | 64 KiB (cảnh báo 32 KiB) | khai theo aggregate | — | document lớn hơn mỗi lần đọc/ghi | `AGGREGATE_TOO_LARGE` (HTTP 200, không commit) |
 | Body request player | 64 KiB | `GameServer:Limits:PlayerBodyBytes` (mục 1) | — | request lớn hơn | 413 `PAYLOAD_TOO_LARGE` |
 
-**Luật chéo:** `4·⌈ResultCompactMaxBytes/3⌉ + 1024 ≤ ReceiptMaxBytes` (result lớn nhất phải vừa receipt của chính nó). Cận dưới
-của `ReceiptMaxBytes` suy ra từ luật này với result nhỏ nhất (64): `4·⌈64/3⌉ + 1024 = 1112` (hằng
-`CommandSettings.MinReceiptMaxBytes`, slice 016 T082). Giá trị dưới 1112 nhận dòng khoảng (`allowed 1112..65536`) và dòng luật
-chéo. `MaxAggregatesPerGame` ngoài khoảng chỉ nhận dòng khoảng; số aggregate khi đó được so với 16.
+**Luật chéo (slice 019, FG-040):** `⌈4·ResultCompactMaxBytes/3⌉ + 1024 ≤ ReceiptMaxBytes` (result lớn nhất phải vừa receipt của
+chính nó). Result lưu base64url không padding: không ký tự nào bị JSON escape, nên độ dài lưu đúng bằng `⌈4R/3⌉` (base64 chuẩn
+trước đây có `+`/`/` bị escape thành 6 byte, luật cũ không tính). 1024 (`ReceiptOverheadBytes`) = mọi field khác của receipt lúc
+commit với outbox rỗng; outbox đo thêm bằng kit. Cận dưới của `ReceiptMaxBytes` suy ra từ luật này với result nhỏ nhất (64):
+`⌈4·64/3⌉ + 1024 = 1110` (hằng `CommandSettings.MinReceiptMaxBytes`; 1112 trước slice 019). Giá trị dưới 1110 nhận dòng khoảng
+(`allowed 1110..65536`) và dòng luật chéo. `MaxAggregatesPerGame` ngoài khoảng chỉ nhận dòng khoảng; số aggregate khi đó được so với 16.
 
 Quy tắc so sánh là "lớn hơn": đúng bằng giới hạn thì commit. Không commit thì không có receipt, nên retry cùng request id chạy lại
 và nhận cùng mã.
 
 ### Ví dụ: bao nhiêu ledger entry vừa một receipt (đo, slice 016 T072)
+
+> Số đo của `v0.7.0`: entry kind `ledger` cũ (payload có `playerId`, `actorId`, field null). Từ slice 019 mỗi delta là một entry
+> `analytics` nhỏ hơn (không player/actor trùng, field rỗng không ghi) và receipt không còn `receiptId`/`gameId`/`environmentId`/
+> `committedAt`, nên cùng giới hạn vừa nhiều entry hơn; đo lại cho command của game bằng `CheckCommit` của kit. Giới hạn chỉ áp
+> lúc commit: sau relay outbox bị bỏ khỏi receipt.
 
 Đo bằng `ReceiptBuilder` (qua `CommandContextDouble.ForAccountInitializer` + `CheckAccountCreation`, cùng builder với runner) với
 receipt tạo tài khoản của sample: initializer cấp gold (`EconomyOperations.Grant`, ledger source `account_init`) lặp *n* lần,
@@ -1642,7 +1654,7 @@ hạn, thất bại) vẫn đi đường cũ: không có dòng `GameServer.Accou
 từ T082 vòng 2, trước đó dùng văn bản của runner "rejects the command with AGGREGATE_TOO_LARGE"):
 
 ```text
-Command 'identity.create_account (initializer {names})' receipt would be {Bytes} bytes; ReceiptMaxBytes is {Limit}: the account writer refuses the creation and the login answers INTERNAL. Fix: fewer ledger/outbox entries or raise GameServer:Commands:ReceiptMaxBytes.
+Command 'identity.create_account (initializer {names})' receipt would be {Bytes} bytes; ReceiptMaxBytes is {Limit}: the account writer refuses the creation and the login answers INTERNAL. Fix: fewer outbox entries (analytics events, audit) or raise GameServer:Commands:ReceiptMaxBytes.
 Command 'identity.create_account (initializer {name})' would store aggregate '{AggregateId}' as {Bytes} bytes; its HardBytes is {HardBytes}: the account writer refuses the creation and the login answers INTERNAL. Fix: keep the state smaller or split it into another aggregate.
 ```
 
@@ -1659,9 +1671,10 @@ Sau dòng command, theo thứ tự: khối account initializer, rồi khối com
 [deployment] account initializers reserve {sum} claim markers ({name}: {n}, …); max is 2. Fix: reserve fewer claims (DAT-04).
 [deployment] GameServer:Commands:ReplayWindowHours is {v}; allowed 1..168 (CMD-07).
 [deployment] GameServer:Commands:PerPlayerQueueLimit is {v}; allowed 0..16 (CMD-06).
-[deployment] GameServer:Commands:ReceiptMaxBytes is {v}; allowed 1112..65536 (CMD-03).
+[deployment] GameServer:Commands:ReceiptMaxBytes is {v}; allowed 1110..65536 (CMD-03).
 [deployment] GameServer:Commands:ResultCompactMaxBytes is {v}; allowed 64..16384 (CMD-03).
-[deployment] GameServer:Commands:ResultCompactMaxBytes {r} needs {need} receipt bytes (base64 + 1024) but ReceiptMaxBytes is {v}. Fix: raise ReceiptMaxBytes or lower ResultCompactMaxBytes.
+[deployment] GameServer:Commands:ReceiptRetentionHours is {v}, below ReplayWindowHours {w}: a receipt would expire while a resend must still replay it. Fix: set it to at least {w} (default ReplayWindowHours + 1) or leave it unset.
+[deployment] GameServer:Commands:ResultCompactMaxBytes {r} needs {need} receipt bytes (base64url + 1024) but ReceiptMaxBytes is {v}. Fix: raise ReceiptMaxBytes or lower ResultCompactMaxBytes.
 [deployment] GameServer:Commands:MaxAggregatesPerGame is {v}; allowed 1..16 (DAT-09).
 ```
 
@@ -1942,3 +1955,81 @@ không đổi. Thay đổi nằm ở cookie, cấu hình, redirect và response 
 
 Bước chuyển đầy đủ (zh-pvp: không cần setting mới để bump; staff đăng nhập lại một lần): bản nháp release notes
 `specs/018-gm-console-hosting-shell/release-notes-draft.md`.
+
+## 25. Dung lượng lưu trữ: receipt chỉ để replay và hết hạn, envelope gọn, state compact, CAS remove (slice 019 — FG-050, FG-051, FG-040, FG-053; FR-001..FR-033, FR-050)
+
+Đúng với nhánh `019-storage-footprint` (chưa phát hành). Ledger thành analytics: PCR economy; session một document mỗi player:
+PCR identity; route GM: PCR gm. Số đo trước/sau: `specs/019-storage-footprint/research.md` R7.
+
+### Receipt (semantic — FR-001..FR-007)
+
+| Mục | Giá trị |
+| --- | --- |
+| Mục đích | chỉ để phát hiện command trùng và replay result (kể cả command client-predicted sau này); không phải lịch sử |
+| Field lưu (sau relay) | `actorId`, `actorType`, `playerId`, `operation`, `requestId`, `bodyHash`, `resultCode`, `resultCompact`, `configVersion`, `schemaVersions`, `aggregates`, `claimKeys`, `committedAtUtc`, `correlationId` chỉ khi khác `requestId`. Không lưu `receiptId` (= key), `gameId`, `environmentId`, `committedAt` (tính từ `committedAtUtc`). `actorId`/`playerId`/`operation` giữ vì GM list và purge đọc |
+| Lúc commit | thêm `outbox` (entry còn phải giao) và `outboxPending = true` — **mọi** receipt, kể cả không có entry (relay là nơi duy nhất đặt expiry; transaction Couchbase không đặt được expiry, research R1). Field `outboxAttempts`/`outboxNextAttemptAtUtc`/`outboxDeadLetter` chỉ xuất hiện sau một lần relay lỗi |
+| Hoàn tất (relay inline hoặc sweeper) | giao hết entry → **một** mutation CAS (Couchbase `MutateIn` + `Expiry`; in-memory/File: expiry của entry) bỏ `outbox`, `outboxPending`, `outboxAttempts`, `outboxNextAttemptAtUtc`, `outboxDeadLetter`, các field cũ `receiptId`/`gameId`/`environmentId`/`committedAt` và `correlationId` bằng `requestId`; đặt expiry = `committedAt + ReceiptRetentionHours` (thời gian còn lại, tối thiểu 1 s) |
+| `ReceiptRetentionHours` | `GameServer:Commands:ReceiptRetentionHours`, mặc định `ReplayWindowHours + 1` (25 h; 1 h bù lệch đồng hồ giữa instance); `< ReplayWindowHours` → startup fail (mục 22). Không có `maxTTL` của collection |
+| Dead letter | relay thất bại `MaxRelayAttempts` lần → `outboxDeadLetter = true`, giữ outbox, **không** expiry, ra khỏi hàng đợi sweeper. Vận hành xử lý: sửa nguyên nhân rồi đặt `outboxDeadLetter = false`, `outboxAttempts = 0` (document edit) → sweeper relay lại và đặt expiry; hoặc xoá receipt khi đã giao tay |
+| Result | `resultCompact` = base64url không padding (FG-040). Reader nhận cả base64 chuẩn có padding của receipt `v0.7.0` (`ReceiptResultEncoding.Decode`) |
+| Receipt `v0.7.0` | đọc được (cả hai dạng result, có/không outbox, có `gameId`/`environmentId`/`committedAt`). Receipt cũ còn pending được relay rồi nhận dạng mới + expiry; entry kind `ledger` cũ đi qua consumer tương thích (PCR economy). Receipt cũ **đã relay** (`outboxPending = false`) không bao giờ được chạm lại → ở lại mãi; release note có câu N1QL tuỳ chọn đặt expiry cho chúng |
+| Purge | viết lại receipt trong transaction làm mất expiry → purge gọi `IOutboxRelay.TryRefinishAsync` đặt lại (mục 16) |
+| GM | `gm.player_receipts`, `gm.receipt` chỉ thấy receipt trong `ReceiptRetentionHours` gần nhất (mô tả route trong GM OpenAPI); `gm.receipt` trả JSON như lưu kèm `receiptId` |
+| Index | `ix_receipts_outbox_pending` (sweeper) và `ix_receipts_player` (GM) không đổi |
+
+### Envelope aggregate (semantic — FR-020..FR-022)
+
+| Mục | Giá trị |
+| --- | --- |
+| Document `pa_{aggregate}/{playerId}` | `{schemaVersion, rev, updatedAtUtc, state}` — không còn `gameId`, `environmentId`, `playerId`, `aggregateId` (bucket, scope, collection và key đã nói), `createdAtUtc` (không reader nào; `LoadedAggregate.CreatedAtUtc` bị bỏ) |
+| Document cũ | load bỏ qua field envelope lạ; field cũ biến mất ở lần ghi kế tiếp. Không migration tại chỗ |
+| Đo | overhead envelope 78 B (game `test`, env `dev`, test `AggregateEnvelopeTests`); mỗi document nhỏ hơn `v0.7.0` 146 B + độ dài aggregate id (R7: 146..151 B) |
+| Kích thước | `CommitRules` và kit (`CheckCommit`, `CheckAccountCreation`) đo envelope mới; ngưỡng `AGGREGATE_TOO_LARGE` không đổi |
+| Reader đã sửa | tìm theo display name của GM sắp theo `state.displayName` rồi key, index mới `ix_profile_display_name_key` (PCR gm) |
+
+### State compact (semantic với code module — FR-030..FR-033)
+
+| Mục | Giá trị |
+| --- | --- |
+| Bật | `new PlayerAggregateDescriptor<TState>(…) { StateFormat = StateFormat.Compact }` — opt-in từng aggregate; mặc định `StateFormat.Standard` (byte state giữ như `v0.7.0`, FR-033) |
+| Ghi | `GameServerJson.CompactStorage`: member bằng default của kiểu (null, 0, false, thời điểm zero) không ghi; `DateTimeOffset` (cả nullable) ghi Unix **millisecond** (UTC; mất phần dưới ms và offset) |
+| Đọc | nhận cả số và chuỗi ISO → đổi sang compact không cần bump schema, không upgrader; lần ghi sau lưu dạng mới. So sánh thay đổi (canonical JSON) theo đúng format của aggregate |
+| Điều kiện | member vắng mặt phải đọc lại đúng bằng default của kiểu: không initializer/default của constructor khác default (`int Level { get; init; } = 1` đọc lại 1 khi lưu 0), không member `required` |
+| Startup (member `required`) | aggregate compact có member `required`/`[JsonRequired]` (cả kiểu lồng) → một dòng: `[module {m}] aggregate '{id}' is stored compact but {Type} has required member(s) {Members}: compact storage leaves a default value out and reading it back would fail. Fix: drop 'required' (give the member its type's default) or keep StateFormat.Standard (FR-032).` Kiểu không có contract STJ → `… has no System.Text.Json contract ({message}). Fix: make the state type serializable (FR-030).` |
+| Kit | `StorageConformance.Check<TState>(sample?)` → `StorageConformanceReport` (`Passed`, `Findings`, `ThrowIfFailed()`): đặt từng member về default, ghi/đọc qua format compact, báo member đọc lại khác (initializer trap) và mọi member `required`. Chạy trong test của game ở mỗi build, trước khi bật compact |
+| Framework | `wallet`, `inventory` compact; `profile` giữ standard (truy vấn due của purge so `state.deleted.purgeAfterUtc` như chuỗi ISO); SampleGame `progression` (Level/Stage = 1) và `battle` (member `required`) giữ standard |
+
+### Store (semantic với store tự viết)
+
+- `IKeyValueStore.RemoveAsync(StoredDocument existing, CancellationToken)`: xoá khi document chưa đổi từ lúc đọc (CAS); `false`
+  khi CAS lệch hoặc không còn. Dùng cho logout (PCR identity). Store tự viết phải cài.
+- `ITransactionalDocumentStore.MarkOutboxRelayedAsync(receiptKey, expiry, …)`: bỏ outbox + field relay + field cũ và đặt expiry
+  trong một mutation, có CAS của một lần đọc mới; chỉ gọi khi mọi entry đã giao (receipt dead letter không bao giờ tới đây). Receipt
+  không còn gì để bỏ chỉ nhận expiry (đường của `TryRefinishAsync`).
+- Collection `ledger` của database cũ: `--provision` không tạo, báo `unused`, không xoá (PCR economy).
+
+### Document framework khác (FR-023)
+
+Claim marker của command `{receiptId, playerId, attributes?}` và mapping identity (PCR identity) không còn bản sao key, `gameId`,
+`environmentId`, giờ marker (không reader nào; purge và index tham chiếu dùng `playerId`). Session player: PCR identity. Ngoài
+phạm vi đổi: session GM giữ `gameId`/`environmentId` (`GmSessionService` kiểm chúng), purge record (`AccountDeletionRecords` đọc
+chúng), lease và key ring (document cấp deployment, một bản); projection `gm_audit` giữ shape cũ (GM audit trả nguyên document).
+
+### Đo (FR-050, `research.md` R7)
+
+Test `StorageFootprintMeasurement` (SampleGame.Tests: in-memory/File; Couchbase.IntegrationTests: bỏ qua khi không có Couchbase)
+dựng một tài khoản bằng SampleHost config (guest login, đổi tên, 2 trận thắng, 2 lần mua, 1 IAP, 5 login) rồi đọc theo key mọi
+document của player (không N1QL scan). In-memory, byte = JSON UTF-8 không nén: 30 document / 17 988 B (`v0.7.0`) → 17 / 6 276 B
+ngay sau lệnh → 8 / 1 182 B sau khi receipt hết hạn.
+
+### Breaking (slice 019 — so với `v0.7.0`)
+
+| # | Thay đổi | Thấy ở đâu | Việc của game |
+| --- | --- | --- | --- |
+| 1 | Receipt hết hạn sau `ReceiptRetentionHours`; GM chỉ thấy receipt gần đây | GM receipts | không dựa vào receipt làm lịch sử (dùng analytics/audit) |
+| 2 | Receipt mới không có `receiptId`/`gameId`/`environmentId`/`committedAt`/outbox sau relay; result base64url | document `receipts` | công cụ đọc thẳng receipt phải nhận dạng mới |
+| 3 | `ReceiptMaxBytes` tối thiểu 1110 (trước 1112); luật chéo đo base64url | startup | không cần |
+| 4 | Envelope `{schemaVersion, rev, updatedAtUtc, state}` | document `pa_*`, kit đo kích thước | test ghim byte count đo lại |
+| 5 | `AggregateDocumentSerializer`: constructor không còn `GameServerOptions`; `BuildDocument` là static; `SerializeState`/`DeserializeState` nhận `PlayerAggregateDescriptor` thay vì `Type`; `LoadedAggregate.CreatedAtUtc` bị bỏ | code gọi thẳng serializer | sửa lời gọi |
+| 6 | `IKeyValueStore.RemoveAsync(StoredDocument)`; `IOutboxRelay.TryRefinishAsync` | store/relay tự viết | cài thêm |
+| 7 | `TestKit` đo receipt/envelope mới | test ghim kích thước | cập nhật số |

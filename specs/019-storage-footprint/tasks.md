@@ -45,9 +45,9 @@ Legend: `[P]` parallel-safe with the other stream. Stream letters match `plan.md
 
 ## Phase 5 — Stream D: measurement, docs, release notes (US6)
 
-- [ ] T040 D `StorageFootprintMeasurement` (Couchbase) — run on `v0.7.0` worktree and on this branch; numbers in `research.md`
-- [ ] T041 D PCR platform / identity / economy; consumer guide; analytics + deletion guide; HTML pages
-- [ ] T042 D `release-notes-draft.md`: FG ids, breaking changes, first-consumer migration, optional operator statement for receipts relayed before the upgrade
+- [x] T040 D `StorageFootprintMeasurement` (Couchbase) — run on `v0.7.0` worktree and on this branch; numbers in `research.md` — done in-memory and File ("R7 results"; `v0.7.0` measured in-memory with a throwaway copy in a `git archive` export); one helper, two tests (`tests/SampleGame.Tests` default store, Couchbase project); Couchbase run pending: no Couchbase on this machine (2026-12-03)
+- [x] T041 D PCR platform / identity / economy; consumer guide; analytics + deletion guide; HTML pages — also PCR gm, iap, sample-game, README, guides module-authoring, environments-and-local-run, gm-console, local-real-env-testing (deletion handling: analytics guide §8; no separate deletion guide exists)
+- [x] T042 D `release-notes-draft.md`: FG ids, breaking changes, first-consumer migration, optional operator statement for receipts relayed before the upgrade — statement untested on Couchbase; spec deltas listed there
 
 ## Phase 6 — Verify
 

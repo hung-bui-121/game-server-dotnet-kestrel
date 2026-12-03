@@ -21,7 +21,6 @@ public sealed class GuestLoginService
     private readonly LoginCompletion _completion;
     private readonly LoginRateLimits _limits;
     private readonly IClock _clock;
-    private readonly GameServerOptions _gameServer;
     private readonly IdentityMetrics _metrics;
     private readonly byte[] _pepper;
     private readonly FixedWindowCounter _perLocalId;
@@ -39,7 +38,6 @@ public sealed class GuestLoginService
         _completion = completion;
         _limits = limits;
         _clock = clock;
-        _gameServer = gameServer;
         _metrics = metrics;
         var settings = options.Value;
         _pepper = settings.PepperBytes(gameServer);
@@ -79,12 +77,10 @@ public sealed class GuestLoginService
         if (existing is null)
         {
             var playerId = PlayerIds.New();
+            // Slice 019 FR-023: no key, game or environment copy (v0.7.0 mappings keep theirs and read the same).
             var mapping = new JsonObject
             {
-                ["mappingKey"] = mappingKey,
                 ["playerId"] = playerId,
-                ["gameId"] = _gameServer.GameId,
-                ["environmentId"] = _gameServer.EnvironmentId,
                 ["linkedAtUtc"] = AggregateDocumentSerializer.FormatTime(_clock.UtcNow),
                 ["providerAttributes"] = new JsonObject { ["secretHash"] = GuestCredentials.Hash(_pepper, secret.Span) },
             };

@@ -26,7 +26,6 @@ public sealed class ProviderLoginService(
     LoginCompletion completion,
     LoginRateLimits limits,
     IClock clock,
-    GameServerOptions gameServer,
     IdentityMetrics metrics,
     ILogger<ProviderLoginService> logger)
 {
@@ -112,12 +111,10 @@ public sealed class ProviderLoginService(
             attributes[name] = value;
         }
 
+        // Slice 019 FR-023: no key, game or environment copy (v0.7.0 mappings keep theirs and read the same).
         var mapping = new JsonObject
         {
-            ["mappingKey"] = key.Key,
             ["playerId"] = PlayerIds.New(),
-            ["gameId"] = gameServer.GameId,
-            ["environmentId"] = gameServer.EnvironmentId,
             ["linkedAtUtc"] = AggregateDocumentSerializer.FormatTime(clock.UtcNow),
             ["attributes"] = attributes,
         };

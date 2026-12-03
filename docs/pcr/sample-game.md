@@ -2,7 +2,7 @@
 
 Module game mẫu (slice 003). Nguồn: SMP-01..05, 8.4, PLY-04/05, G7.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` (chưa phát hành).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint` (chưa phát hành).
 
 ## Aggregate
 
@@ -13,6 +13,10 @@ Module game mẫu (slice 003). Nguồn: SMP-01..05, 8.4, PLY-04/05, G7.
 
 `activeBattle = {battleId, stage, startedAtUtc, expiresAtUtc, seed, configVersion, xp, rewards[], drops[]}` — phần
 thưởng chụp lúc start (PLY-05).
+
+Cả hai aggregate giữ `StateFormat.Standard` (slice 019): `ProgressionState` khởi tạo `Level`/`Stage` = 1 (compact sẽ bỏ số 0 và
+đọc lại thành 1 — `StorageConformance.Check` báo), `ActiveBattle` có member `required` (startup từ chối compact). Envelope gọn
+`{schemaVersion, rev, updatedAtUtc, state}` như mọi aggregate (PCR platform mục 25).
 
 ## Command → Touches / Reads
 
@@ -39,7 +43,7 @@ Login (SMP-01) = module identity; IAPurchase (SMP-04) = module iap.
 
 `progression.set`: profile `Gm`, permission `progression.edit` (catalog của module này). Body `{level?, xp?, stage?, reason}`;
 ít nhất một trường, `level ≥ 1`, `xp ≥ 0`, `stage ≥ 1` (sai → 400); `stage > maxStage` → `STAGE_LOCKED`. Trường null giữ
-nguyên. Audit ghi `before`/`after` (progression không có ledger).
+nguyên. Audit ghi `before`/`after` (progression không có record ledger).
 
 **Ví dụ tham chiếu của luật body GM (slice 017, FR-027)**: `SetProgressionBody`
 (`samples/SampleGame/SampleGame.Adapters/SampleGameModule.cs`) khai mỗi khoảng giá trị một lần:
@@ -124,5 +128,6 @@ Wire.BattleState>` trong `SampleGameModule.cs`; Unity `SampleGameSections.Progre
 ```
 
   Hàng gold không có `maxQuantity` hợp lệ thì luật bỏ qua giới hạn (lỗi đó do luật economy báo một lần).
-- Người chơi mới trên SampleHost: login đầu tiên `is_new_player = true`, `wallet` ở `rev = 1` với 100 gold, một ledger entry
-  `account_init`, một receipt `identity.create_account` (receipt 1068 byte, PCR platform §22).
+- Người chơi mới trên SampleHost: login đầu tiên `is_new_player = true`, `wallet` ở `rev = 1` với 100 gold, một record
+  analytics `ledger` `account_init` (slice 019; trước đó là một ledger entry), một receipt `identity.create_account` (1068 byte ở
+  `v0.7.0`; từ slice 019 544 byte sau relay trong phép đo R7, hết hạn theo `ReceiptRetentionHours`).

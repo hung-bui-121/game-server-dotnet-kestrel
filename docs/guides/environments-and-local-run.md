@@ -450,7 +450,7 @@ factory sau một lần start lỗi không ném và vẫn xoá thư mục gốc 
 
 ## 7. Analytics (slice 012)
 
-Host mẫu ghi file analytics JSONL (login, payment) bằng `gameServer.AddAnalyticsFiles()`. Hợp đồng record: PCR platform mục 18;
+Host mẫu ghi file analytics JSONL (login, payment, và từ slice 019 ledger của economy) bằng `gameServer.AddAnalyticsFiles()`. Hợp đồng record: PCR platform mục 18;
 hướng dẫn cho data team: `docs/guides/analytics.md`.
 
 ### 7.1 Cấu hình theo flavor
@@ -475,7 +475,9 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
   dữ liệu múi giờ (mọi tên trừ `UTC` báo không tìm thấy → exit 1); dùng `aspnet:10.0-noble-chiseled-extra` hoặc cài `tzdata`.
   Không chạy `InvariantGlobalization` trên Windows.
 - **Sink bắt buộc**: `GameServer:Analytics:Enabled=true` mà host không đăng ký sink nào (không gọi `AddAnalyticsFiles()`) →
-  beta/uat/live exit 1 với thông báo nêu cách sửa (`AddAnalyticsFiles()` hoặc `GameServer:Analytics:Enabled=false`).
+  beta/uat/live exit 1 với thông báo nêu cách sửa (`AddAnalyticsFiles()` hoặc `GameServer:Analytics:Enabled=false`). Host có
+  module economy (slice 019): `Enabled=false` cũng không được ngoài Development/Test — ledger chỉ còn ở analytics, startup fail
+  với dòng `[economy] the ledger is written to analytics, which is not active …`.
 - **Volume**: thư mục analytics trên persistent volume riêng mỗi pod, hoặc shipper (Vector, Fluent Bit, Filebeat) trễ ≤ 60 s
   theo chính sách LOG-03. Chỉ volume local/block: lock một-writer không đáng tin trên NFS/SMB. Shipper coi file của ngày UTC
   trước là hoàn chỉnh, có thể tail file hôm nay, phải bỏ qua dòng không parse được. `Directory` mặc định (`analytics`, tương
@@ -493,7 +495,11 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
   (`terminationGracePeriodSeconds`). Payment vẫn an toàn (receipt chờ sweeper của instance khác); login trong hàng đợi mất.
 - **`Enabled` giống nhau trên mọi instance** của một deployment (instance tắt ack entry payment do instance bật commit mà
   không ghi record).
-- **Dung lượng**: ≈ 0,4 GB mỗi triệu login mỗi ngày (chưa nén); payment không đáng kể. Readiness `analytics` Degraded khi còn
+- **Dung lượng**: ≈ 0,4 GB mỗi triệu login mỗi ngày (chưa nén); payment không đáng kể; `ledger` (slice 019) một record mỗi thay
+  đổi resource (~400–500 byte mỗi dòng, chưa nén) — ước theo số lệnh có grant/debit mỗi ngày.
+- **Xoá tài khoản**: file analytics nằm ngoài purge (slice 019 FR-015). Giữ file trên volume của server ngắn nhất có thể
+  (`GameServer:Analytics:RetainLocalDays` sau khi shipper đã đẩy) và xử lý yêu cầu xoá ở kho dữ liệu: `docs/guides/analytics.md`
+  mục 8. Readiness `analytics` Degraded khi còn
   dưới `GameServer:Analytics:LowDiskBytes`.
 - **Metric cần cảnh báo**: `analytics_sink_errors_total` > 0, `analytics_events_dropped_total{event="login"}` kéo dài > 5 phút,
   `analytics_delivery_failures_total` kéo dài, `analytics_queue_entries` > 50 % capacity, `outbox_dead_letter_total` > 0.
@@ -516,8 +522,11 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
     AND ANY e IN r.outbox SATISFIES e.kind = "analytics" END;
   ```
 
-  Sweeper sau đó relay chúng; entry ledger idempotent, bản sao analytics bị dedupe ở downstream. Câu lệnh chỉ chạm các field
-  bookkeeping mà relay tự cập nhật ngoài transaction, và chỉ trên receipt dead-letter (không command nào ghi chúng nữa).
+  Sweeper sau đó relay chúng; projection insert-if-absent và bản sao analytics (payment, ledger) bị dedupe ở downstream theo
+  `eventId`. Câu lệnh chỉ chạm các field bookkeeping mà relay tự cập nhật ngoài transaction, và chỉ trên receipt dead-letter
+  (không command nào ghi chúng nữa). Từ slice 019 relay thành công còn bỏ outbox và đặt expiry của receipt
+  (`ReceiptRetentionHours` sau commit; receipt re-drive muộn nhận expiry tối thiểu 1 s): dead letter là receipt duy nhất không
+  bao giờ tự hết hạn. Receipt `v0.7.0` đã relay trước khi nâng cấp không có expiry: câu lệnh tuỳ chọn ở release note 019.
 
 ### 7.4 Chạy local
 

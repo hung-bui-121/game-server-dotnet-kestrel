@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using GameServer.Modules.Economy;
 using GameServer.Platform.Persistence;
 using GameServer.Tests.Shared;
@@ -71,6 +72,32 @@ public sealed class ExternalClaimKeyTests
         var ledgerReference = host.Ledger(player.PlayerId).ShouldHaveSingleItem()["externalReference"]!.GetValue<string>();
         ledgerReference.ShouldStartWith("google:h:");
         ledgerReference.ShouldNotContain(reference);
+        (await player.WalletAsync()).Balances["gem"].ShouldBe(100);
+    }
+
+    [Fact]
+    public async Task A_claim_marker_holds_its_receipt_and_player_and_a_v070_marker_still_blocks_the_grant()
+    {
+        await using var host = await GameHttp.StartGameAsync();
+        var (player, _) = await host.NewPlayerAsync();
+
+        var granted = await player.IapAsync("google", "gems_100", "valid:shape-token");
+
+        // Slice 019 FR-023: no copy of the key, game or environment and no marker time; the purge finds markers by playerId.
+        var marker = host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, GooglePrefix + "shape-token")).ShouldNotBeNull();
+        marker.Select(p => p.Key).Order(StringComparer.Ordinal).ShouldBe(["playerId", "receiptId"]);
+        marker["receiptId"]!.GetValue<string>().ShouldBe(granted.ReceiptId);
+
+        host.Store.Seed(new DocumentKey(EconomyOperations.ClaimCollection, GooglePrefix + "legacy-token"), new JsonObject
+        {
+            ["claimKey"] = GooglePrefix + "legacy-token",
+            ["receiptId"] = "legacy-receipt",
+            ["playerId"] = player.PlayerId,
+            ["gameId"] = "test",
+            ["environmentId"] = "test",
+            ["createdAtUtc"] = "2026-11-01T00:00:00.000Z",
+        });
+        (await player.IapAsync("google", "gems_100", "valid:legacy-token")).Code.ShouldBe("ALREADY_GRANTED");
         (await player.WalletAsync()).Balances["gem"].ShouldBe(100);
     }
 }

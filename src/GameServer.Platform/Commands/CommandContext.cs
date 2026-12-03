@@ -140,14 +140,13 @@ internal sealed class CommandContext : ICommandContext
             return false;
         }
 
+        // Slice 019 FR-023: only what a reader uses. playerId: the account purge finds and anonymizes markers by it (reference
+        // index); receiptId: links the marker to the command's analytics records and audit. The key, game, environment and time
+        // are not stored (the key and the scope already say them; markers of v0.7.0 keep theirs and read the same).
         _claims[key] = new JsonObject
         {
-            ["claimKey"] = claimKey,
             ["receiptId"] = _receiptId,
             ["playerId"] = Actor.PlayerId,
-            ["gameId"] = Actor.GameId,
-            ["environmentId"] = Actor.EnvironmentId,
-            ["createdAtUtc"] = AggregateDocumentSerializer.FormatTime(Now),
         };
         if (attributes is { Count: > 0 })
         {

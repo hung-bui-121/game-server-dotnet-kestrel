@@ -29,6 +29,11 @@ public static PlayerAggregateDescriptor<MyState> Descriptor { get; } =
 - Tăng `schemaVersion` thì thêm một `IAggregateUpgrader` cho mỗi bước (`DelegateAggregateUpgrader`).
 - Client-visible thì adapter phải đăng ký wire mapper **kèm kiểu message** (mục 5.2):
   `services.AddAggregateWireMapper<MyState, Wire.MyState>("mything", s => new Wire.MyState { ... })`.
+- Document lưu là `{schemaVersion, rev, updatedAtUtc, state}` (slice 019: không còn game/env/player/aggregate id, không
+  `createdAtUtc`). State dạng compact (tuỳ chọn, slice 019): `new(...) { StateFormat = StateFormat.Compact }` bỏ member bằng
+  default của kiểu và lưu `DateTimeOffset` thành Unix ms. Chỉ bật khi `StorageConformance.Check<MyState>().ThrowIfFailed()`
+  qua trong test của module (member có initializer khác default, ví dụ `= 1`, đọc lại sai; member `required` bị startup từ
+  chối). Chi tiết: PCR platform mục 25.
 
 ## 3. Command
 
@@ -114,6 +119,9 @@ public ModuleDescriptor Describe() => new()
   `{receiptId}:{n}`), ghi bằng insert-if-absent nên relay lại không tạo bản thứ hai. Document có `entryId`, `kind`, `gameId`,
   `environmentId`, `receiptId`, `playerId` (player của command), `actorId`, `operation`, `committedAtUtc` và `payload` (JSON của
   object truyền vào `AddOutbox`, camelCase). Module không tự ghi collection này.
+- **Projection không hết hạn** và mỗi entry là một document: dùng nó cho dữ liệu GM/purge phải đọc trong database. Nhật ký/
+  audit của game chỉ để phân tích (vd. trail kiểu `zhpvp_audit`) nên ghi bằng `ctx.AddAnalyticsEvent(...)` như ledger của
+  economy (slice 019, FG-017): cùng độ bền at-least-once, không tốn database, không cần deletion treatment.
 - **`Anonymize` tìm player id thế nào**: khi xoá tài khoản, purge tìm các document của collection có field `PlayerField` (mặc
   định `playerId`, đường dẫn có dấu chấm, ví dụ `CollectionSpec(..., PlayerField: "owner.id")`) bằng player bị xoá, rồi thay
   **mọi** chuỗi JSON đúng bằng player id ở bất kỳ đâu trong document (kể cả trong `payload`) bằng id ẩn danh; tên property và
@@ -233,7 +241,8 @@ AccountInitializers = [AccountInitializerRegistration.Of<MyStartingState>("my.st
   có tên initializer (`Command 'identity.create_account (initializer {name})': …`, `result="rule"`); runner kiểm tra y hệt trước
   lần đọc claim của command.
 - **Receipt**: chỉ khi initializer có hiệu ứng (đổi aggregate, giữ claim, thêm outbox) thì có một receipt
-  `identity.create_account` (actor `system`, actor id = player); outbox của nó (ledger của grant) được relay như command.
+  `identity.create_account` (actor `system`, actor id = player); outbox của nó (event analytics `ledger` của grant, slice 019) được
+  relay như command, receipt hết hạn như mọi receipt (`ReceiptRetentionHours`).
 - Tài khoản tạo trước khi đăng ký initializer **không** được seed về sau (không backfill): giữ command "init" cũ cho chúng, hoặc
   xoá dữ liệu dev/test trước khi ra mắt.
 - **Test bằng kit** (không host): `CommandContextDouble.ForAccountInitializer(name, modules…)` chạy initializer sau view của
