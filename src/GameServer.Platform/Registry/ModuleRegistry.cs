@@ -327,6 +327,8 @@ public sealed partial class ModuleRegistry
                     errors.Add($"[module {owner}] command '{d.Operation}' references unknown aggregate '{id}'. Fix: register the aggregate or fix Touches/Reads.");
                 }
 
+                errors.AddRange(ScopeResolverFaults(owner, command));
+
                 if (d.MaxClaimMarkers is < 0 or > CommandDescriptor.MaxClaimMarkersLimit)
                 {
                     errors.Add(

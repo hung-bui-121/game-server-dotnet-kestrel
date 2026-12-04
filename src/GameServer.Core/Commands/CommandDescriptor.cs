@@ -3,8 +3,10 @@ using GameServer.Actors;
 namespace GameServer.Commands;
 
 /// <summary>
-/// Static description of a state-changing command (DAT-09, PLY-06). The runner loads
-/// <see cref="Touches"/> ∪ <see cref="Reads"/> once per attempt and may only write <see cref="Touches"/>.
+/// Description of a state-changing command (DAT-09, PLY-06) and its <b>bound</b>: the aggregates any request of the command may load
+/// (<see cref="Touches"/> ∪ <see cref="Reads"/>) and write (<see cref="Touches"/>). The scope of a request is the bound itself, or the
+/// narrower set its scope resolver returns (<see cref="CommandRegistration{TRequest, TResult}.ScopedBy{TScope}"/>, slice 024); the runner
+/// loads that scope once per attempt and may only write its Touches.
 /// </summary>
 public sealed class CommandDescriptor
 {

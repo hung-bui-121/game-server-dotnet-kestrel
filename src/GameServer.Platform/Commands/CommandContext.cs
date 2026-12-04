@@ -27,6 +27,9 @@ internal sealed class CommandContext : ICommandContext
 
     private readonly IReadOnlyDictionary<string, LoadedAggregate> _loaded;
     private readonly CommandDescriptor _descriptor;
+
+    /// <summary>The command's bound when <see cref="_descriptor"/> is a narrower request scope (slice 024 FR-007); null when unscoped.</summary>
+    private readonly CommandDescriptor? _bound;
     private readonly ITransactionContext _transaction;
     private readonly string _receiptId;
     private readonly IReadOnlySet<string>? _collections;
@@ -38,6 +41,10 @@ internal sealed class CommandContext : ICommandContext
     /// The host's provisioned collections (<see cref="Registry.ModuleRegistry.ProvisionedCollections"/>): a claim outside them fails
     /// before the transaction read. Null skips that check (the test kit's double, which has no registry).
     /// </param>
+    /// <param name="bound">
+    /// The command's bound when <paramref name="descriptor"/> is the effective scope of a scoped command (slice 024 FR-007): the DAT-09 and
+    /// DAT-11 messages then name the scope and the bound. Null (or the descriptor itself) keeps the messages of an unscoped command.
+    /// </param>
     public CommandContext(
         ActorContext actor,
         DateTimeOffset now,
@@ -46,7 +53,8 @@ internal sealed class CommandContext : ICommandContext
         CommandDescriptor descriptor,
         ITransactionContext transaction,
         string receiptId,
-        IReadOnlySet<string>? collections = null)
+        IReadOnlySet<string>? collections = null,
+        CommandDescriptor? bound = null)
     {
         Actor = actor;
         Now = now;
@@ -56,6 +64,7 @@ internal sealed class CommandContext : ICommandContext
         _transaction = transaction;
         _receiptId = receiptId;
         _collections = collections;
+        _bound = ReferenceEquals(bound, descriptor) ? null : bound;
     }
 
     public ActorContext Actor { get; }
@@ -85,7 +94,7 @@ internal sealed class CommandContext : ICommandContext
         if (!_descriptor.Touches.Contains(aggregateId, StringComparer.Ordinal))
         {
             throw new InvalidOperationException(
-                $"Command '{_descriptor.Operation}' wrote aggregate '{aggregateId}' which is not declared in Touches (DAT-09).");
+                $"Command '{_descriptor.Operation}' wrote aggregate '{aggregateId}' which is not declared in Touches (DAT-09).{ScopeSuffix()}");
         }
 
         _newStates[aggregateId] = AggregateDocumentSerializer.SerializeState(state, loaded.Descriptor);
@@ -205,12 +214,19 @@ internal sealed class CommandContext : ICommandContext
     /// <summary>New serialized state of an aggregate if the handler called <see cref="Set{TState}"/>.</summary>
     public bool TryGetNewState(string aggregateId, out byte[] json) => _newStates.TryGetValue(aggregateId, out json!);
 
+    /// <summary>Slice 024 FR-007: what a scoped command's request may use and what the command declares; empty when unscoped.</summary>
+    private string ScopeSuffix() =>
+        _bound is null
+            ? string.Empty
+            : $" It is outside this request's scope ({CommandScopes.Describe(_descriptor.Touches, _descriptor.Reads)}); the command's bound is " +
+              $"{CommandScopes.Describe(_bound.Touches, _bound.Reads)}.";
+
     private LoadedAggregate GetLoaded<TState>(string aggregateId)
     {
         if (!_loaded.TryGetValue(aggregateId, out var loaded))
         {
             throw new InvalidOperationException(
-                $"Command '{_descriptor.Operation}' accessed aggregate '{aggregateId}' which is not declared in Touches or Reads (DAT-11).");
+                $"Command '{_descriptor.Operation}' accessed aggregate '{aggregateId}' which is not declared in Touches or Reads (DAT-11).{ScopeSuffix()}");
         }
 
         if (!typeof(TState).IsAssignableFrom(loaded.Descriptor.StateType))

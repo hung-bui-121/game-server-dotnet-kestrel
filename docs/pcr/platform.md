@@ -36,6 +36,22 @@ Budget tổng = giá trị × số instance.
 - Mỗi command thay đổi trạng thái = **một** transaction: aggregate trong `Touches` (≤ 4) + receipt
   `rcpt::{receiptId}` (Insert) + claim marker (≤ 2, Insert). Durability `Majority`. `ExpirationTime` 10 s,
   `KvDurableTimeout` 5 s. Deadline commit tách khỏi request token (PERF-02).
+- **Bound và scope theo request (slice 024, FG-057 D1-a):** `CommandDescriptor` là **bound** của command — mọi aggregate một
+  request có thể đọc (`Touches` ∪ `Reads`) và ghi (`Touches`). Command đăng ký `.ScopedBy<TScope>()`
+  (`ICommandScopeResolver<TRequest>.Resolve(request, config)`, Core) được thu hẹp cho từng request: runner tính scope **một lần mỗi
+  lần thực thi**, ngoài transaction, sau kiểm replay nhanh và guard, trước transaction; mọi attempt và mọi vòng insert-race của lần
+  thực thi đó dùng lại kết quả. Luật (`CommandScopes.TryApply`, `GameServer.Platform.Commands` — một chỗ cho runner, kit và startup
+  check của IAP): scope `Touches` khác null, 1..4, không trùng, mỗi id thuộc `Touches` của bound; `Reads` khác null, không trùng, không
+  nằm trong `Touches` của scope, mỗi id thuộc `Touches` ∪ `Reads` của bound. Danh sách hiệu lực giữ **thứ tự của bound** (`Touches`;
+  `Touches` rồi `Reads`): key đọc và receipt không phụ thuộc thứ tự resolver trả. Scope vi phạm = lỗi module: **một** dòng Error
+  (category `GameServer.Commands`) `Command {op} scope from {type} is outside its declared bound: {problem}. Fix: return only
+  aggregates the command declares, or declare the aggregate in the command's Touches/Reads (DAT-09).` và 500 `INTERNAL` trước khi đọc
+  hay ghi gì (đánh dấu đã báo: middleware không ghi dòng thứ hai). Resolver ném `GameServerException` → trả đúng mã đó, không đọc gì;
+  exception khác → `INTERNAL`. Descriptor hiệu lực quyết định key đọc, `CommandContext` (DAT-09/DAT-11 nêu thêm scope và bound), commit,
+  luật audit, receipt (`schemaVersions` = tập đã đọc) và kích thước; guard vẫn nhận bound. Command không `ScopedBy` chạy byte-for-byte
+  như 023 (golden test receipt + key đọc, `CommandReceiptGoldenTests`). Resolver phải thuần theo request và config (không store, đồng hồ,
+  ngẫu nhiên, I/O): scope không thể phụ thuộc state của player. Constitution nguyên tắc I giữ nguyên: mọi ghi vẫn nằm trong `Touches`
+  đã khai (≤ 4).
 - Đọc bundle (DAT-11): **mặc định đọc tuần tự** `GetOptionalAsync` (N + 1 RTT) cho tới khi TST-04 (V23-T1) và
   bộ conformance chạy trên cluster thật. **Phát hiện khi implement (SDK 3.10.0):** `GetMulti` không trả
   `TransactionGetResult`, nên ở chế độ `Couchbase:UseGetMulti=true` mỗi aggregate **thực sự bị ghi** cần thêm một
@@ -92,6 +108,7 @@ Budget tổng = giá trị × số instance.
 | Receipt / resultCompact | ≤ `ReceiptMaxBytes` (4096) / ≤ `ResultCompactMaxBytes` (512) (setting, mục 22); vượt → từ chối nghiệp vụ `COMMAND_OUTPUT_TOO_LARGE` (HTTP 200, `details` `part`/`bytes`/`limit`), không commit, không receipt; đúng bằng giới hạn thì commit (slice 016, BC-1) |
 | Lookup | `GET /api/v1/player/receipts/{receiptId}` — chỉ actor sở hữu; actor khác nhận 404 |
 | Guard (`ICommandGuard`, ví dụ ban theo nhóm command) | chỉ chặn lần thực thi mới; retry của command đã commit vẫn replay |
+| Scope theo request (slice 024) | không đường replay nào tính scope (replay nhanh, `TryReplayAsync`, replay trong transaction): replay chỉ dùng receipt; scope không lưu trong receipt |
 | Commit kèm mã nghiệp vụ | `CommandOutcome.Commit(result, code)`: `code` phải có trong catalog (core hoặc ErrorCodeSet của một module đã đăng ký, đúng instance đã khai) và có HTTP 200; state + receipt được ghi, `resultCode = code`, HTTP 200; replay trả lại đúng mã. Mã ngoài catalog, mã trùng tên nhưng khác mã đã khai, mã có HTTP ≠ 200, hoặc `AGGREGATE_TOO_LARGE` / `COMMAND_OUTPUT_TOO_LARGE` (mã runner chỉ trả khi từ chối commit; slice 022 review r1 m8) = lỗi lập trình: 500 `INTERNAL`, không ghi gì (API-11). Receipt cũ có mã ngoài catalog: replay trả `OK` + log Warning |
 | Id xác định | `ctx.NewId(purpose)` / `ctx.NewSeed(purpose)` = SHA-256(receiptId|purpose) — ổn định qua attempt và retry |
 | Command có bước xác minh async (`MapPlayerCommand(..., toDomainAsync, ...)`: IAP, `identity.link`) | receipt đã commit trong window được replay **trước** `toDomainAsync` (`ICommandRunner.TryReplayAsync`): retry không gọi lại store/provider (mã dùng một lần); khác body → 409 trước khi gọi ra ngoài |
@@ -253,6 +270,7 @@ Health endpoints (`/health/live`, `/health/ready`) do module `platform.observabi
 | Outbox consumer | đăng ký `IOutboxConsumer` cho một `kind` |
 | Document store | `ITransactionalDocumentStore` + `IKeyValueStore` (Couchbase; in-memory chỉ Development/Test — startup chặn ở môi trường khác) |
 | Command guard | `ICommandGuard` (chạy trước mỗi lần thực thi mới) |
+| Scope theo request (slice 024) | `Command.Define<TReq, TRes>(bound).HandledBy<H>().ScopedBy<TScope>()`, `TScope : ICommandScopeResolver<TReq>` (Core): tạo từ DI mỗi lần thực thi; constructor theo luật của query handler (không store, runner, writer, provider — một dòng startup mỗi tham số); kiểu không resolve scope cho `TReq` → một dòng startup; `ReplaceHandler` giữ scope resolver — mục 2 |
 | Identity provider | `IIdentityProviderAdapter` (module identity, slice 009) |
 | Truy vấn phân trang | `IPagedQueryStore` (in-memory; Couchbase N1QL `RequestPlus`) |
 | Health của store | `IStoreHealthProbe` (mặc định: một KV get key không tồn tại) |

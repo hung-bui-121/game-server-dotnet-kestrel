@@ -82,6 +82,9 @@ public sealed class CommandRunner(
         var receiptId = ReceiptIds.Compute(actor.ActorId, playerId, descriptor.Operation, invocation.RequestId);
         var receiptKey = ReceiptDocument.KeyFor(receiptId);
 
+        // Slice 024 FR-003: an unscoped command runs on its registration's descriptor (same instance); a scoped one gets its effective
+        // descriptor once per execution, at the first round past the replay check and the guards, reused by every later round and attempt.
+        var effective = registration.ScopeResolverType is null ? descriptor : null;
         for (var round = 1; ; round++)
         {
             // Fast replay path outside the transaction (Read Committed is valid here, DAT-09).
@@ -106,9 +109,10 @@ public sealed class CommandRunner(
                 }
             }
 
+            effective ??= ResolveScope(registration, invocation);
             try
             {
-                return await ExecuteTransactionAsync(registration, invocation, playerId, receiptId, receiptKey, requestAborted);
+                return await ExecuteTransactionAsync(registration, effective, invocation, playerId, receiptId, receiptKey, requestAborted);
             }
             catch (Exception ex) when (ex is DocumentExistsException or StaleReadException)
             {
@@ -124,6 +128,27 @@ public sealed class CommandRunner(
     }
 
     private const int MaxInsertRaceRounds = 3;
+
+    /// <summary>
+    /// The effective descriptor of a scoped command for this execution (slice 024 FR-003, FR-004): the scope resolver is created from DI
+    /// and called with the request and the game config, outside any transaction. A scope outside the bound is a module bug: one Error
+    /// line here and <c>INTERNAL</c> marked as reported (the error middleware adds no second line), before anything is read or written.
+    /// An exception of the resolver propagates (a <see cref="GameServerException"/> is answered as is, any other is <c>INTERNAL</c>).
+    /// </summary>
+    private GameServer.Commands.CommandDescriptor ResolveScope(GameServer.Commands.CommandRegistration registration, CommandInvocation invocation)
+    {
+        var resolverType = registration.ScopeResolverType!;
+        var resolver = ActivatorUtilities.CreateInstance(services, resolverType);
+        var scope = registration.ResolveScope(resolver, invocation.Request, config);
+        if (CommandScopes.TryApply(registration.Descriptor, scope, out var problem) is { } effective)
+        {
+            return effective;
+        }
+
+        var operation = registration.Descriptor.Operation;
+        _commandLog.LogError(CommandScopes.LineTemplate, operation, resolverType.FullName, problem);
+        throw ReportedFailure.Mark(new GameServerException(CoreErrorCodes.Internal, CommandScopes.Violation(operation, resolverType, problem!)));
+    }
 
     public async Task<CommandExecution?> TryReplayAsync(string operation, ActorContext actor, string requestId, string bodyHash, CancellationToken requestAborted)
     {
@@ -187,15 +212,19 @@ public sealed class CommandRunner(
                 : $"Actor {actor.ActorType} may not run {descriptor.Operation} ({descriptor.Profile}).");
     }
 
+    /// <param name="descriptor">
+    /// The effective descriptor (slice 024 FR-006): the registration's own for an unscoped command, the request's scope otherwise. It drives
+    /// the keys read, the context, the commit, the audit rule and the receipt.
+    /// </param>
     private async Task<CommandExecution> ExecuteTransactionAsync(
         GameServer.Commands.CommandRegistration registration,
+        GameServer.Commands.CommandDescriptor descriptor,
         CommandInvocation invocation,
         string playerId,
         string receiptId,
         DocumentKey receiptKey,
         CancellationToken requestAborted)
     {
-        var descriptor = registration.Descriptor;
         var descriptors = descriptor.Touches.Concat(descriptor.Reads).Distinct(StringComparer.Ordinal).Select(registry.GetAggregate).ToArray();
         var keys = descriptors.Select(d => AggregateDocumentSerializer.KeyFor(d, playerId)).Append(receiptKey).ToArray();
         var attempts = 0;
@@ -206,7 +235,7 @@ public sealed class CommandRunner(
         {
             // No request token below this line: a client disconnect must not abort the commit (PERF-02).
             result = await store.RunTransactionAsync(
-                tx => RunAttemptAsync(tx, attempts++, registration, invocation, playerId, receiptId, receiptKey, descriptors, keys),
+                tx => RunAttemptAsync(tx, attempts++, registration, descriptor, invocation, playerId, receiptId, receiptKey, descriptors, keys),
                 new TransactionRunOptions(TimeSpan.FromSeconds(options.Transactions.ExpirationSeconds)));
         }
         catch (CommandRejectedException rejected)
@@ -288,6 +317,7 @@ public sealed class CommandRunner(
         ITransactionContext tx,
         int attempt,
         GameServer.Commands.CommandRegistration registration,
+        GameServer.Commands.CommandDescriptor descriptor,
         CommandInvocation invocation,
         string playerId,
         string receiptId,
@@ -295,7 +325,6 @@ public sealed class CommandRunner(
         PlayerAggregateDescriptor[] descriptors,
         DocumentKey[] keys)
     {
-        var descriptor = registration.Descriptor;
         metrics.TransactionAttempt(descriptor.Operation, attempt > 0);
 
         var documents = await tx.GetManyAsync(keys);
@@ -316,7 +345,7 @@ public sealed class CommandRunner(
             loaded[descriptors[i].AggregateId] = serializer.Load(descriptors[i], playerId, documents[i]);
         }
 
-        var context = new CommandContext(invocation.Actor, now, config, loaded, descriptor, tx, receiptId, registry.ProvisionedCollections);
+        var context = new CommandContext(invocation.Actor, now, config, loaded, descriptor, tx, receiptId, registry.ProvisionedCollections, registration.Descriptor);
         var handler = ActivatorUtilities.CreateInstance(services, registration.HandlerType);
         var outcome = await registration.InvokeAsync(handler, invocation.Request, context);
         if (!outcome.IsOk)

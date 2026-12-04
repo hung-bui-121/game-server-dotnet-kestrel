@@ -66,6 +66,30 @@ Result (đã encode) lớn hơn `GameServer:Commands:ResultCompactMaxBytes` ho�
 không commit gì (slice 016, FG-016; giới hạn và chi phí: PCR platform §22). Kiểm trong unit test bằng
 `CheckCommit(outcome, encodeResult)` (mục 8).
 
+**Command có scope theo request (slice 024, FG-057).** `Touches`/`Reads` của descriptor là **bound**: mọi aggregate một request
+*có thể* cần. Khi phần cần thật sự chỉ biết từ request và config (một gói chỉ có tiền tệ không cần đọc `inventory`), thêm một
+`ICommandScopeResolver<TRequest>` thuần và đăng ký `.ScopedBy<T>()`; runner chỉ đọc, kiểm và commit scope đó:
+
+```csharp
+public static CommandDescriptor Bound { get; } = new("mything.open_pack", touches: ["wallet", "inventory", "mything"], reads: ["profile"]);
+
+public sealed class OpenPackScope : ICommandScopeResolver<OpenPackCommand>
+{
+    // Chỉ request và config: không store, đồng hồ, ngẫu nhiên. Gọi một lần mỗi lần thực thi, không bao giờ khi replay.
+    public CommandScope Resolve(OpenPackCommand request, IGameConfig config) =>
+        PackRules.HasItems(config, request.PackId)
+            ? new CommandScope(Touches: ["wallet", "inventory", "mything"], Reads: [])
+            : new CommandScope(Touches: ["wallet", "mything"], Reads: []);
+}
+
+Command.Define<OpenPackCommand, OpenPackResult>(Bound).HandledBy<OpenPackHandler>().ScopedBy<OpenPackScope>()
+```
+
+Scope phải nằm trong bound (Touches 1..4 thuộc Touches của bound; Reads thuộc Touches ∪ Reads của bound, không trùng Touches); sai →
+500 `INTERNAL` trước khi đọc gì, một dòng Error `… is outside its declared bound … Fix: …`. Handler `Get`/`Set` ngoài scope → DAT-11 /
+DAT-09 (message nêu scope và bound). Resolver không thấy state của player: scope phụ thuộc state thì giữ bound (PCR platform §2).
+Constructor của resolver theo luật query handler (startup từ chối store, runner, writer, provider).
+
 ### 3.1 Query chỉ đọc (slice 020 — FG-048)
 
 Thao tác chỉ xem (hồ sơ người chơi khác, bảng thông tin) là **query**, không phải command: không transaction, không receipt,
@@ -530,6 +554,9 @@ Gọi sau `AddModule` của module gốc. Handler thay thế vẫn chạy trong 
 transaction). `ReplaceHandler` giữ **descriptor** của command gốc (Touches, Reads, số claim): handler thay thế không đọc được
 aggregate mà descriptor không khai báo. Module cần cho game đọc thêm aggregate thì cho một hook có descriptor theo instance, như
 IAP: `new IapModule(o => o.UseGrantResolver<T>(reads: [...]))` (slice 023, PCR iap "Resolver"), thay vì để game thay cả handler.
+`ReplaceHandler` của command có scope (`ScopedBy`, slice 024) giữ cả **scope resolver**: handler thay thế chạy trong scope của request
+(bound vẫn là descriptor gốc), nên `Get`/`Set` ngoài scope là DAT-11/DAT-09 → `INTERNAL`. Ví dụ: thay `iap.purchase` trên host có
+resolver tự cấp của IAP (slice 024 BC-2) — khai thêm aggregate qua `mayTouch`/`mayRead` hoặc đừng thay handler.
 
 ## 7. Dùng module như service
 

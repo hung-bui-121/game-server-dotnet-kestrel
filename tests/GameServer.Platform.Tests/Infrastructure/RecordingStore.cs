@@ -26,6 +26,12 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
     /// <summary>Profile inserts that report "document exists" (as Couchbase does for a lost insert race) before reaching the store.</summary>
     public int InsertRacesToFake { get; set; }
 
+    /// <summary>The collection whose inserts <see cref="InsertRacesToFake"/> fails (default <c>pa_profile</c>).</summary>
+    public string InsertRaceCollection { get; set; } = "pa_profile";
+
+    /// <summary>Runs once after the next <see cref="GetAsync"/> read its document (e.g. the runner's fast replay check), then clears.</summary>
+    public Func<DocumentKey, Task>? AfterGet { get; set; }
+
     public Task<T> RunTransactionAsync<T>(Func<ITransactionContext, Task<T>> body, TransactionRunOptions options) =>
         inner.RunTransactionAsync(
             tx =>
@@ -38,10 +44,17 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
     /// <summary>Key-value reads outside transactions (<see cref="GetAsync"/>, <see cref="GetManyAsync"/>).</summary>
     public int Reads { get; private set; }
 
-    public Task<StoredDocument?> GetAsync(DocumentKey key, CancellationToken cancellationToken)
+    public async Task<StoredDocument?> GetAsync(DocumentKey key, CancellationToken cancellationToken)
     {
         Reads++;
-        return inner.GetAsync(key, cancellationToken);
+        var document = await inner.GetAsync(key, cancellationToken);
+        if (AfterGet is { } afterGet)
+        {
+            AfterGet = null;
+            await afterGet(key);
+        }
+
+        return document;
     }
 
     public Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys, CancellationToken cancellationToken)
@@ -90,7 +103,7 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
         {
             store.Operations.Add("insert " + key.Collection);
             store.Inserts.Add((key, content.ToJsonString()));
-            if (key.Collection == "pa_profile" && store.InsertRacesToFake > 0)
+            if (key.Collection == store.InsertRaceCollection && store.InsertRacesToFake > 0)
             {
                 store.InsertRacesToFake--;
                 throw new DocumentExistsException(key);

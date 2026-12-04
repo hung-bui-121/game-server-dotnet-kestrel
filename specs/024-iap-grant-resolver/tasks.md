@@ -38,20 +38,30 @@ Checkpoint 0: commit `test(platform): golden receipts and read keys of unscoped 
 
 ## Phase 1 — Core scope API and runner (US1, FR-001..FR-014)
 
-- [ ] T010 Core types (FR-001, FR-002): new `src/GameServer.Core/Commands/CommandScope.cs` (`CommandScope`,
+- [x] T010 Core types (FR-001, FR-002): new `src/GameServer.Core/Commands/CommandScope.cs` (`CommandScope`,
   `ICommandScopeResolver<in TRequest>` with the XML doc of FR-001); `CommandRegistration.ScopeResolverType`, virtual `ResolveScope`
   (base `NotSupportedException`, typed override casts and calls `Resolve`), new 3-argument constructor, `ScopedBy<TScope>()`,
   `WithHandler` copies the type (`CommandRegistration.cs:50-110`); `CommandDescriptor` XML doc "bound" (`CommandDescriptor.cs:5-8`).
   Done when: unit tests (`tests/GameServer.Platform.Tests/Commands/CommandScopeRegistrationTests.cs`) — `ScopedBy` returns a new
   registration with the type and the same descriptor/handler; `WithHandler` keeps it; the 2-argument constructor gives null;
   `ResolveScope` calls the resolver with the typed request; Core still references nothing new (architecture tests green). Effort S.
-- [ ] T011 Scope rule helper (FR-004, FR-005): internal `CommandScopes.Apply(CommandDescriptor bound, CommandScope scope, Type
+  — `src/GameServer.Core/Commands/CommandScope.cs`; `CommandRegistration`: `ScopeResolverType`, virtual `ResolveScope`, protected
+  5-argument base constructor + public 3-argument typed constructor, `ScopedBy<TScope>()`, `WithHandler` keeps the type;
+  `CommandDescriptor` doc names the bound. Tests `CommandScopeRegistrationTests` (6). Core references nothing new (Architecture.Tests
+  green).
+- [x] T011 Scope rule helper (FR-004, FR-005): internal `CommandScopes.Apply(CommandDescriptor bound, CommandScope scope, Type
   resolverType)` in `src/GameServer.Platform/Commands/CommandScopes.cs` returning the effective descriptor or the violation line (exact
   FR-004 text). Done when: `CommandScopesTests` cover — subset OK; null Touches / Reads; Touches empty; 5 Touches; repeated Touch;
   Touch outside bound Touches (a bound Read id included); Read outside bound; Read also in Touches; repeated Read; canonical order
   (scope `[b, a]` on bound `[a, b, c]` → `[a, b]`; Reads taken from bound Touches-then-Reads order); every line contains the operation,
   the resolver's full name, the offending id, the scope, the bound and `Fix:`. Effort M. Depends on T010.
-- [ ] T012 Startup validation (FR-009, FR-010): `ModuleRegistry.ValidateCommands` (`ModuleRegistry.cs:294-360`) checks
+  — `src/GameServer.Platform/Commands/CommandScopes.cs`: `TryApply(bound, scope, out problem)` → effective descriptor or null + problem
+  (offending ids, scope, bound); `Violation(operation, resolverType, problem)` renders the FR-004 line; `LineTemplate` is the runner's
+  log template (same text). **Deviation:** the class is **public**, not internal — the IAP startup check (FR-050, adapter project) must
+  use the same rule and Platform has no InternalsVisibleTo for module adapters; making it public is the narrowest change (two methods).
+  Consequence: FR-018 (kit allow-list entry) is not needed. Tests `CommandScopesTests` (15 incl. theory rows: null lists, empty, 5,
+  repeated touch/read, touch = bound read, unknown, read outside, read in touches, null scope, canonical order, bound settings kept).
+- [x] T012 Startup validation (FR-009, FR-010): `ModuleRegistry.ValidateCommands` (`ModuleRegistry.cs:294-360`) checks
   `ScopeResolverType` (non-abstract class, implements `ICommandScopeResolver<RequestType>`) and its constructor parameters with the
   query-handler rule — extract the forbidden-parameter walk of `QueryHandlerDependencies` (`src/GameServer.Platform/Queries/
   QueryHandlerDependencies.cs`) into a shared internal helper used by both (no change to query lines; `ModuleRegistryQueries.cs:103`
@@ -59,14 +69,25 @@ Checkpoint 0: commit `test(platform): golden receipts and read keys of unscoped 
   constructor taking `ITransactionalDocumentStore` → one line each naming module, command and type; a valid one → no line; a
   `ReplaceHandler` of a scoped command keeps the type (registry `Commands[op].ScopeResolverType`); query dependency tests green
   unchanged. Effort M. Depends on T010.
-- [ ] T013 Runner (FR-003..FR-008): `CommandRunner.ExecuteCoreAsync` computes the effective descriptor lazily once per execution after
+  — `ModuleRegistryScopes.cs` (`ScopeResolverFaults`, called from `ValidateCommands`): not a non-abstract class implementing
+  `ICommandScopeResolver<RequestType>` → one line; constructor walk extracted from `QueryHandlerDependencies` into
+  `Registry/ConstructorDependencies.cs` (query lines unchanged; the purge-writer architecture rule now names `ConstructorDependencies`).
+  Tests `ScopeResolverValidationTests` (5): wrong request type, abstract, `ITransactionalDocumentStore` parameter, valid,
+  `ReplaceHandler` keeps the type. Query dependency tests green unchanged.
+- [x] T013 Runner (FR-003..FR-008): `CommandRunner.ExecuteCoreAsync` computes the effective descriptor lazily once per execution after
   the fast replay and the guards (`:85-107`), reused across rounds (`:109-122`); `ExecuteTransactionAsync` / `RunAttemptAsync` take the
   effective descriptor (keys `:198-200`, context `:319`, commit `:338`, audit `:356`, Dev record `:357-362`, receipt `:365`, sizes
   `:332`/`:368`); violation → one Error line (category `GameServer.Commands`) + `ReportedFailure.Mark(new GameServerException(
   CoreErrorCodes.Internal, …))`; `CommandContext` gets the optional bound for the FR-007 suffix (`CommandContext.cs:41-59`, `:85-89`,
   `:208-214`). Done when: build green; T002/T003 goldens green **unchanged**; full Platform and Platform.Web suites green. Effort L.
   Depends on T011.
-- [ ] T014 Runner tests (spec US1, proposal §10 tests 2–5), `tests/GameServer.Platform.Tests/Commands/CommandScopeRunnerTests.cs`
+  — `CommandRunner`: `effective` = the registration's descriptor instance when unscoped, else computed by `ResolveScope` at the first
+  round past the fast replay check and the guards and reused by every round and attempt; `ExecuteTransactionAsync`/`RunAttemptAsync`
+  take it (keys, context, commit, audit, Dev record, receipt, sizes); violation → one Error line on `GameServer.Commands` +
+  `ReportedFailure.Mark(GameServerException(INTERNAL))`. `CommandContext` takes the optional bound (FR-007 suffix only when it differs
+  from the descriptor). T002/T003 goldens green unchanged; Platform 908/905/3 skipped, Platform.Web 1140/1136, SampleGame 435,
+  Architecture 89 green.
+- [x] T014 Runner tests (spec US1, proposal §10 tests 2–5), `tests/GameServer.Platform.Tests/Commands/CommandScopeRunnerTests.cs`
   with a test module whose command (bound Touches `a`, `b`, `c`, Reads `r`, `s`) is scoped by a test resolver driven by the request:
   1. scope `[a] / [r]`: `RecordingStore` shows the transaction read exactly `pa_a/<p>`, `pa_r/<p>`, `rcpt::…` in that order;
   2. `Set("b")` → 500 (`InvalidOperationException` DAT-09 with the FR-007 suffix); `Get("s")` → 500 DAT-11 with the suffix;
@@ -79,10 +100,20 @@ Checkpoint 0: commit `test(platform): golden receipts and read keys of unscoped 
   6. resolver throwing `GameServerException(BadRequest)` → 400 with nothing read; throwing `InvalidOperationException` → 500;
   7. guards still receive the bound descriptor.
   Done when: green on in-memory and File. Effort L. Depends on T013.
-- [ ] T015 Docs (FR-013, FR-014): PCR platform §2 (bound vs scope, rule, canonical order, "computed once, never on replay"), §3
+  — `CommandScopeRunnerTests` (17 incl. theory rows) with `Infrastructure/ScopeModule.cs` (bound Touches a, b, c, Reads r, s;
+  `ScopeCalls` counter in DI). `RecordingStore` gained `AfterGet` (one-shot hook after a non-transactional get: the in-transaction
+  replay test commits the same request from another runner after the fast check) and `InsertRaceCollection`. Note on case 2: `Set` of an
+  aggregate the scope does not load fails on its load (DAT-11 with the suffix); DAT-09 with the suffix is the `Set` of a scope Read —
+  both pinned. Case 4 in-transaction replay: the execution computes its scope once before the transaction and the replay adds no call (2
+  calls for 2 executions).
+- [x] T015 Docs (FR-013, FR-014): PCR platform §2 (bound vs scope, rule, canonical order, "computed once, never on replay"), §3
   (replay), §10 (extension point `ScopedBy`); module-authoring §3 (scoped command example) and §6 (`ReplaceHandler` keeps the scope
   resolver); record in this task the constitution check (principle I wording holds, no amendment). Done when: each doc names
   `ICommandScopeResolver`, `ScopedBy` and the FR-004 rule; grep "Static description" in `src/` = 0. Effort S. Depends on T013.
+  — PCR platform §2 (bound vs scope bullet: rule, canonical order, once per execution, violation line, constitution note), §3 (row: no
+  replay computes a scope), §10 (row `ScopedBy`); module-authoring §3 (scoped command example + rules), §6 (`ReplaceHandler` keeps the
+  scope resolver, BC-2 example). Constitution check: principle I (`constitution.md:8-10`) holds — writes ⊆ effective Touches ⊆ declared
+  Touches ≤ 4; no amendment. `grep "Static description" src/`: only `QueryDescriptor.cs:16` (queries are not scoped, FR-011 — kept).
 
 Checkpoint 1: commit `feat(platform): per-request command scope within the declared bound (024, FG-057 D1-a)`; Platform, Platform.Web,
 Architecture tests green; T002/T003 goldens unchanged.

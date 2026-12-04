@@ -183,9 +183,10 @@ public sealed class ArchitectureTests
                 outer = declaring; // async state machines and closures are nested types
             }
 
-            // The query handler rule names the writer only to refuse it in a handler's constructor (slice 020 review r1 M2).
+            // The constructor rule of query handlers and command scope resolvers names the writer only to refuse it (slice 020 review
+            // r1 M2; moved to ConstructorDependencies by slice 024).
             return outer.Namespace == "GameServer.Platform.Privacy" || outer == typeof(AccountPurgeJob) || outer == typeof(GameServerBuilderExtensions)
-                || outer.FullName == "GameServer.Platform.Queries.QueryHandlerDependencies";
+                || outer.FullName == "GameServer.Platform.Registry.ConstructorDependencies";
         }
 
         var writer = typeof(GameServer.Platform.Privacy.IAccountPurgeWriter).FullName!;
