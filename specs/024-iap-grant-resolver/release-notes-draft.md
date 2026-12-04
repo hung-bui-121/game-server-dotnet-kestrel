@@ -160,7 +160,8 @@ bump: `pa_iap` provisioning, client acknowledge rule, Google key alias).
 6. **Tests.** Kit: `CommandContextDouble.Create("iap.purchase", new EconomyModule(), <game module>, new IapModule(o =>
    o.UseSelfGrantingResolver<GameIapGrantResolver>(…)))` + `.WithScopeOf(new IapPurchaseScope(new IapPurchaseScopeSettings([]), resolver), command)` +
    `new IapPurchaseHandler(iapCatalog, resources, selfGrantingResolver: resolver)`; one test per `ConfigShopIap` product (catches a plan
-   that omits `inventory`). HTTP: a CASH pack at chapter N, over cap → `QUANTITY_LIMIT_EXCEEDED` and the same token granted after room,
+   that omits `inventory`). A kit test that also has a read-only resolver with reads passes the same `IapPurchaseScopeSettings` to
+   the scope and to the handler (`scopeSettings:`); Dead Gate has none. HTTP: a CASH pack at chapter N, over cap → `QUANTITY_LIMIT_EXCEEDED` and the same token granted after room,
    `ALREADY_GRANTED` + `this_player`, a token claimed by the old route → `ALREADY_GRANTED`.
 7. **Client.** `IAPManager_Order.cs:351` (client repo) always sends `FrameworkRoutes.IapPurchase`; delete
    `OnlineCommands.StoreIapPurchaseAsync` and `GameRoutes.StoreIapPurchase` (also from `PendingCommandReplayer`); WireGen `generate`;

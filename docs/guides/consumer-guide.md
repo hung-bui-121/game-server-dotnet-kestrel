@@ -2593,3 +2593,8 @@ foreach (var product in resolver.Products(config))
     context.PreviewCommit(outcome, _ => [1]).Commits.ShouldBeTrue(); // DAT-09 here if the plan misses an aggregate it writes
 }
 ```
+
+If the host also has a read-only resolver with reads (`UseGrantResolver<T>([...])`), pass the same
+`IapPurchaseScopeSettings` to both the scope and the handler (`scopeSettings: settings`). A handler built without it
+treats every `iap.json` purchase on that scope as a plan that vanished and answers "Plan must be pure". A real host is
+wired by DI and is not affected.
