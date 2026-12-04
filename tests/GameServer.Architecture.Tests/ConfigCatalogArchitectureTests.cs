@@ -25,7 +25,7 @@ public sealed class ConfigCatalogArchitectureTests
         modules.Select(m => m.GetType().Name).ShouldContain("IapModule");
         modules.Select(m => m.GetType().Name).ShouldContain("SampleGameModule");
         modules.Select(m => m.GetType().Name).ShouldContain("TemplateModule");
-        catalogs.Select(t => t.Name).ShouldBe(["BattleCatalog", "IapCatalog", "ResourceCatalog", "ShopCatalog"], ignoreOrder: true);
+        catalogs.Select(t => t.Name).ShouldBe(["BattleCatalog", "IapCatalog", "ResourceCatalog", "ShopCatalog", "StagePackCatalog"], ignoreOrder: true);
 
         modules.SelectMany(module => CatalogRegistrations(module, catalogs)).ShouldBeEmpty();
     }

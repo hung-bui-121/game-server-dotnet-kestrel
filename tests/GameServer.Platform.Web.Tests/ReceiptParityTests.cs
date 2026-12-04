@@ -210,6 +210,25 @@ public sealed partial class ReceiptParityTests
     }
 
     /// <summary>
+    /// Slice 024 T052 (FR-017): a stage bundle sold by the sample's self-granting resolver on the SampleHost composition and config
+    /// measures the same in the host and the double built from the same <c>IapModule</c> and given the request's scope with
+    /// <c>WithScopeOf(new IapPurchaseScope(…), command)</c>.
+    /// </summary>
+    [Fact]
+    public async Task A_self_granting_purchase_measures_the_same_in_the_host_and_the_double()
+    {
+        await using var host = await GameHttp.StartSampleHostAsync(settings: NoInlineRelay);
+        var (player, _) = await host.NewPlayerAsync();
+        var purchase = new IapPurchaseCommand(new VerifiedPurchase(true, "google", "stage_bundle", "parity-2", "GPA.parity-2", null) { IsTest = true });
+
+        var run = await MeasureAsync(
+            host, player, IapPurchaseHandler.Operation, purchase, () => player.IapAsync("google", "stage_bundle", "valid:parity-2", RequestId), selfGranting: true);
+
+        run.Measured.ShouldBe(run.Stored);
+        run.Aggregates.Select(a => a.AggregateId).ShouldBe([EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap], ignoreOrder: true);
+    }
+
+    /// <summary>
     /// The double changes by exactly the length difference of a configured value (here a longer config version; characters the JSON
     /// writer escapes, such as "+", count as their escaped length on both sides).
     /// </summary>
@@ -237,14 +256,15 @@ public sealed partial class ReceiptParityTests
         string operation,
         object request,
         Func<Task<CommandResponse>> send,
-        string expectedCode = "OK")
+        string expectedCode = "OK",
+        bool selfGranting = false)
     {
         var before = await LoadAsync(host, player.PlayerId, operation);
         var response = await send();
         response.Code.ShouldBe(expectedCode);
         var receipt = host.Store.Peek(ReceiptDocument.KeyFor(response.ReceiptId)).ShouldNotBeNull();
         var run = new Run(ReceiptDocument.FromJson(ReceiptDocument.KeyFor(response.ReceiptId), receipt), before, response.Result.ToByteArray(), ReceiptDocument.SizeOf(receipt), 0, []);
-        var preview = await MeasureDoubleAsync(host, player.PlayerId, operation, request, run, host.Services.GetRequiredService<IGameConfig>());
+        var preview = await MeasureDoubleAsync(host, player.PlayerId, operation, request, run, host.Services.GetRequiredService<IGameConfig>(), selfGranting);
         preview.Commits.ShouldBeTrue(string.Join(" | ", preview.Violations));
         preview.ResultBytes.ShouldBe(run.Result.Length);
         ShouldMatchStoredAggregates(host, player.PlayerId, preview.Aggregates);
@@ -262,19 +282,31 @@ public sealed partial class ReceiptParityTests
         }
     }
 
-    /// <summary>Runs the host's handler in the double, configured with the stored receipt's inputs and the state before the command.</summary>
+    /// <summary>
+    /// Runs the host's handler in the double, configured with the stored receipt's inputs and the state before the command. With
+    /// <paramref name="selfGranting"/> the double is built from SampleHost's IAP module and runs on the purchase's request scope.
+    /// </summary>
     private static async Task<CommitPreview> MeasureDoubleAsync(
         TestHost host,
         string playerId,
         string operation,
         object request,
         Run run,
-        IGameConfig config)
+        IGameConfig config,
+        bool selfGranting = false)
     {
-        var context = CommandContextDouble.Create(operation, new IdentityModule(), new EconomyModule(), new IapModule(), new SampleGameModule(), new CounterModule());
+        var iap = selfGranting ? GameHttp.SampleHostIap() : new IapModule();
+        var context = CommandContextDouble.Create(operation, new IdentityModule(), new EconomyModule(), iap, new SampleGameModule(), new CounterModule());
         run.Receipt.PlayerId.ShouldBe(playerId);
         Configure(context, host, run.Receipt, ActorType.Player);
         context.WithConfig(config);
+        if (selfGranting)
+        {
+            var scope = new IapPurchaseScope(
+                host.Services.GetRequiredService<IapPurchaseScopeSettings>(), host.Services.GetRequiredService<IIapSelfGrantingResolver>());
+            context.WithScopeOf(scope, (IapPurchaseCommand)request);
+        }
+
         foreach (var loaded in run.Before.Values.Where(l => l.Document is not null))
         {
             SeedAt(context, loaded);

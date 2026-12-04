@@ -6,7 +6,8 @@ namespace SampleGame.Tests;
 
 /// <summary>
 /// FR-070, US1-3, US6-1 (slice 015 T024): rules <c>sample.battle</c> and <c>sample.shop</c> with the economy module; rule
-/// <c>sample.account</c> of the optional <c>account.json</c> (slice 016 T063, errors-and-report-lines §4.3).
+/// <c>sample.account</c> of the optional <c>account.json</c> (slice 016 T063, errors-and-report-lines §4.3); rule
+/// <c>sample.stage_packs</c> of the optional <c>stage_packs.json</c> (slice 024 T050, FR-060).
 /// </summary>
 public sealed class SampleConfigRulesTests
 {
@@ -22,6 +23,39 @@ public sealed class SampleConfigRulesTests
     private const string Battle = "[module sample.game] config battle.json";
     private const string ShopLine = "[module sample.game] config shop.json";
     private const string AccountLine = "[module sample.game] config account.json";
+    private const string StagePacksLine = "[module sample.game] config stage_packs.json";
+
+    private const string WithGem = """
+        {"resources": [
+          {"id": "gold", "kind": "currency", "maxQuantity": 1000000000, "displayName": "Gold"},
+          {"id": "gem", "kind": "currency", "maxQuantity": 1000, "displayName": "Gem"},
+          {"id": "potion", "kind": "item", "maxQuantity": 999, "displayName": "Potion"}
+        ]}
+        """;
+
+    [Theory]
+    [InlineData("""{"steam:pack": {"gemPerStage": 1}}""", "the key must be \"google:{productId}\" or \"apple:{productId}\" with a product id of 1 to 128 characters")]
+    [InlineData("""{"google:pack": {"gemPerStage": 0}}""", "'gemPerStage' must be an integer from 1 to 1000, found 0")]
+    [InlineData("""{"google:pack": {"gemPerStage": 1001}}""", "'gemPerStage' must be an integer from 1 to 1000, found 1001")]
+    [InlineData("""{"google:pack": {}}""", "gemPerStage")]
+    [InlineData("""{"google:pack": {"gemPerStage": 1, "potion": 1000}}""", "'potion' must be an integer from 0 to 999, found 1000")]
+    [InlineData("""{"google:pack": 5}""", "write each pack as")]
+    public void Stage_packs_are_checked_against_product_keys_and_the_resource_caps(string packs, string problem)
+    {
+        var line = Errors(resources: WithGem, stagePacks: $$"""{"packs": {{packs}}}""").ShouldHaveSingleItem();
+
+        line.ShouldStartWith(StagePacksLine);
+        line.ShouldContain(problem);
+    }
+
+    [Fact]
+    public void Stage_packs_may_be_absent_and_a_valid_file_builds_the_catalog()
+    {
+        Errors(resources: WithGem).ShouldBeEmpty();
+        Errors(resources: WithGem, stagePacks: """{"packs": {"google:stage_pack": {"gemPerStage": 100}, "apple:stage_bundle": {"gemPerStage": 5, "potion": 0}}}""")
+            .ShouldBeEmpty();
+        Errors(resources: WithGem, stagePacks: """{"packs": []}""").ShouldHaveSingleItem().ShouldStartWith(StagePacksLine);
+    }
 
     [Theory]
     [InlineData("\"maxStage\": 0,", ": 'maxStage' must be an integer from 1 to 2147483647, found 0. Fix: set the highest stage, at least 1.")]
@@ -146,9 +180,13 @@ public sealed class SampleConfigRulesTests
         report.Errors.ShouldBeEmpty();
         report.Catalog<BattleCatalog>().MaxStage.ShouldBe(3);
         report.Catalog<ShopCatalog>().Items.ShouldNotBeEmpty();
+        report.Catalog<StagePackCatalog>().Packs.Keys.ShouldBe(
+            folder.StartsWith("samples", StringComparison.Ordinal) ? ["google:stage_pack", "apple:stage_pack", "google:stage_bundle"] : [],
+            ignoreOrder: true);
     }
 
-    private static IReadOnlyList<string> Errors(string? battle = null, string? shop = null, string? account = null, string? resources = null)
+    private static IReadOnlyList<string> Errors(
+        string? battle = null, string? shop = null, string? account = null, string? resources = null, string? stagePacks = null)
     {
         var files = new Dictionary<string, string>
         {
@@ -159,6 +197,11 @@ public sealed class SampleConfigRulesTests
         if (account is not null)
         {
             files[SampleAccountInitializer.ConfigFile] = account;
+        }
+
+        if (stagePacks is not null)
+        {
+            files[StagePackCatalog.ConfigFile] = stagePacks;
         }
 
         return ConfigDeclarationCheck.Check(TestGameConfig.FromJson(files), new EconomyModule(), new SampleGameModule()).Errors;

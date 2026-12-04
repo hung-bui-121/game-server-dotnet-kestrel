@@ -4,5 +4,7 @@
     <ProjectReference Include="..\..\..\src\GameServer.Modules.Economy\GameServer.Modules.Economy.csproj" />
     <!-- The profile state type, read by the sample.player_card query (slice 020); DependsOn already names module identity. -->
     <ProjectReference Include="..\..\..\src\GameServer.Modules.Identity\GameServer.Modules.Identity.csproj" />
+    <!-- StagePackResolver, the sample's self-granting IAP resolver (slice 024 FR-060). -->
+    <ProjectReference Include="..\..\..\src\GameServer.Modules.Iap\GameServer.Modules.Iap.csproj" />
   </ItemGroup>
 </Project>

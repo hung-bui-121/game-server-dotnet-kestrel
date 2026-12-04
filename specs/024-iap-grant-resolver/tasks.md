@@ -267,22 +267,38 @@ Platform.Web, TestKit, Gm (IAP classes), Architecture tests green; T002/T003 gol
 
 ## Phase 5 — Sample end to end (FR-060, FR-061, SC-002)
 
-- [ ] T050 Sample config and resolver: `stage_packs.json` (optional, not client-visible; FR-060 rule; catalog `StagePackCatalog`)
+- [x] T050 Sample config and resolver: `stage_packs.json` (optional, not client-visible; FR-060 rule; catalog `StagePackCatalog`)
   declared by `SampleGameModule` (`samples/SampleGame/SampleGame/ShopHandler.cs:79-90`); `samples/SampleHost/config/base/
   stage_packs.json` + `manifest.json` `files`; `StagePackResolver` in `samples/SampleGame/SampleGame/` (new `ProjectReference` to
   `src/GameServer.Modules.Iap`); host registration in `samples/SampleHost/Program.cs:16`. Done when: the sample host starts on
   in-memory and File; `--check-config` of the sample config passes; tests that pin the sample file list / config version / config
   report (`ConfigStartupReportTests`, `SampleAccountInitializerTests`, `IapAnalyticsTests` and any other the full run finds) updated
   with the new file only (list each in this task). Effort M. Depends on T045, T030.
-- [ ] T051 HTTP scenarios (`tests/SampleGame.Tests/IapSelfGrantingHttpTests.cs`, theory over in-memory and File): `google:stage_pack`
+  — Done: `StagePackCatalog.cs` (`StagePack`, absent file = empty catalog), rule `sample.stage_packs` in `SampleGameConfigRules` (key as
+  in iap.json, `gemPerStage` 1..gem cap, `potion` 0..potion cap), `StagePackResolver.cs`; declared in `SampleGameModuleDefinition`
+  (optional file + catalog); `SampleGame.csproj` references `GameServer.Modules.Iap`; `samples/SampleHost/config/base/stage_packs.json`
+  (google/apple `stage_pack` 100/stage, `google:stage_bundle` 50/stage + 3 potions) + manifest `files` (not client-visible);
+  `Program.cs` registers the resolver. Test helpers `GameHttp.SampleHostIap` / `SampleHostGame` / `StartSampleHostAsync` (SampleHost
+  composition on the committed sample config). The test config (`tests/Shared/config`) is unchanged, so config-version pins stay; tests
+  updated for the new declaration only: `ConfigCatalogArchitectureTests` (catalog list + `StagePackCatalog`), `ConfigBundleTests` ("5
+  catalogs"), `SampleConfigRulesTests` (rule cases; committed configs build the catalog). `ConfigStartupReportTests`,
+  `SampleAccountInitializerTests`, `IapAnalyticsTests` needed no change. The sample host starts on in-memory and File (T051) and the
+  startup check passes on the sample config.
+- [x] T051 HTTP scenarios (`tests/SampleGame.Tests/IapSelfGrantingHttpTests.cs`, theory over in-memory and File): `google:stage_pack`
   at stage 3 → `OK`, gem +300, `granted` = `[gem 300]`, updates `wallet` + `iap` (no `inventory`), ledger record `sourceType = iap`,
   `externalReference` = payment `transactionID`; `google:stage_bundle` → gem + potion, updates `inventory` too; gem at cap →
   `QUANTITY_LIMIT_EXCEEDED`, no receipt, no claim (same token then `OK` after `shop.buy sword` spends gems), Warning line + counter 1;
   same request id → replay (resolver call counter unchanged); new request id → `ALREADY_GRANTED` + `this_player`; one `payment` record
   per committed purchase; `gems_100` and the parked `starter_pack` answer exactly as in 023 on this host. Done when: green on both
   stores. Effort M. Depends on T050.
-- [ ] T052 Receipt parity (FR-017): `ReceiptParityTests.A_self_granting_purchase_measures_the_same_in_the_host_and_the_double`
+  — Done: `tests/SampleGame.Tests/IapSelfGrantingHttpTests.cs` (4 theories × in-memory/File) on the committed sample config: stage_pack
+  at stage 3, stage_bundle (potion delta: battles drop potions), the gem-cap refusal (no receipt, no claim, Warning line, counter 1,
+  then `OK` after `shop.buy sword` ×6), replay / `ALREADY_GRANTED` (counted on the iap ledger and payment records: the real resolver has
+  no call counter), `gems_100` and the parked `starter_pack` as in 023.
+- [x] T052 Receipt parity (FR-017): `ReceiptParityTests.A_self_granting_purchase_measures_the_same_in_the_host_and_the_double`
   (`WithScopeOf(new IapPurchaseScope(…), command)`). Done when: 0 bytes difference. Effort S. Depends on T050.
+  — Done: `ReceiptParityTests.A_self_granting_purchase_measures_the_same_in_the_host_and_the_double` (google:stage_bundle on
+  `StartSampleHostAsync`, double from `GameHttp.SampleHostIap()` + `WithScopeOf`): 0 bytes difference.
 
 Checkpoint 5: commit `feat(sample): stage packs sold by a self-granting resolver (024)`; SampleGame, Platform.Web, Architecture
 tests green.

@@ -2,12 +2,13 @@ using System.Globalization;
 using System.Text.Json;
 using GameServer.Config;
 using GameServer.Modules.Economy;
+using GameServer.Modules.Iap;
 
 namespace SampleGame;
 
 /// <summary>
-/// Content rules of <c>battle.json</c>, <c>shop.json</c> (FR-070, data-model §2.2) and the optional <c>account.json</c> (slice 016
-/// FR-050), checked at every start (FG-018).
+/// Content rules of <c>battle.json</c>, <c>shop.json</c> (FR-070, data-model §2.2), the optional <c>account.json</c> (slice 016
+/// FR-050) and the optional <c>stage_packs.json</c> (slice 024 FR-060), checked at every start (FG-018).
 /// </summary>
 public static class SampleGameConfigRules
 {
@@ -28,6 +29,12 @@ public static class SampleGameConfigRules
 
     /// <summary>Rule <c>sample.account</c>: <c>startingGold</c> is an integer from 0 to the gold maxQuantity of <c>resources.json</c>.</summary>
     public static ConfigRule Account { get; } = new("sample.account", CheckAccount);
+
+    /// <summary>
+    /// Rule <c>sample.stage_packs</c>: every key is an IAP product key; <c>gemPerStage</c> is an integer from 1 to the gem maxQuantity
+    /// and the optional <c>potion</c> one from 0 to the potion maxQuantity of <c>resources.json</c>.
+    /// </summary>
+    public static ConfigRule StagePacks { get; } = new("sample.stage_packs", CheckStagePacks);
 
     private static void CheckBattle(ConfigContext context)
     {
@@ -169,6 +176,39 @@ public static class SampleGameConfigRules
         JsonValueKind.Object or JsonValueKind.Array => value.ValueKind.ToString().ToLowerInvariant(),
         _ => value.GetRawText(),
     };
+
+    private static void CheckStagePacks(ConfigContext context)
+    {
+        var problems = context.Problems;
+        if (!ConfigJson.TryGetObject(
+            context.Json(StagePackCatalog.ConfigFile), "packs", ConfigLocation.WholeFile, problems, out var packs, "map product keys to stage packs in a \"packs\" object"))
+        {
+            return;
+        }
+
+        var resources = ResourceReferences.Read(context);
+        var gemCap = resources.TryGetMaxQuantity(StagePackResolver.Gem, out var gem) ? gem : long.MaxValue;
+        var potionCap = resources.TryGetMaxQuantity(StagePackResolver.Potion, out var potion) ? potion : long.MaxValue;
+        foreach (var pack in packs.EnumerateObject())
+        {
+            var at = ConfigLocation.Key(pack.Name);
+            if (!IapConfigRules.IsValidKey(pack.Name))
+            {
+                problems.Error(
+                    at,
+                    $"the key must be \"google:{{productId}}\" or \"apple:{{productId}}\" with a product id of 1 to {IapConfigRules.MaxProductIdLength} characters",
+                    "correct the key (keys as in iap.json)");
+            }
+
+            if (!ConfigJson.RequireObject(pack.Value, at, problems, "write each pack as {\"gemPerStage\": …, \"potion\": …}"))
+            {
+                continue;
+            }
+
+            ConfigJson.RequiredInteger(pack.Value, "gemPerStage", at, problems, 1, gemCap, "set the gems granted per unlocked stage, at least 1 and at most the gem maxQuantity");
+            ConfigJson.OptionalInteger(pack.Value, "potion", at, problems, 0, potionCap, "set the potions of the pack, from 0 to the potion maxQuantity");
+        }
+    }
 
     private static void CheckShop(ConfigContext context)
     {

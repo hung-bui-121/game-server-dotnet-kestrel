@@ -87,6 +87,40 @@ public static class GameHttp
         }
     }
 
+    /// <summary>
+    /// The IAP module of SampleHost (slice 024 FR-060): <c>iap.json</c> products plus the stage packs of <c>stage_packs.json</c>, sold
+    /// by <see cref="SampleGame.StagePackResolver"/> (keep in step with <c>samples/SampleHost/Program.cs</c>).
+    /// </summary>
+    public static IapModule SampleHostIap() =>
+        new(o => o.UseSelfGrantingResolver<SampleGame.StagePackResolver>(
+            mayTouch: [EconomyAggregates.Wallet, EconomyAggregates.Inventory],
+            mayRead: [SampleGame.SampleGameAggregates.Progression]));
+
+    /// <summary><see cref="FullGame"/> with <see cref="SampleHostIap"/>: the SampleHost composition without the GM module.</summary>
+    public static void SampleHostGame(GameServerBuilder builder)
+    {
+        builder.AddModule<IdentityModule>()
+            .AddModule<EconomyModule>()
+            .AddModule(SampleHostIap())
+            .AddModule<SampleGameModule>()
+            .AddModule<CounterModule>();
+        if (builder.Options.AllowsDevelopmentTools)
+        {
+            builder.AddModule<CheatModule>();
+        }
+    }
+
+    /// <summary><see cref="SampleHostGame"/> on the committed SampleHost config (<c>samples/SampleHost/config</c>, with <c>stage_packs.json</c>).</summary>
+    public static Task<TestHost> StartSampleHostAsync(Action<Dictionary<string, string?>>? settings = null, TestStoreKind? storeKind = null) =>
+        SampleTestHost.StartAsync(
+            modules: SampleHostGame,
+            settings: s =>
+            {
+                s[SeededConfig.ConfigPathKey] = StorageFootprint.SampleHostConfigPath();
+                settings?.Invoke(s);
+            },
+            storeKind: storeKind);
+
     public static Task<TestHost> StartGameAsync(
         Action<Dictionary<string, string?>>? settings = null,
         GameServer.Platform.LocalStore.InMemoryDocumentStore? store = null,

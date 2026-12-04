@@ -81,11 +81,13 @@ public static class SampleGameModuleDefinition
             ConfigFileDeclaration.Required(BattleCatalog.ConfigFile, SampleGameConfigRules.Battle),
             ConfigFileDeclaration.Required(ShopCatalog.ConfigFile, SampleGameConfigRules.Shop),
             ConfigFileDeclaration.Optional(SampleAccountInitializer.ConfigFile, SampleGameConfigRules.Account),
+            ConfigFileDeclaration.Optional(StagePackCatalog.ConfigFile, SampleGameConfigRules.StagePacks),
         ],
         ConfigCatalogs =
         [
             ConfigCatalogDeclaration.Of(c => BattleCatalog.Load(c.Config), BattleCatalog.ConfigFile),
             ConfigCatalogDeclaration.Of(c => ShopCatalog.Load(c.Config), ShopCatalog.ConfigFile),
+            ConfigCatalogDeclaration.Of(c => StagePackCatalog.Load(c.Config), StagePackCatalog.ConfigFile),
         ],
         Aggregates = [SampleGameAggregates.ProgressionDescriptor, SampleGameAggregates.BattleDescriptor],
         Commands =

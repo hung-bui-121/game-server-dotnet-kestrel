@@ -1,0 +1,14 @@
+{
+  "packs": {
+    "google:stage_pack": {
+      "gemPerStage": 100
+    },
+    "apple:stage_pack": {
+      "gemPerStage": 100
+    },
+    "google:stage_bundle": {
+      "gemPerStage": 50,
+      "potion": 3
+    }
+  }
+}

@@ -6,7 +6,8 @@
     "shop.json",
     "battle.json",
     "iap.json",
-    "account.json"
+    "account.json",
+    "stage_packs.json"
   ],
   "clientVisible": [
     "counter.json",
