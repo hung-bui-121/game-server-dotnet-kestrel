@@ -2,7 +2,8 @@
 
 Module game mẫu (slice 003). Nguồn: SMP-01..05, 8.4, PLY-04/05, G7.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint`, `020-query-route` (chưa phát hành).
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint`, `020-query-route`,
+`024-iap-grant-resolver` (chưa phát hành).
 
 ## Aggregate
 
@@ -140,3 +141,31 @@ Wire.BattleState>` trong `SampleGameModule.cs`; Unity `SampleGameSections.Progre
 - Người chơi mới trên SampleHost: login đầu tiên `is_new_player = true`, `wallet` ở `rev = 1` với 100 gold, một record
   analytics `ledger` `account_init` (slice 019; trước đó là một ledger entry), một receipt `identity.create_account` (1068 byte ở
   `v0.7.0`; từ slice 019 544 byte sau relay trong phép đo R7, hết hạn theo `ReceiptRetentionHours`).
+
+## Gói theo stage bán bằng resolver tự cấp (slice 024 — FG-057, FR-060, FR-061)
+
+Ví dụ của "Resolver tự cấp" (PCR iap) và consumer guide §17.6: sản phẩm IAP bán từ bảng của game, không có trong `iap.json`.
+
+- File **tuỳ chọn, chỉ server** `stage_packs.json`: `{"packs": {"{store}:{productId}": {"gemPerStage": n, "potion": m}}}`
+  (`potion` tuỳ chọn, mặc định 0). `samples/SampleHost/config/base` có `google:stage_pack` và `apple:stage_pack` (100 gem mỗi stage)
+  và `google:stage_bundle` (50 gem mỗi stage + 3 potion); liệt kê trong `files`, không trong `clientVisible` (version client không
+  đổi, version server đổi một lần). `tests/Shared/config` không có file: test full game giữ nguyên kỳ vọng và config version.
+- Khai `ConfigFileDeclaration.Optional("stage_packs.json", SampleGameConfigRules.StagePacks)` và catalog `StagePackCatalog`
+  (`StagePackCatalog.Load`: không có file = catalog rỗng, không bán gói nào). Luật `sample.stage_packs`:
+
+```text
+[module sample.game] config stage_packs.json key '{key}': the key must be "google:{productId}" or "apple:{productId}" with a product id of 1 to 128 characters. Fix: correct the key (keys as in iap.json).
+[module sample.game] config stage_packs.json key '{key}': 'gemPerStage' must be an integer from 1 to {gem maxQuantity}, found {value}. Fix: set the gems granted per unlocked stage, at least 1 and at most the gem maxQuantity.
+[module sample.game] config stage_packs.json key '{key}': 'potion' must be an integer from 0 to {potion maxQuantity}, found {value}. Fix: set the potions of the pack, from 0 to the potion maxQuantity.
+```
+
+  (cùng dạng dòng chung cho object `packs` thiếu và gói không phải object; test `SampleConfigRulesTests`.)
+- `StagePackResolver` (business project `samples/SampleGame/SampleGame/`, tham chiếu `GameServer.Modules.Iap`): `Plan` = Touches
+  `EconomyAggregates.TouchesFor(resources, gem [+ potion])` (gói chỉ có gem không đọc `inventory`), Reads `progression`; `GrantAsync`
+  cấp `gemPerStage × stage` gem (+ potion) bằng `EconomyOperations.Grant(..., request.Ledger)`; bị từ chối (vượt cap) →
+  `Reject(code)`, không commit gì. `samples/SampleHost/Program.cs`: `.AddModule(new IapModule(o =>
+  o.UseSelfGrantingResolver<StagePackResolver>(mayTouch: [Wallet, Inventory], mayRead: [Progression])))`; test dùng cùng
+  composition (`GameHttp.SampleHostGame`, `GameHttp.StartSampleHostAsync` trên config đã commit).
+- Test HTTP (in-memory và File): `tests/SampleGame.Tests/IapSelfGrantingHttpTests.cs` — `stage_pack` ở stage 3 → `OK`, +300 gem,
+  updates `wallet` + `iap`; `stage_bundle` cập nhật cả `inventory`; vượt cap gem → `QUANTITY_LIMIT_EXCEEDED`, không receipt, không
+  claim, rồi `OK` sau khi `shop.buy sword` tiêu gem; `gems_100` và `starter_pack` parked y như 023 trên host này.

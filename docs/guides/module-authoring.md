@@ -553,7 +553,9 @@ gameServer.ConfigureExtensions(x => x
 Gọi sau `AddModule` của module gốc. Handler thay thế vẫn chạy trong pipeline chung (auth, gate, idempotency,
 transaction). `ReplaceHandler` giữ **descriptor** của command gốc (Touches, Reads, số claim): handler thay thế không đọc được
 aggregate mà descriptor không khai báo. Module cần cho game đọc thêm aggregate thì cho một hook có descriptor theo instance, như
-IAP: `new IapModule(o => o.UseGrantResolver<T>(reads: [...]))` (slice 023, PCR iap "Resolver"), thay vì để game thay cả handler.
+IAP: `new IapModule(o => o.UseGrantResolver<T>(reads: [...]))` (slice 023, PCR iap "Resolver"), thay vì để game thay cả handler;
+game cần **ghi** state của mình trong purchase thì `UseSelfGrantingResolver<T>(mayTouch, mayRead)` (slice 024, PCR iap "Resolver tự
+cấp", consumer guide §17.6): bound khai một lần, scope theo request (§3).
 `ReplaceHandler` của command có scope (`ScopedBy`, slice 024) giữ cả **scope resolver**: handler thay thế chạy trong scope của request
 (bound vẫn là descriptor gốc), nên `Get`/`Set` ngoài scope là DAT-11/DAT-09 → `INTERNAL`. Ví dụ: thay `iap.purchase` trên host có
 resolver tự cấp của IAP (slice 024 BC-2) — khai thêm aggregate qua `mayTouch`/`mayRead` hoặc đừng thay handler.

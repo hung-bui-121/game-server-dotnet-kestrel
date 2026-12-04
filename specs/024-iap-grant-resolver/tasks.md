@@ -305,15 +305,28 @@ tests green.
 
 ## Phase 6 — Docs (FR-062)
 
-- [ ] T060 PCR `iap`: "Luồng" (two paths, order FR-025), coexistence table (FR-042), new section "Resolver tự cấp (slice 024 — FG-057)"
+- [x] T060 PCR `iap`: "Luồng" (two paths, order FR-025), coexistence table (FR-042), new section "Resolver tự cấp (slice 024 — FG-057)"
   (types, registration, bound, scope, order, rejection rules, wrapper, ledger source, counts, reporter/counter, startup lines, kit
   recipe, test pointers), "Lỗi" (row: resolver rejection → acknowledge no), "Kiểm khi khởi động" (FR-050 lines); PCR platform done in
   T015; consumer guide §17.6 "Selling products from a game table" with an example compiled verbatim as a test (023 T046 pattern:
   `GuideStagePackResolver` run by a test). Done when: the guide example test is green; PCR `iap` names every FR-026 rejection rule
   and every FR-050 line. Effort M. Depends on T051.
-- [ ] T061 Doc sweep: `README.md`, `templates/module/README.md`, `docs/html/*.html` — any page that says the descriptor is static or
+  — Done: PCR iap — header (0.3.0, branch 024), "Luồng" (FR-025 order, two paths), "Lỗi" row (resolver rejection: no commit, acknowledge
+  no), "Kiểm khi khởi động" pointer, new section "Resolver tự cấp" (types, registration, bound/scope table, coexistence table FR-042,
+  order, every FR-026/FR-028 rule with its line, wrapper, rejection reporter/counter, every FR-050 line, kit recipe, test pointers). PCR
+  sample-game: section "Gói theo stage" (file, rule lines, resolver, host, tests). Consumer guide §17.6 + §17.1 table row; example
+  compiled verbatim in `tests/SampleGame.Tests/GuideStagePackResolverTests.cs` (`GuideStagePackResolver`, plus the guide's per-product
+  kit test). Module-authoring §6 points at the self-granting option.
+- [x] T061 Doc sweep: `README.md`, `templates/module/README.md`, `docs/html/*.html` — any page that says the descriptor is static or
   that a resolver must be read-only gets one line pointing at the new sections (grep "static", "read-only", "UseGrantResolver" in
   `docs/` and `templates/`). Done when: grep list recorded here, each hit handled or justified. Effort S. Depends on T060.
+  — Done: grep `UseGrantResolver`, "read-only resolver", "static" + descriptor/Touches in `README.md`, `templates/module/README.md`,
+  `docs/**/*.md`, `docs/html/*.html`. Hits: consumer guide §17.4 (kept: the read-only resolver is still right for `iap.json` products;
+  §17.6 follows it and §17.1 names the rejection); module-authoring §6 line 556 (one line added → §17.6 / PCR iap);
+  `docs/releases/v0.8.0.md` 023 checklist (023 text, the 024 section is T074). `docs/html/01-gioi-thieu.html`, `02-them-command.html`
+  describe the runner reading `Touches ∪ Reads` (diagram + text): still exact for every unscoped command (the default, byte-for-byte
+  unchanged) — left as is, the scoped variant is in PCR platform §2 and module-authoring §3. `README.md`, `templates/module/README.md`:
+  no statement that the descriptor is static or a resolver read-only.
 
 Checkpoint 6: commit `docs: self-granting IAP resolver and command scope (024)`.
 

@@ -1,21 +1,27 @@
 # PCR — iap
 
-Module framework `iap` (slice 003, version 0.2.0 từ slice 023; slice 012: event analytics `payment`). Nguồn: IAP-01, IAP-02, ECO-08,
+Module framework `iap` (slice 003, version 0.3.0 từ slice 024; slice 012: event analytics `payment`). Nguồn: IAP-01, IAP-02, ECO-08,
 SMP-04, ANA-01.
 
 Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `019-storage-footprint` (chưa phát hành; ledger IAP, mục kích thước receipt)
-+ nhánh `023-iap` (chưa phát hành; purchase parked và các mục slice 023 bên dưới).
++ nhánh `023-iap` (chưa phát hành; purchase parked và các mục slice 023 bên dưới) + nhánh `024-iap-grant-resolver` (chưa phát
+hành; resolver tự cấp, mục "Resolver tự cấp").
 
 ## Luồng
 
 `POST /api/v1/iap/purchase` (Player, `X-Request-Id`) → adapter gọi `IStoreReceiptVerifier` **trước** transaction →
-command `iap.purchase` (Touches `wallet`, `inventory`, `iap` từ slice 023; 1 claim marker) cấp quà theo `iap.json`.
+command `iap.purchase` (Touches `wallet`, `inventory`, `iap` từ slice 023; 1 claim marker) cấp quà theo `iap.json`, hoặc — sản phẩm
+do resolver tự cấp của game bán (slice 024) — bằng code game (mục "Resolver tự cấp").
 
-Thứ tự trong handler (slice 023 FR-042): verify hợp lệ → sản phẩm có trong `iap.json` (`PRODUCT_NOT_CONFIGURED`) → account binding
-(`PURCHASE_ACCOUNT_MISMATCH`, mục "Chủ của claim") → claim (`ALREADY_GRANTED` + `granted_to`) → resolver của game nếu có (mục
-"Resolver") → kiểm **mọi** grant vừa cùng lúc (`EconomyOperations.Fits`, PCR
-economy) → vừa: cấp như trước; không vừa: **park** (mục "Purchase không vừa") → tăng `purchaseCounts` → record `payment`. Không có
-lần từ chối nào sau claim, trừ danh sách parked đầy (FR-005).
+Thứ tự trong handler (slice 023 FR-042, slice 024 FR-025): verify hợp lệ (`INVALID_RECEIPT`) → `plan` = `Plan(store, productId)`
+của resolver tự cấp nếu có → `plan` null **và** sản phẩm không có trong `iap.json` → `PRODUCT_NOT_CONFIGURED` → account binding
+(`PURCHASE_ACCOUNT_MISMATCH`, mục "Chủ của claim") → claim (`ALREADY_GRANTED` + `granted_to`) → hai nhánh:
+
+- **`plan` khác null — nhánh tự cấp (slice 024):** `GrantAsync` của resolver ghi quà qua context; `Reject(code)` → không commit gì;
+  `Ok` → tăng `purchaseCounts` → record `payment`. Không bao giờ park.
+- **`plan` null — nhánh `iap.json` (023, không đổi):** resolver chỉ đọc của game nếu có (mục "Resolver") → kiểm **mọi** grant vừa
+  cùng lúc (`EconomyOperations.Fits`, PCR economy) → vừa: cấp như trước; không vừa: **park** (mục "Purchase không vừa") → tăng
+  `purchaseCounts` → record `payment`. Không có lần từ chối nào sau claim, trừ danh sách parked đầy (FR-005).
 
 | Store | External reference | Claim key | Ledger |
 | --- | --- | --- | --- |
@@ -42,6 +48,7 @@ Mọi code `iap.purchase` có thể trả (slice 023 FR-010). Cột "Acknowledge
 | `INVALID_RECEIPT` (12001) | 200 | không | store từ chối: giả, bị thu hồi, sai sản phẩm hay môi trường | không |
 | `PRODUCT_NOT_CONFIGURED` (12004) | 200 | không | store xác nhận nhưng `iap.json` không có sản phẩm (trước slice 023 là `INVALID_RECEIPT`); log Error | không (sửa config; store đưa lại purchase) |
 | `QUANTITY_LIMIT_EXCEEDED` (11003) | 200 | không | **chỉ** khi quà không vừa **và** đã có `IapState.MaxParked` = 20 entry parked (log Error + `iap_parking_full_total`), hoặc quà **không bao giờ** vừa: tổng một resource > `maxQuantity` kể cả từ số dư 0 (review r1 M1; log Error + `iap_purchase_never_fits_total`, không park) | không (store đưa lại hoặc hoàn tiền) |
+| mã từ chối của resolver tự cấp (slice 024 FR-026; ví dụ `QUANTITY_LIMIT_EXCEEDED`) | 200 | **không**: claim, state, outbox rollback; không receipt, không park | `GrantAsync` trả `IapSelfGrantOutcome.Reject(code)` (thường: quà vượt cap); log Warning + `iap_self_grant_rejected_total{code}` | **không** (`ShouldAcknowledge` = false); store đưa lại purchase, cấp khi có chỗ |
 | `STORE_UNAVAILABLE` (12002) | 503, retryable | không (ném trước runner, slice 022) | store không trả lời / lỗi tạm thời | không; gửi lại cùng request id |
 | core: `BAD_REQUEST` (thiếu field, store lạ), `RATE_LIMITED`, `MAINTENANCE`, `INTERNAL`, `COMMIT_UNKNOWN_RETRY`, `REQUEST_TIMEOUT`, … | PCR platform | consumer guide §9 | | không; kết quả chưa biết → gửi lại pending command cùng id trước |
 
@@ -131,6 +138,10 @@ Thông báo nêu key, không bao giờ nêu giá trị. Trước T055 verifier �
 khi dùng verifier thật.
 
 Server không acknowledge/consume ở P0 (client làm sau khi nhận thành công). Refund/revoke (IAP-03) là P0.5.
+
+**Resolver tự cấp (slice 024 FR-050..FR-052):** `IapSelfGrantingProductsCheck` (startup check của module, chỉ khi có resolver tự cấp)
+kiểm từng sản phẩm `Products` liệt kê; các dòng ở mục "Resolver tự cấp" → "Kiểm khi khởi động". Chạy ở chế độ serve;
+`--provision` không load config nên chỉ có một warning "did not run"; `--check-config` không chạy `IStartupCheck` nào (slice 021).
 
 ## Event analytics `payment` (slice 012 — ANA-01, FR-007..FR-014)
 
@@ -308,6 +319,120 @@ thiểu **trước** khi server có slice 023 phục vụ (release notes 023, ch
   `PreviewCommit` (granted và parked) — `tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs`; HTTP —
   `IapGrantResolverHttpTests` (in-memory và File). Resolver mẫu `tests/SampleGame.Tests/StageGrantResolver.cs` (chỉ trong test;
   sample host không đăng ký resolver).
+
+## Resolver tự cấp (slice 024 — FG-057, FR-020..FR-052)
+
+Game bán sản phẩm **từ bảng của chính nó** (giá, số lượng theo stage, sản phẩm mở khoá state game) mà vẫn dùng mọi phần của
+framework: verify, claim, `ALREADY_GRANTED` / `granted_to`, account binding, `purchaseCounts`, record `payment`, ledger `iap`,
+`ShouldAcknowledge`. Khác resolver chỉ đọc (mục "Resolver") ở chỗ code game **tự ghi** qua `ICommandContext` và sản phẩm **không** có
+trong `iap.json`.
+
+**Kiểu (business project, `IapSelfGrantingResolver.cs`).**
+
+| Kiểu | Ý nghĩa |
+| --- | --- |
+| `IIapSelfGrantingResolver.Plan(store, productId, IGameConfig)` → `IapGrantPlan?` | chỉ đọc config, cùng câu trả lời mỗi lần gọi; `null` = sản phẩm không do resolver bán (nhánh `iap.json`) |
+| `IIapSelfGrantingResolver.Products(IGameConfig)` → `IEnumerable<IapProductKey>` | mọi sản phẩm `Plan` trả lời (startup check) |
+| `IIapSelfGrantingResolver.GrantAsync(IapSelfGrantRequest, ICommandContext)` → `ValueTask<IapSelfGrantOutcome>` | thuần như handler (CMD-04: chạy lại mỗi attempt); ghi qua context với `request.Ledger`; không claim, không ghi `iap` |
+| `IapGrantPlan(Touches, Reads = null)` | aggregate purchase này ghi / chỉ đọc; 1..3 Touches, không bao giờ `iap` (framework thêm). Lấy Touches của quà bằng `EconomyAggregates.TouchesFor(resources, [...])` (PCR economy) |
+| `IapSelfGrantRequest(Purchase, Plan, Ledger, PurchaseCount)` | `Ledger` = `LedgerSource("iap", transactionID của record payment, orderId hoặc null)` — nguồn ledger luôn là `iap`; `PurchaseCount` = số purchase đã commit của key, **trước** purchase này, đếm cả hai nhánh |
+| `IapSelfGrantOutcome.Ok(granted)` / `.Reject(code, details?)` | `granted` = danh sách trả cho client (nhãn + số lượng, có thể rỗng); `Reject` = không commit gì |
+| `IapProductKey(Store, ProductId)` | key của `Products` |
+
+**Đăng ký (adapter).** `new IapModule(o => o.UseSelfGrantingResolver<T>(mayTouch: [...], mayRead: [...]))` — một mỗi deployment,
+dùng chung được với `UseGrantResolver` và `GoogleServiceAccountJsonKeys`. `ArgumentException` khi: gọi hai lần, `mayTouch` rỗng, id rỗng
+hay lặp (trong hoặc giữa hai danh sách), `iap` trong một danh sách, id của `mayRead` mà `iap.purchase` ghi (`wallet`, `inventory`, hay
+một id trong `mayTouch`). Module đăng ký `T` transient, `IapPurchaseScopeSettings` singleton và startup check. Sample:
+`samples/SampleHost/Program.cs` với `StagePackResolver` (`samples/SampleGame/SampleGame/`, bảng `stage_packs.json`, PCR sample-game).
+
+**Bound và scope theo request (PCR platform §2 "Bound và scope theo request").** Chỉ khi có resolver tự cấp, `iap.purchase` được đăng ký với
+`.ScopedBy<IapPurchaseScope>()` trên bound `IapPurchaseHandler.Bound(readOnlyReads, mayTouch, mayRead)`: Touches = `wallet`,
+`inventory`, `iap` rồi các id mới của `mayTouch`; Reads = reads của resolver chỉ đọc rồi `mayRead`, mỗi id một lần và bỏ id đã ở
+Touches (một read của resolver chỉ đọc mà `mayTouch` cũng có được load một lần, dạng touch, vẫn đọc được). Hơn 4 Touches hay id lạ →
+dòng khởi động có sẵn của registry. Không có resolver tự cấp: descriptor và registration y hệt 023 (không scope). `IapPurchaseScope`
+(public, kit dùng được) cho mỗi request:
+
+| Purchase | Scope |
+| --- | --- |
+| không hợp lệ (không hỏi `Plan`) hoặc `Plan` null | `wallet`, `inventory`, `iap` + reads của resolver chỉ đọc — đúng descriptor 023, nên receipt của purchase `iap.json` giống từng byte host không có resolver (FR-044, test golden) |
+| `Plan` khác null | Touches của plan + `iap`, Reads của plan |
+| plan Touches null / rỗng, hay `iap` trong Touches hoặc Reads | `InvalidOperationException` `IAP self-granting resolver <FullName> planned <vấn đề> for '<store>:<productId>'. Fix: plan 1 to 3 Touches (EconomyAggregates.TouchesFor) and the Reads it needs, never 'iap' (the framework adds it) (FG-057).` → `INTERNAL`, không đọc gì |
+
+Scope ngoài bound (aggregate chưa khai trong `mayTouch` / `mayRead`, hay 5 Touches) → dòng của runner (DAT-09, PCR platform) →
+`INTERNAL`. Plan **thiếu** một aggregate mà `GrantAsync` ghi → DAT-09 ở lần ghi, có hậu tố "outside this request's scope" →
+`INTERNAL`, không commit gì; startup check không thấy được trường hợp này: dùng `TouchesFor` và một kit test mỗi sản phẩm.
+
+**Hai nhánh cùng tồn tại (FR-040..FR-045).** Mỗi deployment có 0 hoặc 1 mỗi loại resolver. Mỗi sản phẩm đúng một nhánh, chỉ `Plan`
+quyết định.
+
+| Chủ đề | Nhánh `iap.json` (023, không đổi) | Nhánh tự cấp (024) |
+| --- | --- | --- |
+| Danh sách được bán | key trong `iap.json` | `Plan` khác null (và có trong `Products`) |
+| Không ở đâu cả | `PRODUCT_NOT_CONFIGURED` (12004), trước claim | như vậy |
+| Ai ghi resource | framework | resolver, qua context |
+| Vượt cap | park (`PURCHASE_PARKED`); không bao giờ vừa / parking đầy → `QUANTITY_LIMIT_EXCEEDED` | `Reject(code)` của resolver; không bao giờ park |
+| `iap.deliver_parked`, `iap.discard_parked` | giao / bỏ entry parked của nó | không liên quan |
+| `purchaseCounts` / `PurchaseCount` | tăng khi commit | tăng khi commit; đưa cho resolver qua `IapSelfGrantRequest.PurchaseCount` (cùng key, đếm cả hai nhánh) |
+| `ALREADY_GRANTED` + `granted_to` | từ claim | cùng claim (`extref::iap_{store}::{token}`), cùng câu trả lời; resolver không chạy |
+| Account binding | trước claim | như vậy |
+| `ShouldAcknowledge` | `OK`, `PURCHASE_PARKED`, `ALREADY_GRANTED` → true | `OK`, `ALREADY_GRANTED` → true; resolver từ chối → false |
+| Nguồn ledger | `iap`, transactionID, order id | cùng `LedgerSource`, đưa cho resolver |
+| `MaxGrants` (32) | output của resolver chỉ đọc | danh sách `granted` |
+| Scope (khi có resolver tự cấp) | descriptor 023 | Touches của plan + `iap`, Reads của plan |
+| Luật config `iap.json` | không đổi | không liên quan (`iap.json` không được có các sản phẩm này) |
+
+**Thứ tự và kiểm output (FR-025..FR-029).** Thứ tự: mục "Luồng". Trên nhánh tự cấp: đọc `purchaseCounts` (trước purchase này) →
+`GrantAsync(request, context bọc)` → kiểm outcome → `Ok`: tăng count (`Set("iap")`), rồi record `payment` **sau** mọi entry outbox
+của resolver (index tất định qua các attempt), rồi `OK` với `granted` (không `parked`). Lập trình sai → `InvalidOperationException`
+`IAP self-granting resolver <FullName> returned <vấn đề> for '<store>:<productId>'. Fix: … (FG-057).` → `INTERNAL`, claim còn trống:
+
+| Vấn đề | Fix trong dòng |
+| --- | --- |
+| `Reject` với code HTTP ≠ 200, `OK`, `ALREADY_GRANTED` hay `PURCHASE_PARKED` (`the rejection code <Name> (HTTP <status>)`) — client sẽ acknowledge purchase không được commit | `reject with a business code (HTTP 200) other than OK, ALREADY_GRANTED and PURCHASE_PARKED, …` |
+| `default(IapSelfGrantOutcome)` (`no outcome (default IapSelfGrantOutcome)`) | `return IapSelfGrantOutcome.Ok or .Reject` |
+| hơn 32 dòng (`<n> granted lines (at most 32)`), dòng null, dòng không có resource, quantity < 1 | `return at most 32 granted lines, each with a non-empty resource and a quantity of at least 1` |
+
+`granted` **không** được so với `resources.json` ([DEFAULT]: nó là nhãn những gì game đã cấp, có thể là một unlock); danh sách rỗng
+hợp lệ (sản phẩm chỉ đổi state game). Resolver ném → exception đi tiếp → `INTERNAL`, không commit gì.
+
+**Context bọc (internal `IapSelfGrantContext`).** Chuyển mọi member tới context của command, trừ `Set` của `iap` →
+`InvalidOperationException` `IAP self-granting resolver <FullName> wrote aggregate 'iap': the iap aggregate belongs to the framework
+(purchase counts, parked purchases). Fix: keep game state in the game's own aggregates (FG-057).` Claim thứ hai của resolver → DAT-04
+(`MaxClaimMarkers = 1`) → `INTERNAL`.
+
+**Từ chối (FR-026, FR-029).** `Reject(code, details)` → `CommandOutcome.Reject`: claim, state, outbox rollback, không receipt, không
+park; client không acknowledge (store đưa lại purchase: cùng token được cấp khi người chơi có chỗ — test HTTP).
+`IIapReporter.SelfGrantRejected(playerId, store, productId, transactionId, code)` (thân mặc định rỗng); `IapReporter` log Warning
+`iap purchase refused by the self-granting resolver: player …, product {store}:{productId}, transactionID …, answered {code} with
+nothing committed (…)` (không token) và đếm `iap_self_grant_rejected_total{code}` (meter `GameServer.Iap`). Báo mỗi attempt (như 023
+review r1 m6).
+
+**Kiểm khi khởi động (FR-050..FR-052).** `IapSelfGrantingProductsCheck` tạo resolver từ DI và kiểm mỗi entry khác nhau của
+`Products(config)`; mỗi vấn đề một dòng `[module iap] self-granting resolver {FullName}: product '{store}:{productId}' {problem}. Fix:
+{fix} (FG-057).`:
+
+| Vấn đề | `{problem}` | `{fix}` |
+| --- | --- | --- |
+| key không phải `google`/`apple` + product id 1..128 | `is not a valid product key` | `use store google or apple and a product id of 1..128 characters` |
+| key null (product `<null>`) | `is a null product key` | `list every product as new IapProductKey(store, productId)` |
+| `Plan` null | `has no plan (Plan returned null)` | `list in Products exactly the products Plan answers for` |
+| plan sai (bảng scope ở trên) hay scope ngoài bound (dòng của runner, `CommandScopes`) | `plans a purchase scope the runner refuses: <dòng scope hoặc dòng runner>` | `plan only aggregates declared with UseSelfGrantingResolver (mayTouch, mayRead), at most 3 Touches, never 'iap'` |
+| sản phẩm cũng có trong `iap.json` (FR-043 [DEFAULT]: hai nguồn giá cho một sản phẩm) | `is also in iap.json` | `sell each product one way: remove it from iap.json in the same config change, or stop listing it in the resolver (BC-3)` |
+
+`Products`, `Plan` hay constructor của resolver ném → **một** dòng `[module iap] self-granting resolver {FullName}: the products could
+not be checked: {Exception}: {message}. Fix: Products, Plan and the resolver's constructor read config only and must not throw
+(FG-057).` Config chưa load (provision, hay lỗi config đã báo) → warning `… the per-product startup check did not run: the game config
+is {State} …`. `--check-config` không chạy check này. Sản phẩm `Products` không liệt kê vẫn được runner kiểm lúc mua (FR-051).
+Check hỏi `Plan` hai lần mỗi sản phẩm (dòng "no plan", rồi qua chính code scope của request); `Plan` thuần, chỉ lúc khởi động.
+
+**Kit (một test mỗi sản phẩm).** Double dựng từ chính module của host, với scope của request
+(`WithScopeOf(new IapPurchaseScope(settings, resolver), command)`) — ví dụ chạy được: consumer guide §17.6 (test
+`GuideStagePackResolverTests`). `PreviewCommit(...).Commits` sai với DAT-09 nếu plan thiếu một aggregate mà `GrantAsync` ghi.
+
+**Test.** Kit — `tests/SampleGame.Tests/IapSelfGrantingHandlerTests.cs` (scope, thứ tự, context bọc, kiểm outcome);
+`IapSelfGrantingRegistrationTests` (bound, option, DI); `IapSelfGrantingStartupCheckTests` (mọi dòng); `IapSelfGrantingCoexistenceTests`
+(golden 023 với resolver đăng ký, hai nhánh, count chung, claim chung, parked, hai attempt); HTTP — `IapSelfGrantingHttpTests` (sample
+`stage_pack` / `stage_bundle`, in-memory và File); receipt host = double — `ReceiptParityTests` (Platform.Web.Tests).
 
 ## Chủ của claim, restore và account binding (slice 023 — FG-041, FR-050..FR-057)
 

@@ -2423,7 +2423,7 @@ answer (`OK`, `PURCHASE_PARKED`) and for `ALREADY_GRANTED`, false for every reje
 | `OK` | acknowledge / finish; the goods are in `wallet` / `inventory` |
 | `PURCHASE_PARKED` (committed) | acknowledge / finish; show "waiting for space" from section `iap` (`FrameworkSections.Iap`) or from `result.Result` (`Parked` = the kept grants, `ParkedId` = the entry, `Granted` empty); after the player makes room, send `FrameworkRoutes.IapDeliverParked` (empty `IapDeliverParkedRequest`) |
 | `ALREADY_GRANTED` | acknowledge / finish (the claim was kept earlier). `IapPurchases.GrantedTo(result)`: `this_player` = a restore or store re-delivery of this player (nothing to show); `other_player` = another account holds it (show the support path); null = unknown |
-| `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full, or grants that could never fit), `PURCHASE_ACCOUNT_MISMATCH` | do **not** acknowledge; the store presents the purchase again (or refunds it) |
+| `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full, or grants that could never fit), `PURCHASE_ACCOUNT_MISMATCH`, any rejection of a self-granting resolver (17.6) | do **not** acknowledge; the store presents the purchase again (or refunds it) |
 | thrown `STORE_UNAVAILABLE` or an unknown outcome (`NETWORK_ERROR`, `COMMIT_UNKNOWN_RETRY`, …) | do **not** acknowledge; resend the pending command with the same request id (section 13.5) |
 
 A parked purchase is never delivered automatically. Keep UX rules that avoid parking (for example hide "Remove Ads" once owned); a
@@ -2503,3 +2503,87 @@ purchase (Google `SetObfuscatedAccountId`, Apple `appAccountToken`) and set `Iap
 `Off`): a purchase whose token belongs to another player answers `PURCHASE_ACCOUNT_MISMATCH` before the claim (do not acknowledge),
 and a purchase without a token is checked as before. The token is a UUID derived from the player id only; the server computes the
 same value (`IapAccountToken.For`).
+
+### 17.6 Selling products from a game table (slice 024, v0.8.0)
+
+A game that prices products in its own table (gems per unlocked stage, a pack that unlocks game state, Dead Gate's `ConfigShopIap`)
+registers a **self-granting resolver** instead of copying the purchase command. The framework keeps everything a purchase needs —
+verification, the claim and `ALREADY_GRANTED` / `granted_to`, account binding, purchase counts, the `payment` record, the `iap`
+ledger source — and the game's code writes what the product gives through the command context:
+
+```csharp
+builder.AddModule(new IapModule(o => o.UseSelfGrantingResolver<StagePackResolver>(
+    mayTouch: [EconomyAggregates.Wallet, EconomyAggregates.Inventory],
+    mayRead: [SampleGameAggregates.Progression])));
+
+public sealed class StagePackResolver(StagePackCatalog packs, ResourceCatalog resources) : IIapSelfGrantingResolver
+{
+    public IapGrantPlan? Plan(string store, string productId, IGameConfig config) =>
+        packs.Find(store, productId) is { } pack
+            ? new IapGrantPlan(EconomyAggregates.TouchesFor(resources, Resources(pack)), [SampleGameAggregates.Progression])
+            : null; // not sold from the table: the iap.json way
+
+    public IEnumerable<IapProductKey> Products(IGameConfig config) =>
+        packs.Packs.Keys.Select(key => key.Split(':', 2)).Select(parts => new IapProductKey(parts[0], parts[1]));
+
+    public ValueTask<IapSelfGrantOutcome> GrantAsync(IapSelfGrantRequest request, ICommandContext context)
+    {
+        var pack = packs.Find(request.Purchase.Store, request.Purchase.ProductId)!;
+        var stage = context.Get<ProgressionState>(SampleGameAggregates.Progression).Stage;
+        List<IapGrant> granted = [new IapGrant("gem", pack.GemPerStage * stage)];
+        if (pack.Potion > 0)
+        {
+            granted.Add(new IapGrant("potion", pack.Potion));
+        }
+
+        foreach (var line in granted)
+        {
+            if (EconomyOperations.Grant(context, resources, line.Resource, line.Quantity, request.Ledger) is { } refused)
+            {
+                return ValueTask.FromResult(IapSelfGrantOutcome.Reject(refused)); // nothing commits; the client does not acknowledge
+            }
+        }
+
+        return ValueTask.FromResult(IapSelfGrantOutcome.Ok(granted));
+    }
+
+    private static string[] Resources(StagePack pack) => pack.Potion > 0 ? ["gem", "potion"] : ["gem"];
+}
+```
+
+This example is compiled and run as written in `tests/SampleGame.Tests/GuideStagePackResolverTests.cs` (`GuideStagePackResolver`);
+the sample's `StagePackResolver` (`samples/SampleGame/SampleGame/`, table `stage_packs.json`, registered by `samples/SampleHost/Program.cs`)
+is the same rule. What to know:
+
+- **One path per product.** `Plan` decides: non-null → the resolver sells it; null → `iap.json` (and the read-only resolver of 17.4,
+  which may be registered too). A product in neither answers `PRODUCT_NOT_CONFIGURED`. A product listed by `Products` **and** present in
+  `iap.json` stops the host at startup: remove it from `iap.json` in the same config change (BC-3).
+- **The plan is the request's scope.** `iap.purchase` loads only the plan's Touches, `iap` and the plan's Reads (PCR platform "Bound
+  và scope theo request"). Build Touches with `EconomyAggregates.TouchesFor(resources, [...])` from what the product grants; declare
+  every id a plan may name in `mayTouch` / `mayRead` (at most 4 Touches with `wallet`, `inventory`, `iap`). A plan outside that bound
+  stops the host at startup (one line per product); a plan that **omits** an aggregate `GrantAsync` writes is only seen at the first
+  purchase (`INTERNAL`, nothing committed), so give every product a kit test (below).
+- **`GrantAsync` is a handler.** It runs once per transaction attempt with the state of that attempt; write only through the context,
+  always with `request.Ledger` (source `iap`, the payment's transaction id and order id); no claim (the framework holds the one claim),
+  no write to `iap` (`request.PurchaseCount` is the number of earlier purchases of the product, both paths). `Reject(code)` with a
+  business code (HTTP 200, not `OK`, `ALREADY_GRANTED` or `PURCHASE_PARKED`) commits nothing: the client must not acknowledge, the store
+  presents the purchase again and it is granted once the player has room. Rejections are logged (Warning) and counted
+  (`iap_self_grant_rejected_total{code}`). The `granted` list is what the client shows (at most 32 lines, quantity ≥ 1).
+- **Never parked.** Parking is the `iap.json` way; `iap.deliver_parked` / `iap.discard_parked` do not see these products.
+
+Test each product the resolver lists with the double of the host's own module (`Module()`: the `IapModule` the host adds) and
+the request's scope (`iapJson`: the host's `IapCatalog`):
+
+```csharp
+var resolver = new GuideStagePackResolver(packs, resources);
+foreach (var product in resolver.Products(config))
+{
+    var command = new IapPurchaseCommand(new VerifiedPurchase(true, product.Store, product.ProductId, "t-" + product.ProductId, null, null));
+    var context = CommandContextDouble.Create(IapPurchaseHandler.Operation, new EconomyModule(), new SampleGameModule(), Module())
+        .AsPlayer("p1")
+        .Seed(SampleGameAggregates.Progression, new ProgressionState { Stage = 3 })
+        .WithScopeOf(new IapPurchaseScope(new IapPurchaseScopeSettings([]), resolver), command);
+    var outcome = await new IapPurchaseHandler(iapJson, resources, selfGrantingResolver: resolver).HandleAsync(command, context);
+    context.PreviewCommit(outcome, _ => [1]).Commits.ShouldBeTrue(); // DAT-09 here if the plan misses an aggregate it writes
+}
+```
