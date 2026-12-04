@@ -82,8 +82,8 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
                 ApplyRetention();
             }
 
-            var touched = new HashSet<FileStream>();
-            var durable = false;
+            // File → whether it received an outbox (guaranteed) record in this batch.
+            var touched = new Dictionary<FileStream, bool>();
             try
             {
                 foreach (var record in batch)
@@ -91,13 +91,14 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
                     var stream = Handle(record.Event);
                     stream.Write(record.Json.Span);
                     stream.WriteByte(NewLine);
-                    touched.Add(stream);
-                    durable |= record.Guaranteed;
+                    touched[stream] = touched.GetValueOrDefault(stream) | record.Guaranteed;
                 }
 
-                // Acks wait for this. A batch with an outbox (payment) delivery goes to disk, so an acknowledged payment
-                // survives a node crash; login-only batches are only handed to the OS (survive process death, not power loss).
-                foreach (var stream in touched)
+                // Acks wait for this. A file holding an outbox delivery (payment, ledger, game events) goes to disk, so an
+                // acknowledged record survives a node crash; a file holding only best-effort records (login) is only handed to
+                // the OS (survives process death, not power loss), also when the batch holds outbox records for other files:
+                // each disk flush costs a full fsync on the ack path (gate G9: 20-300 ms on a hard disk).
+                foreach (var (stream, durable) in touched)
                 {
                     stream.Flush(flushToDisk: durable);
                 }

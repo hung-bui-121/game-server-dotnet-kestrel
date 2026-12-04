@@ -163,8 +163,10 @@ public sealed class IapAnalyticsTests
         watch.Elapsed.ShouldBeLessThan(TimeSpan.FromMilliseconds(1_500));
         Pending(Receipt(a, response.ReceiptId)).ShouldBeTrue();
 
-        // The timed-out delivery of the first entry (the ledger record, slice 019) was already taken by host A's dispatcher: it is
-        // still written (partial relay duplicate). The payment record waited in the queue, timed out there and was skipped.
+        // Both entries (the ledger record, slice 019, then the payment) were queued on host A together (one delivery bound per
+        // receipt, gate G9). The ledger record, queued first, was taken by the dispatcher before the bound and is still written
+        // (partial relay duplicate); the payment record was taken in the same batch or skipped after the bound, which is timing.
+        // The sweep on host B delivers both again.
         a.Analytics.WriteDelay = TimeSpan.Zero;
         await a.FlushAnalyticsAsync().WaitAsync(TimeSpan.FromSeconds(10));
         a.Clock.Advance(TimeSpan.FromSeconds(31));
@@ -178,7 +180,11 @@ public sealed class IapAnalyticsTests
             copies[1][field]!.GetValue<string>().ShouldBe(copies[0][field]!.GetValue<string>());
         }
 
-        Payments(a, b).ShouldHaveSingleItem()["receiptId"]!.GetValue<string>().ShouldBe(response.ReceiptId);
+        var payments = Payments(a, b).ToArray();
+        b.Analytics.OfEvent("payment").ShouldHaveSingleItem();
+        payments.Length.ShouldBeInRange(1, 2);
+        payments.Select(p => p["receiptId"]!.GetValue<string>()).Distinct().ShouldBe([response.ReceiptId]);
+        payments.Select(p => p["eventId"]!.GetValue<string>()).Distinct().ShouldHaveSingleItem("every copy of the payment has one event id");
     }
 
     [Fact]

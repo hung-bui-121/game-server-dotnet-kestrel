@@ -1019,9 +1019,11 @@ xuất hiện (lọc theo `schemaVersion`).
   làm sạch như tên file log (chữ, số, `-`, `_`, `.`; khác → `_`); parse từ phải (`event` không có `-`, instance id có thể có).
 - Ngày = ngày **UTC** của đồng hồ server (`IClock`) **lúc ghi**, đơn điệu trong một process (đồng hồ lùi qua 00:00 UTC không
   mở lại ngày đã đóng). File của ngày UTC trước hôm nay là hoàn chỉnh, không bao giờ được ghi thêm.
-- Append; ghi và flush mỗi batch: batch có record payment (giao outbox, ack receipt) flush **xuống đĩa** (sống qua crash node
-  / mất điện; một `fsync` nằm trên đường ack inline của purchase — SC-004 sửa 2026-10-31), batch chỉ có login flush xuống OS
-  (sống qua process chết, không qua mất điện — như file store 011). Khi mở lại file
+- Append; ghi và flush mỗi batch: file nhận record giao outbox trong batch (payment, `ledger`, `dev_command`, event game; ack
+  receipt) flush **xuống đĩa** (sống qua crash node / mất điện; một `fsync` nằm trên đường ack inline của command — SC-004 sửa
+  2026-10-31), file chỉ có login flush xuống OS, kể cả khi batch có record outbox của file khác (sống qua process chết, không
+  qua mất điện — như file store 011). Thư mục phải nằm trên SSD / block volume: `fsync` trên HDD 20–300 ms mỗi lần, đủ để
+  mọi delivery inline quá `DeliveryTimeoutMs` (gate G9 v0.8.0). Khi mở lại file
   không rỗng mà byte cuối không phải `\n`, sink ghi `\n` trước: dòng bị cắt do crash thành **một dòng không parse được**,
   có thể nằm giữa file. **Reader bỏ qua mọi dòng không phải JSON hợp lệ** (SD2); dòng đó chưa từng được ack (payment trong
   đó sẽ được giao lại ở dòng sau; login trong đó mất).
@@ -1067,7 +1069,9 @@ xuất hiện (lọc theo `schemaVersion`).
   30 s → 1 h, dead letter sau `GameServer:Outbox:MaxRelayAttempts` (10, ≈ 3 h). Bản giao inline đã hết giờ nhưng dispatcher
   đã lấy vẫn có thể được ghi → bản sao trùng mọi field định danh, dedupe loại.
 - **Chặn trên inline (FR-013, SD12)**: response mua chờ record payment tối đa `DeliveryTimeoutMs` = **500 ms** (ngoài relay
-  outbox sẵn có); bình thường < 1 ms. Hết giờ: mua vẫn thành công, sweeper giao record sau.
+  outbox sẵn có); bình thường < 1 ms. Hết giờ: mua vẫn thành công, sweeper giao record sau. Relay giao mọi entry của một
+  receipt cùng lúc (gate G9 v0.8.0): một receipt có nhiều entry analytics (payment + `ledger`) chờ tối đa **một**
+  `DeliveryTimeoutMs`, không phải một lần cho mỗi entry; consumer không được dựa vào thứ tự entry trong một receipt.
 - **Login/resume (JOB-02, mất được chấp nhận)**: `TryEmit` không bao giờ chờ hay ném. Mất khi: hàng đợi đầy, sink lỗi, dừng
   quá ngân sách drain, crash (record còn trong hàng đợi). Tín hiệu: `analytics_events_dropped_total{event="login"}`. Lý do
   chấp nhận: UL tính từ payment; active days đếm ngày local phân biệt, một login/resume khác trong ngày bù lại.

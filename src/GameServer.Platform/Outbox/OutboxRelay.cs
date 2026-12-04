@@ -106,28 +106,20 @@ public sealed class OutboxRelay : IOutboxRelay
 
     public async Task<bool> TryRelayAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken)
     {
-        var allDelivered = true;
-        foreach (var entry in receipt.Outbox)
+        // Every entry is handed to its consumer before any is awaited (gate G9): the analytics entries of one receipt reach the
+        // dispatcher together and share one sink write (one fsync), so the receipt waits for one delivery bound, not one per entry.
+        // Consumers get no order within a receipt (a retry repeats delivered entries anyway); each is already called concurrently
+        // for different receipts.
+        var deliveries = new Task<bool>[receipt.Outbox.Count];
+        for (var i = 0; i < deliveries.Length; i++)
         {
-            if (!_consumers.TryGetValue(entry.Kind, out var consumer))
-            {
-                allDelivered = false;
-                _metrics.OutboxRelayFailed(entry.Kind);
-                _logger.LogError("No outbox consumer for kind {Kind} (entry {EntryId}).", entry.Kind, entry.EntryId);
-                continue;
-            }
+            deliveries[i] = DeliverAsync(receipt.Outbox[i], receipt, cancellationToken);
+        }
 
-            try
-            {
-                var delivery = new OutboxDelivery(entry, receipt.ReceiptId, receipt.PlayerId, receipt.ActorId, receipt.Operation, receipt.CommittedAtUtc);
-                await consumer.HandleAsync(delivery, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                allDelivered = false;
-                _metrics.OutboxRelayFailed(entry.Kind);
-                _logger.LogWarning(ex, "Outbox relay failed for entry {EntryId} of kind {Kind}; the sweeper will retry.", entry.EntryId, entry.Kind);
-            }
+        var allDelivered = true;
+        foreach (var delivered in await Task.WhenAll(deliveries))
+        {
+            allDelivered &= delivered;
         }
 
         if (!allDelivered)
@@ -233,6 +225,30 @@ public sealed class OutboxRelay : IOutboxRelay
                     "Receipt {ReceiptId} was gone when the expiry it may have kept from the receipt it superseded was cleared; it most likely expired before its relay, and its outbox entries were not delivered.",
                     receipt.ReceiptId);
                 break;
+        }
+    }
+
+    /// <summary>One entry to its consumer; false (logged, counted) when no consumer handles the kind or the consumer threw.</summary>
+    private async Task<bool> DeliverAsync(OutboxEntry entry, ReceiptDocument receipt, CancellationToken cancellationToken)
+    {
+        if (!_consumers.TryGetValue(entry.Kind, out var consumer))
+        {
+            _metrics.OutboxRelayFailed(entry.Kind);
+            _logger.LogError("No outbox consumer for kind {Kind} (entry {EntryId}).", entry.Kind, entry.EntryId);
+            return false;
+        }
+
+        try
+        {
+            var delivery = new OutboxDelivery(entry, receipt.ReceiptId, receipt.PlayerId, receipt.ActorId, receipt.Operation, receipt.CommittedAtUtc);
+            await consumer.HandleAsync(delivery, cancellationToken);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _metrics.OutboxRelayFailed(entry.Kind);
+            _logger.LogWarning(ex, "Outbox relay failed for entry {EntryId} of kind {Kind}; the sweeper will retry.", entry.EntryId, entry.Kind);
+            return false;
         }
     }
 

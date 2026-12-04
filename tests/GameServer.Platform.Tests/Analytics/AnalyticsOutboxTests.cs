@@ -98,7 +98,7 @@ public sealed class AnalyticsOutboxTests
         h.Store.Count("receipts").ShouldBe(0);
     }
 
-    private static DescriptorModule EmitModule() => new(new ModuleDescriptor
+    internal static DescriptorModule EmitModule() => new(new ModuleDescriptor
     {
         Name = "analytics_probe",
         DependsOn = ["probe"],
@@ -106,7 +106,8 @@ public sealed class AnalyticsOutboxTests
         ErrorCodes = new ErrorCodeSet(20100, 20199),
     });
 
-    public sealed record EmitRequest(string Name, int Version, string TimeField, bool Reject, bool AsJsonObject = false);
+    /// <param name="Count">Events of this type the command adds (one outbox entry each).</param>
+    public sealed record EmitRequest(string Name, int Version, string TimeField, bool Reject, bool AsJsonObject = false, int Count = 1);
 
     public sealed record EmitFields(int Level, string? Missing, string Label);
 
@@ -121,7 +122,11 @@ public sealed class AnalyticsOutboxTests
             object fields = request.AsJsonObject
                 ? new JsonObject { ["b"] = 1, ["gone"] = null, ["a"] = "x" }
                 : new EmitFields(3, null, "gold");
-            context.AddAnalyticsEvent(new AnalyticsEventType(request.Name, request.Version, request.TimeField), fields);
+            for (var i = 0; i < request.Count; i++)
+            {
+                context.AddAnalyticsEvent(new AnalyticsEventType(request.Name, request.Version, request.TimeField), fields);
+            }
+
             return ValueTask.FromResult(request.Reject
                 ? CommandOutcome<Unit>.Reject(ProbeErrors.AlreadyClaimed)
                 : CommandOutcome<Unit>.Ok(Unit.Value));
