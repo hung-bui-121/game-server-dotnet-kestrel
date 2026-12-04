@@ -155,15 +155,25 @@ Checkpoint 2: commit `feat(testkit): scoped command doubles (024)`; TestKit, Pla
 
 ## Phase 3 — Helpers (US6, FR-055..FR-057) — may run in parallel with phase 2
 
-- [ ] T030 `EconomyAggregates.For(ResourceCatalog, string)` and `TouchesFor(ResourceCatalog, IEnumerable<string>)`
+- [x] T030 `EconomyAggregates.For(ResourceCatalog, string)` and `TouchesFor(ResourceCatalog, IEnumerable<string>)`
   (`src/GameServer.Modules.Economy/EconomyModel.cs:62-75`); `EconomyOperations.Apply` and `Balance` (`EconomyOperations.cs:36-42`,
   `:130-139`) use `For`. Done when: tests — currency → `wallet`, item → `inventory`, unknown → null; `TouchesFor` dedupes and orders
   `wallet`, `inventory`, throws `ArgumentException` naming an unknown resource; every Economy test green unchanged. Effort S.
-- [ ] T031 Static `IapOptions.UsesFakeVerifier(bool? useFakeVerifier, GameServerOptions gameServer)` (`iapa/IapOptions.cs:20-31`); the
+  — `EconomyAggregates.For` / `TouchesFor` in `EconomyModel.cs` (TouchesFor: empty input → empty list; a null or unknown resource →
+  `ArgumentException` naming it); `EconomyOperations.Balance` and `Apply` route through `For`. Tests
+  `tests/SampleGame.Tests/EconomyAggregatesTests.cs` (6, the economy tests live in SampleGame.Tests); Economy/IAP tests green unchanged
+  (SampleGame 441).
+- [x] T031 Static `IapOptions.UsesFakeVerifier(bool? useFakeVerifier, GameServerOptions gameServer)` (`iapa/IapOptions.cs:20-31`); the
   instance method delegates. Done when: the 023 truth-table test (`StoreVerifierChoiceTests`) also asserts the static form for every
   row; grep `AllowsDevelopmentTools` in `src/GameServer.Modules.Iap.Adapters/` still only in `AllowsFakeVerifier`. Effort S.
-- [ ] T032 Docs (FR-056): PCR economy helper rows; PCR iap "Lựa chọn verifier là public" adds the static form. Done when: both rows
+  — Static `IapOptions.UsesFakeVerifier(bool?, GameServerOptions)`; the instance method delegates. Two crefs disambiguated
+  (`IapModule.cs`, `StoreVerifierChoiceTests.cs`: the name now has two overloads). Truth-table test asserts the static form per row.
+  grep `AllowsDevelopmentTools` in the adapter: `IapOptions.AllowsFakeVerifier` and `IapSecretSourcesCheck` (023's OPS-08 secret-file
+  rule, a different rule — unchanged).
+- [x] T032 Docs (FR-056): PCR economy helper rows; PCR iap "Lựa chọn verifier là public" adds the static form. Done when: both rows
   present. Effort S. Depends on T030, T031.
+  — PCR economy "Thao tác" table: `EconomyAggregates.For`, `TouchesFor` rows; PCR iap verifier table: static
+  `IapOptions.UsesFakeVerifier(bool?, GameServerOptions)` row.
 
 Checkpoint 3: commit `feat(economy,iap): resource-to-aggregate helper and static verifier rule (024, FG-044/FG-045 rest)`; Economy,
 SampleGame (verifier classes) tests green.

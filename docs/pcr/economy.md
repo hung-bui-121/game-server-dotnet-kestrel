@@ -26,6 +26,8 @@ mục 25): `StorageConformance.Check` của kit qua cho `WalletState` và `Inven
 | `EconomyOperations.Debit` | như trên, số dư ≥ quantity | `INSUFFICIENT_FUNDS` |
 | `TryClaimExternalAsync` | claim `ExternalClaimKey(sourceType, externalReference)` trong `extref_claims` (dưới) | `ALREADY_GRANTED` (do caller trả) |
 | `EconomyOperations.Fits(context, catalog, grants)` (slice 023 FR-001) | mọi grant vừa **cùng lúc**: theo resource, số dư + tổng grant ≤ `maxQuantity`, tổng và số dư không tràn int64; resource lạ hay quantity ≤ 0 → `false`. Không ghi gì; cùng phép tính với `Grant` (một hàm riêng dùng chung) | trả `bool`; gọi trước grant đầu tiên của một bộ grant all-or-nothing (IAP dùng để park) |
+| `EconomyAggregates.For(catalog, resource)` (slice 024 FR-055) | aggregate giữ resource: `wallet` (currency), `inventory` (item), `null` (không có trong catalog); `Grant`, `Debit` và `Balance` dùng đúng luật này | không ghi gì |
+| `EconomyAggregates.TouchesFor(catalog, resources)` (slice 024 FR-055) | các aggregate phân biệt giữ `resources`, thứ tự `wallet`, `inventory` (rỗng nếu không có resource); dùng để dựng Touches của một command hay plan của sản phẩm IAP tự cấp | `ArgumentException` nêu resource lạ |
 
 ### Claim key (ECO-08; review slice 012 T066)
 

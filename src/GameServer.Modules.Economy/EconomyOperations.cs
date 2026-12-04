@@ -34,10 +34,10 @@ public static class EconomyOperations
 
     /// <summary>Current amount of a resource in the command's view.</summary>
     public static long Balance(ICommandContext context, ResourceCatalog catalog, string resource) =>
-        catalog.Find(resource) switch
+        EconomyAggregates.For(catalog, resource) switch
         {
-            { Kind: ResourceKind.Currency } => context.Get<WalletState>(EconomyAggregates.Wallet).Balances.GetValueOrDefault(resource),
-            { Kind: ResourceKind.Item } => context.Get<InventoryState>(EconomyAggregates.Inventory).Items.GetValueOrDefault(resource),
+            EconomyAggregates.Wallet => context.Get<WalletState>(EconomyAggregates.Wallet).Balances.GetValueOrDefault(resource),
+            EconomyAggregates.Inventory => context.Get<InventoryState>(EconomyAggregates.Inventory).Items.GetValueOrDefault(resource),
             _ => 0,
         };
 
@@ -127,7 +127,7 @@ public static class EconomyOperations
             return error;
         }
 
-        if (definition.Kind == ResourceKind.Currency)
+        if (EconomyAggregates.For(catalog, resource) == EconomyAggregates.Wallet)
         {
             var wallet = context.Get<WalletState>(EconomyAggregates.Wallet);
             context.Set(EconomyAggregates.Wallet, wallet with { Balances = With(wallet.Balances, resource, next) });

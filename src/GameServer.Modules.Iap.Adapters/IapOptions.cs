@@ -28,7 +28,13 @@ public sealed class IapOptions
     /// <see cref="AllowsFakeVerifier"/>. The startup validator and <see cref="IStoreReceiptVerifiers"/> both call it; a fake answer
     /// outside <see cref="AllowsFakeVerifier"/> fails the start.
     /// </summary>
-    public bool UsesFakeVerifier(GameServerOptions gameServer) => UseFakeVerifier ?? AllowsFakeVerifier(gameServer);
+    public bool UsesFakeVerifier(GameServerOptions gameServer) => UsesFakeVerifier(UseFakeVerifier, gameServer);
+
+    /// <summary>
+    /// The same rule for host code that runs before options are bound (slice 024, FG-045 rest): <paramref name="useFakeVerifier"/> (the
+    /// raw <c>Iap:UseFakeVerifier</c> value) when set, else <see cref="AllowsFakeVerifier"/>.
+    /// </summary>
+    public static bool UsesFakeVerifier(bool? useFakeVerifier, GameServerOptions gameServer) => useFakeVerifier ?? AllowsFakeVerifier(gameServer);
 
     public AppleOptions Apple { get; set; } = new();
 

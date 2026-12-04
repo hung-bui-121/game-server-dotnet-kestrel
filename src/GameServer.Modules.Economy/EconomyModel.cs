@@ -71,6 +71,66 @@ public static class EconomyAggregates
     /// <summary>Compact (slice 019 FR-030): the test kit's StorageConformance check passes for <see cref="InventoryState"/>.</summary>
     public static PlayerAggregateDescriptor<InventoryState> InventoryDescriptor { get; } =
         new(Inventory, schemaVersion: 1, clientVisible: true, createDefault: () => new InventoryState()) { StateFormat = StateFormat.Compact };
+
+    /// <summary>
+    /// The aggregate that holds <paramref name="resource"/> (slice 024, FG-057 Q7): <see cref="Wallet"/> for a currency,
+    /// <see cref="Inventory"/> for an item, null for a resource missing from the catalog. The rule <see cref="EconomyOperations"/> grants,
+    /// debits and reads balances with.
+    /// </summary>
+    public static string? For(ResourceCatalog catalog, string resource)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(resource);
+        return catalog.Find(resource)?.Kind switch
+        {
+            ResourceKind.Currency => Wallet,
+            ResourceKind.Item => Inventory,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// The distinct aggregates that hold <paramref name="resources"/>, in the order <see cref="Wallet"/>, <see cref="Inventory"/> (slice
+    /// 024): the Touches a command needs to grant or debit them, e.g. the plan of an IAP product sold by a self-granting resolver. Empty for
+    /// no resource.
+    /// </summary>
+    /// <exception cref="ArgumentException">A resource is missing from the catalog (named in the message).</exception>
+    public static IReadOnlyList<string> TouchesFor(ResourceCatalog catalog, IEnumerable<string> resources)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(resources);
+        var wallet = false;
+        var inventory = false;
+        foreach (var resource in resources)
+        {
+            switch (resource is null ? null : For(catalog, resource))
+            {
+                case Wallet:
+                    wallet = true;
+                    break;
+                case Inventory:
+                    inventory = true;
+                    break;
+                default:
+                    throw new ArgumentException(
+                        $"Resource '{resource}' is not in {ResourceCatalog.ConfigFile}. Fix: add it to {ResourceCatalog.ConfigFile} or name a known resource.",
+                        nameof(resources));
+            }
+        }
+
+        List<string> touches = [];
+        if (wallet)
+        {
+            touches.Add(Wallet);
+        }
+
+        if (inventory)
+        {
+            touches.Add(Inventory);
+        }
+
+        return touches;
+    }
 }
 
 /// <summary>Why a resource changed (ECO-02): source type and optional external references.</summary>

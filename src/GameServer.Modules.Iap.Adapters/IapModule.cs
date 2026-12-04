@@ -120,7 +120,7 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
 public sealed record DiscardParkedBody([property: Required] string? ParkedId, string? Reason) : IGmCommandBody;
 
 /// <summary>
-/// <see cref="IStoreReceiptVerifiers"/> of the module: fakes where <see cref="IapOptions.UsesFakeVerifier"/> is true (Development/Test,
+/// <see cref="IStoreReceiptVerifiers"/> of the module: fakes where <see cref="IapOptions.UsesFakeVerifier(GameServerOptions)"/> is true (Development/Test,
 /// the default there), the real adapters elsewhere. A fake outside <see cref="IapOptions.AllowsFakeVerifier"/> is refused here too,
 /// besides the startup validator (FR-021).
 /// </summary>

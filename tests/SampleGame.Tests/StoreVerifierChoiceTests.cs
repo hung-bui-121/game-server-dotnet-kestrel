@@ -17,7 +17,7 @@ namespace SampleGame.Tests;
 
 /// <summary>
 /// Slice 023 phase 2 (US3, FG-044, FR-020..FR-025): the module's verifier choice is public (<see cref="IStoreReceiptVerifiers"/>, one
-/// rule <see cref="IapOptions.UsesFakeVerifier"/>), Staging never gets the fake verifiers even with the cheat switch, and a game route
+/// rule <see cref="IapOptions.UsesFakeVerifier(GameServerOptions)"/>), Staging never gets the fake verifiers even with the cheat switch, and a game route
 /// that verifies with <see cref="IapVerification.VerifyAsync"/> answers exactly like the purchase route.
 /// </summary>
 public sealed class StoreVerifierChoiceTests
@@ -86,6 +86,7 @@ public sealed class StoreVerifierChoiceTests
         var gameServer = new GameServerOptions { DeploymentEnvironment = environment };
 
         new IapOptions { UseFakeVerifier = useFake }.UsesFakeVerifier(gameServer).ShouldBe(expected);
+        IapOptions.UsesFakeVerifier(useFake, gameServer).ShouldBe(expected, "the static rule of host code before binding (slice 024)");
         IapOptions.AllowsFakeVerifier(gameServer).ShouldBe(environment is "Development" or "Test");
     }
 
