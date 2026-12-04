@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using GameServer.Commands;
 
 namespace GameServer.Platform.Commands;
@@ -9,6 +10,12 @@ namespace GameServer.Platform.Commands;
 /// Scope Reads: non-null, distinct, none in the scope's Touches, each in the bound's Touches ∪ Reads. The effective lists keep the bound's
 /// order (Touches; Touches-then-Reads), so the keys read and the receipt never depend on the order a resolver returns.
 /// </summary>
+/// <remarks>
+/// A framework helper, public only because the framework's own module adapters (the IAP startup check) have no access to Platform
+/// internals (024 review N6). It is not a module extension point: a module scopes a command with <c>.ScopedBy&lt;T&gt;()</c> and an
+/// <see cref="ICommandScopeResolver{TRequest}"/>, and the runner applies this rule.
+/// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class CommandScopes
 {
     /// <summary>Message template of the violation line (category <c>GameServer.Commands</c>); <see cref="Violation"/> renders it.</summary>

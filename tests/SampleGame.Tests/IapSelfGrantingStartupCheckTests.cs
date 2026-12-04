@@ -19,6 +19,8 @@ namespace SampleGame.Tests;
 [Collection(ConsoleErrorCollection.Name)]
 public sealed class IapSelfGrantingStartupCheckTests
 {
+    private const string PlanFix = "Plan reads config only and must not throw";
+
     private static readonly string Resolver = typeof(ProbeSelfGrantingResolver).FullName!;
 
     private readonly SelfGrantProbe _probe = new();
@@ -28,8 +30,9 @@ public sealed class IapSelfGrantingStartupCheckTests
     {
         await using var host = await StartAsync<ProbeSelfGrantingResolver>();
 
-        // Two listed products, each planned for the "no plan" line and again through the request's scope code (Plan is pure).
-        _probe.PlanCalls.ShouldBe(4);
+        // Two listed products, each planned for the "no plan" line and again through the request's scope code (Plan is pure), then the
+        // four iap.json keys of the test config once each (024 review S1).
+        _probe.PlanCalls.ShouldBe(8);
         host.LogEntries.ShouldNotContain(e => e.Message.Contains("self-granting resolver", StringComparison.Ordinal));
     }
 
@@ -98,6 +101,56 @@ public sealed class IapSelfGrantingStartupCheckTests
                 "google:gems_100",
                 "is also in iap.json",
                 "sell each product one way: remove it from iap.json in the same config change, or stop listing it in the resolver (BC-3)"),
+        ]);
+    }
+
+    [Fact]
+    public async Task An_iap_json_product_that_Plan_answers_for_but_Products_omits_is_the_same_line()
+    {
+        // 024 review S1: Plan wins at run time (FR-041), so the iap.json row would be dead without a word.
+        _probe.Products = [new IapProductKey("google", SelfGrantProbe.CashPack)];
+        _probe.Plans["google:gems_100"] = new IapGrantPlan([EconomyAggregates.Wallet]);
+
+        (await ViolationsAsync()).ShouldBe(
+        [
+            Line(
+                "google:gems_100",
+                "is also in iap.json (Plan answers for it although Products does not list it)",
+                "sell each product one way: remove it from iap.json in the same config change, or stop listing it in the resolver (BC-3)"),
+        ]);
+    }
+
+    [Fact]
+    public async Task A_throwing_Plan_is_a_line_on_its_product_and_the_other_products_are_still_checked()
+    {
+        // 024 review N1: one line per product whose Plan throws, listed or in iap.json; the rest of the check still runs.
+        _probe.Plans["google:bad_1"] = new IapGrantPlan([EconomyAggregates.Wallet]);
+        _probe.Plans["google:bad_2"] = new IapGrantPlan([EconomyAggregates.Wallet]);
+        _probe.Plans["google:z_outside"] = new IapGrantPlan([SampleGameAggregates.Battle]);
+        _probe.PlanThrows["google:bad_1"] = new InvalidOperationException("table row 1 broken");
+        _probe.PlanThrows["google:bad_2"] = new KeyNotFoundException("table row 2 missing");
+        _probe.PlanThrows["google:starter_pack"] = new InvalidOperationException("iap.json key");
+
+        var violations = await ViolationsAsync();
+
+        violations.ShouldContain(Line("google:bad_1", "could not be planned: Plan threw InvalidOperationException: table row 1 broken", PlanFix));
+        violations.ShouldContain(Line("google:bad_2", "could not be planned: Plan threw KeyNotFoundException: table row 2 missing", PlanFix));
+        violations.ShouldContain(Line("google:starter_pack", "could not be planned: Plan threw InvalidOperationException: iap.json key", PlanFix));
+        violations.ShouldContain(l => l.Contains("product 'google:z_outside' plans a purchase scope the runner refuses", StringComparison.Ordinal));
+        violations.Count.ShouldBe(4);
+    }
+
+    [Fact]
+    public async Task A_resolver_taking_the_command_runner_is_refused_at_startup()
+    {
+        // 024 review N2: the registry checks IapPurchaseScope, which takes the resolver as an interface; the module checks the concrete type.
+        var violations = await ViolationsAsync<RunnerTakingSelfGrantingResolver>();
+
+        violations.ShouldBe(
+        [
+            $"[module iap] self-granting resolver {typeof(RunnerTakingSelfGrantingResolver).FullName} takes ICommandRunner 'runner': Plan reads " +
+            "config only (before the transaction) and GrantAsync writes only through its context. Fix: inject only services that never reach " +
+            "the store; write through the ICommandContext GrantAsync receives (FG-057).",
         ]);
     }
 

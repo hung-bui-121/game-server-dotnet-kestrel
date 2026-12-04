@@ -162,6 +162,9 @@ public sealed partial class CommandContextDouble : ICommandContext
 
     public IGameConfig Config => Inner.Config;
 
+    /// <summary>The runner's <see cref="ICommandContext.Scope"/>: the effective scope after <c>WithScope*</c>, else null.</summary>
+    public CommandScope? Scope => Inner.Scope;
+
     public CommandContextDouble AsPlayer(string playerId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(playerId);

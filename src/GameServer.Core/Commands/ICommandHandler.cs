@@ -82,6 +82,14 @@ public interface ICommandContext
 
     IGameConfig Config { get; }
 
+    /// <summary>
+    /// The aggregates this request loads and may write when the command is scoped per request (slice 024,
+    /// <see cref="ICommandScopeResolver{TRequest}"/>): the effective Touches and Reads, in the bound's order. Null for an unscoped command
+    /// and for a context that does not know its scope (default member). A handler that plans its aggregates again (the IAP self-granting
+    /// path) compares its plan with it, so a resolver that answers differently fails with a clear line (024 review N4).
+    /// </summary>
+    CommandScope? Scope => null;
+
     /// <summary>Returns a fresh copy of an aggregate declared in Touches or Reads (default state if missing).</summary>
     TState Get<TState>(string aggregateId)
         where TState : class;

@@ -49,6 +49,27 @@ public sealed class SampleConfigRulesTests
     }
 
     [Fact]
+    public void A_stage_pack_that_could_never_be_granted_at_the_highest_stage_is_refused()
+    {
+        // 024 review N5: maxStage 3 and a gem cap of 1000 allow at most 333 gems per stage.
+        const string battle = """
+            {"maxStage": 3, "stages": [
+              {"stage": 1, "xp": 0, "rewards": [], "drops": []},
+              {"stage": 2, "xp": 0, "rewards": [], "drops": []},
+              {"stage": 3, "xp": 0, "rewards": [], "drops": []}
+            ]}
+            """;
+
+        Errors(battle: battle, resources: WithGem, stagePacks: """{"packs": {"google:pack": {"gemPerStage": 333}}}""").ShouldBeEmpty();
+        var line = Errors(battle: battle, resources: WithGem, stagePacks: """{"packs": {"google:pack": {"gemPerStage": 334}}}""").ShouldHaveSingleItem();
+
+        line.ShouldStartWith(StagePacksLine);
+        line.ShouldContain(
+            "gemPerStage 334 times maxStage 3 (battle.json) is over the gem maxQuantity 1000 of resources.json: a purchase at the highest stage " +
+            "could never be granted. Fix: lower gemPerStage or raise the gem maxQuantity.");
+    }
+
+    [Fact]
     public void Stage_packs_may_be_absent_and_a_valid_file_builds_the_catalog()
     {
         Errors(resources: WithGem).ShouldBeEmpty();

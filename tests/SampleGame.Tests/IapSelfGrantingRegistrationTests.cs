@@ -101,7 +101,8 @@ public sealed class IapSelfGrantingRegistrationTests
         resolver.ImplementationType.ShouldBe(typeof(ProbeSelfGrantingResolver));
         var settings = services.Where(d => d.ServiceType == typeof(IapPurchaseScopeSettings)).ShouldHaveSingleItem();
         ((IapPurchaseScopeSettings)settings.ImplementationInstance!).ReadOnlyResolverReads.ShouldBe([SampleGameAggregates.Progression]);
-        services.Count(d => d.ServiceType == typeof(IStartupCheck)).ShouldBe(2, "the 023 secret-sources check and the per-product check");
+        services.Count(d => d.ServiceType == typeof(IStartupCheck))
+            .ShouldBe(3, "the 023 secret-sources check, the per-product check and the resolver's constructor check (024 review N2)");
 
         var plain = new ServiceCollection();
         new IapModule().ConfigureServices(plain, new ModuleContext("sample", "dev", "Development"));

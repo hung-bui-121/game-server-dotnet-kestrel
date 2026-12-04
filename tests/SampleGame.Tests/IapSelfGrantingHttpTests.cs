@@ -1,10 +1,14 @@
 using System.Diagnostics.Metrics;
+using System.Net;
+using GameServer.Analytics;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Iap;
 using GameServer.Platform.Persistence;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using SampleGame.Adapters;
 using Shouldly;
 using IapWire = GameServer.Modules.Iap.Protocol.V1;
 using Wire = SampleGame.Protocol.V1;
@@ -14,7 +18,8 @@ namespace SampleGame.Tests;
 /// <summary>
 /// Slice 024 T051 (FR-060, FR-061, SC-002) over HTTP with the fake verifier, on the committed sample config
 /// (<c>samples/SampleHost/config</c>) and the sample host's IAP registration: the stage packs of <c>stage_packs.json</c> are sold by
-/// <see cref="StagePackResolver"/> by the player's unlocked stage, the <c>iap.json</c> products as in 023. In-memory and File.
+/// <see cref="StagePackResolver"/> by the player's unlocked stage, the <c>iap.json</c> products as in 023. In-memory and File. A throwing
+/// grant (FR-027, 024 review S3) and a non-pure <c>Plan</c> (review N4) run on the test config with <see cref="ProbeSelfGrantingResolver"/>.
 /// </summary>
 public sealed class IapSelfGrantingHttpTests
 {
@@ -123,6 +128,71 @@ public sealed class IapSelfGrantingHttpTests
     [Theory]
     [InlineData(TestStoreKind.InMemory)]
     [InlineData(TestStoreKind.File)]
+    public async Task A_throwing_grant_is_internal_commits_nothing_and_the_same_token_is_granted_once_fixed(TestStoreKind store)
+    {
+        // 024 review S3 (FR-027) end to end: the resolver writes the wallet and an outbox entry (a payment record), then throws.
+        var probe = new SelfGrantProbe
+        {
+            Grant = (request, context) =>
+            {
+                context.Set(EconomyAggregates.Wallet, new WalletState { Balances = new Dictionary<string, long>(StringComparer.Ordinal) { ["gem"] = 999 } });
+                context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(request.Purchase));
+                throw new TimeoutException("game bug");
+            },
+        };
+        await using var host = await StartProbeAsync(store, probe);
+        var (player, _) = await host.NewPlayerAsync();
+        var gem = (await player.WalletAsync()).Balances.GetValueOrDefault("gem");
+
+        var broken = await player.PostAsync(
+            IapModule.PurchaseRoute, new IapWire.IapPurchaseRequest { Store = "google", ProductId = SelfGrantProbe.CashPack, ReceiptPayload = "valid:throw-1" });
+
+        broken.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        (await broken.ReadErrorAsync()).Code.ShouldBe("INTERNAL");
+        host.LogEntries.ShouldContain(e => (e.Message + " " + e.Exception).Contains("game bug", StringComparison.Ordinal));
+        host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, "extref::iap_google::throw-1")).ShouldBeNull("the claim stays free");
+        (await player.WalletAsync()).Balances.GetValueOrDefault("gem").ShouldBe(gem);
+        (await IapStateAsync(player)).PurchaseCounts.ShouldNotContainKey("google:" + SelfGrantProbe.CashPack);
+        Payments(host, player).ShouldBeEmpty("the resolver's outbox entry rolled back with the rest");
+        IapLedger(host, player).ShouldBeEmpty();
+
+        probe.Grant = null;
+        var fixedAnswer = await player.IapAsync("google", SelfGrantProbe.CashPack, "valid:throw-1");
+
+        fixedAnswer.Code.ShouldBe("OK", "the claim stayed free: the store's next delivery of the purchase is granted");
+        Granted(fixedAnswer).ShouldBe([("gem", SelfGrantProbe.GemsPerStage)]);
+        (await player.WalletAsync()).Balances["gem"].ShouldBe(gem + SelfGrantProbe.GemsPerStage);
+        (await IapStateAsync(player)).PurchaseCounts["google:" + SelfGrantProbe.CashPack].ShouldBe(1);
+        Payments(host, player).Count.ShouldBe(1);
+        host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, "extref::iap_google::throw-1")).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task A_resolver_whose_plan_changes_between_the_scope_and_the_handler_is_internal_with_the_purity_line()
+    {
+        // 024 review N4 on the runner: the request's scope plans the cash pack, the handler's second call adds the inventory.
+        var probe = new SelfGrantProbe();
+        await using var host = await StartProbeAsync(TestStoreKind.InMemory, probe);
+        var (player, _) = await host.NewPlayerAsync();
+        probe.NextPlans.Enqueue(new IapGrantPlan([EconomyAggregates.Wallet], [SampleGameAggregates.Progression]));
+        probe.NextPlans.Enqueue(new IapGrantPlan([EconomyAggregates.Wallet, EconomyAggregates.Inventory], [SampleGameAggregates.Progression]));
+
+        var broken = await player.PostAsync(
+            IapModule.PurchaseRoute, new IapWire.IapPurchaseRequest { Store = "google", ProductId = SelfGrantProbe.CashPack, ReceiptPayload = "valid:np-1" });
+
+        broken.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        (await broken.ReadErrorAsync()).Code.ShouldBe("INTERNAL");
+        host.LogEntries.ShouldContain(e => (e.Message + " " + e.Exception).Contains(
+            "returned a plan different from the request's scope (plan Touches [wallet, inventory, iap], Reads [progression]; scope Touches " +
+            "[wallet, iap], Reads [progression]) for 'google:cash_pack'. Fix: Plan must be pure",
+            StringComparison.Ordinal));
+        probe.GrantCalls.ShouldBe(0);
+        host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, "extref::iap_google::np-1")).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(TestStoreKind.InMemory)]
+    [InlineData(TestStoreKind.File)]
     public async Task The_iap_json_products_answer_as_in_023_on_this_host(TestStoreKind store)
     {
         await using var host = await StartAsync(store);
@@ -144,6 +214,15 @@ public sealed class IapSelfGrantingHttpTests
     }
 
     private static Task<TestHost> StartAsync(TestStoreKind store) => GameHttp.StartSampleHostAsync(storeKind: store);
+
+    /// <summary>The test config with <see cref="ProbeSelfGrantingResolver"/> (cash pack, item pack) instead of the sample's stage packs.</summary>
+    private static Task<TestHost> StartProbeAsync(TestStoreKind store, SelfGrantProbe probe) =>
+        SampleTestHost.StartAsync(
+            modules: GoogleServiceAccountTests.Game(o => o.UseSelfGrantingResolver<ProbeSelfGrantingResolver>(
+                mayTouch: [EconomyAggregates.Wallet, EconomyAggregates.Inventory],
+                mayRead: [SampleGameAggregates.Progression])),
+            services: s => s.AddSingleton(probe),
+            storeKind: store);
 
     /// <summary>Wins the battles of stage 1 up to <paramref name="stage"/> - 1 (each win unlocks the next stage).</summary>
     private static async Task ReachStageAsync(GamePlayer player, int stage)

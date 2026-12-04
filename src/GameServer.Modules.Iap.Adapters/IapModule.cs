@@ -99,6 +99,7 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
             services.AddSingleton(new IapPurchaseScopeSettings(reads));
             var resolverType = _selfGrantingResolverType;
             services.AddSingleton<IStartupCheck>(sp => new IapSelfGrantingProductsCheck(sp, resolverType));
+            services.AddSingleton<IStartupCheck>(_ => new IapSelfGrantingResolverDependenciesCheck(resolverType));
         }
 
         // The validator refused any other value at startup; Off is the default of a missing key.

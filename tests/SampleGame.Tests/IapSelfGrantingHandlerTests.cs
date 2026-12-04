@@ -253,6 +253,26 @@ public sealed class IapSelfGrantingHandlerTests
     }
 
     [Fact]
+    public async Task A_plan_that_differs_from_the_request_scope_is_a_programming_error_before_the_grant()
+    {
+        // 024 review N4: the scope planned wallet (cash pack); the handler's second Plan call answers wallet + inventory.
+        _probe.NextPlans.Enqueue(new IapGrantPlan([EconomyAggregates.Wallet], [SampleGameAggregates.Progression]));
+        _probe.NextPlans.Enqueue(new IapGrantPlan([EconomyAggregates.Wallet, EconomyAggregates.Inventory], [SampleGameAggregates.Progression]));
+        var command = Valid("np1", SelfGrantProbe.CashPack);
+        var context = Purchase(command);
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(async () => await Handler().HandleAsync(command, context));
+
+        ex.Message.ShouldBe(
+            $"IAP self-granting resolver {typeof(ProbeSelfGrantingResolver).FullName} returned a plan different from the request's scope (plan " +
+            "Touches [wallet, inventory, iap], Reads [progression]; scope Touches [wallet, iap], Reads [progression]) for 'google:cash_pack'. " +
+            "Fix: Plan must be pure: answer from the store, the product id and the config only, the same on every call (it runs for the " +
+            "request's scope before the transaction and again in the handler) (FG-057).");
+        context.Scope.ShouldNotBeNull().Touches.ShouldBe([EconomyAggregates.Wallet, IapAggregates.Iap]);
+        _probe.GrantCalls.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task The_resolver_context_refuses_iap_a_second_claim_and_aggregates_outside_the_plan()
     {
         async Task<Exception> RunAsync(Func<ICommandContext, ValueTask> act)

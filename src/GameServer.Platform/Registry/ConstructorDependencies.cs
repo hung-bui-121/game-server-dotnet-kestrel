@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Reflection;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Analytics;
@@ -18,7 +19,12 @@ namespace GameServer.Platform.Registry;
 /// element type reaches one (<c>IEnumerable&lt;T&gt;</c>, <c>Lazy&lt;T&gt;</c>, <c>Func&lt;T&gt;</c>, arrays). An interface the module
 /// implements itself cannot be followed before DI exists (documented).
 /// </summary>
-internal static class ConstructorDependencies
+/// <remarks>
+/// A framework helper, public only so the framework's own module adapters apply the same rule to a type the registry cannot see (the
+/// IAP self-granting resolver behind <c>IIapSelfGrantingResolver</c>, 024 review N2). It is not a module extension point.
+/// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public static class ConstructorDependencies
 {
     /// <summary>How deep concrete constructor parameters are followed.</summary>
     private const int MaxDepth = 4;
@@ -79,6 +85,7 @@ internal static class ConstructorDependencies
     /// <summary>A type as C# writes it: <c>IEnumerable&lt;IKeyValueStore&gt;</c>, <c>IKeyValueStore[]</c>.</summary>
     public static string Display(Type type)
     {
+        ArgumentNullException.ThrowIfNull(type);
         if (type.IsArray)
         {
             return $"{Display(type.GetElementType()!)}[]";

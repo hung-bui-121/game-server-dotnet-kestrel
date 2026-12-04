@@ -32,7 +32,8 @@ public static class SampleGameConfigRules
 
     /// <summary>
     /// Rule <c>sample.stage_packs</c>: every key is an IAP product key; <c>gemPerStage</c> is an integer from 1 to the gem maxQuantity
-    /// and the optional <c>potion</c> one from 0 to the potion maxQuantity of <c>resources.json</c>.
+    /// and the optional <c>potion</c> one from 0 to the potion maxQuantity of <c>resources.json</c>; <c>gemPerStage</c> × the
+    /// <c>maxStage</c> of <c>battle.json</c> is at most the gem maxQuantity (024 review N5).
     /// </summary>
     public static ConfigRule StagePacks { get; } = new("sample.stage_packs", CheckStagePacks);
 
@@ -189,6 +190,7 @@ public static class SampleGameConfigRules
         var resources = ResourceReferences.Read(context);
         var gemCap = resources.TryGetMaxQuantity(StagePackResolver.Gem, out var gem) ? gem : long.MaxValue;
         var potionCap = resources.TryGetMaxQuantity(StagePackResolver.Potion, out var potion) ? potion : long.MaxValue;
+        var maxStage = MaxStage(context);
         foreach (var pack in packs.EnumerateObject())
         {
             var at = ConfigLocation.Key(pack.Name);
@@ -205,9 +207,37 @@ public static class SampleGameConfigRules
                 continue;
             }
 
-            ConfigJson.RequiredInteger(pack.Value, "gemPerStage", at, problems, 1, gemCap, "set the gems granted per unlocked stage, at least 1 and at most the gem maxQuantity");
+            var gemPerStage = ConfigJson.RequiredInteger(
+                pack.Value, "gemPerStage", at, problems, 1, gemCap, "set the gems granted per unlocked stage, at least 1 and at most the gem maxQuantity");
             ConfigJson.OptionalInteger(pack.Value, "potion", at, problems, 0, potionCap, "set the potions of the pack, from 0 to the potion maxQuantity");
+
+            // 024 review N5 (as 023 review r1 M1 for iap.json): a purchase at the highest stage that could not fit even from a zero gem
+            // balance would be refused on every delivery. Division keeps the product from overflowing.
+            if (gemPerStage is { } perStage && maxStage is { } stages && perStage > gemCap / stages)
+            {
+                problems.Error(
+                    at,
+                    $"gemPerStage {perStage.ToString(CultureInfo.InvariantCulture)} times maxStage {stages.ToString(CultureInfo.InvariantCulture)} " +
+                    $"(battle.json) is over the gem maxQuantity {gemCap.ToString(CultureInfo.InvariantCulture)} of resources.json: a purchase at the " +
+                    "highest stage could never be granted",
+                    "lower gemPerStage or raise the gem maxQuantity");
+            }
         }
+    }
+
+    /// <summary>The <c>maxStage</c> of <c>battle.json</c> when it is an integer of at least 1; else null (rule <c>sample.battle</c> reports it).</summary>
+    private static long? MaxStage(ConfigContext context)
+    {
+        if (!context.Config.HasFile(BattleCatalog.ConfigFile))
+        {
+            return null;
+        }
+
+        var root = context.Json(BattleCatalog.ConfigFile);
+        return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("maxStage", out var value)
+            && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var maxStage) && maxStage >= 1
+            ? maxStage
+            : null;
     }
 
     private static void CheckShop(ConfigContext context)

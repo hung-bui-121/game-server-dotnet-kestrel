@@ -25,6 +25,14 @@ public sealed class SelfGrantProbe
         ["google:" + ItemPack] = new([EconomyAggregates.Wallet, EconomyAggregates.Inventory], [SampleGameAggregates.Progression]),
     };
 
+    /// <summary>Products whose <c>Plan</c> throws the given exception (startup check, 024 review N1).</summary>
+    public Dictionary<string, Exception> PlanThrows { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Answers of the next <c>Plan</c> calls, in order, before <see cref="Plans"/> (a non-pure resolver, 024 review N4); empty = <see cref="Plans"/>.
+    /// </summary>
+    public Queue<IapGrantPlan?> NextPlans { get; } = new();
+
     /// <summary>What <c>Products</c> lists; null lists the keys of <see cref="Plans"/>.</summary>
     public IReadOnlyList<IapProductKey>? Products { get; set; }
 
@@ -58,7 +66,21 @@ public sealed class ProbeSelfGrantingResolver(SelfGrantProbe probe, ResourceCata
     public IapGrantPlan? Plan(string store, string productId, IGameConfig config)
     {
         probe.Planned();
-        return probe.Plans.GetValueOrDefault(store + ":" + productId);
+        var key = store + ":" + productId;
+        if (probe.PlanThrows.TryGetValue(key, out var ex))
+        {
+            throw ex;
+        }
+
+        lock (probe.NextPlans)
+        {
+            if (probe.NextPlans.TryDequeue(out var next))
+            {
+                return next;
+            }
+        }
+
+        return probe.Plans.GetValueOrDefault(key);
     }
 
     public IEnumerable<IapProductKey> Products(IGameConfig config)
@@ -103,6 +125,18 @@ public sealed class ProbeSelfGrantingResolver(SelfGrantProbe probe, ResourceCata
 public sealed class BrokenSelfGrantingResolver : IIapSelfGrantingResolver
 {
     public BrokenSelfGrantingResolver() => throw new InvalidOperationException("broken constructor");
+
+    public IapGrantPlan? Plan(string store, string productId, IGameConfig config) => null;
+
+    public IEnumerable<IapProductKey> Products(IGameConfig config) => [];
+
+    public ValueTask<IapSelfGrantOutcome> GrantAsync(IapSelfGrantRequest request, ICommandContext context) => ValueTask.FromResult(IapSelfGrantOutcome.Ok([]));
+}
+
+/// <summary>A self-granting resolver that takes the command runner (startup dependency rule, 024 review N2).</summary>
+public sealed class RunnerTakingSelfGrantingResolver(GameServer.Platform.Commands.ICommandRunner runner) : IIapSelfGrantingResolver
+{
+    public GameServer.Platform.Commands.ICommandRunner Runner { get; } = runner;
 
     public IapGrantPlan? Plan(string store, string productId, IGameConfig config) => null;
 

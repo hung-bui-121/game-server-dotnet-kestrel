@@ -65,6 +65,7 @@ internal sealed class CommandContext : ICommandContext
         _receiptId = receiptId;
         _collections = collections;
         _bound = ReferenceEquals(bound, descriptor) ? null : bound;
+        Scope = _bound is null ? null : new CommandScope(descriptor.Touches, descriptor.Reads);
     }
 
     public ActorContext Actor { get; }
@@ -74,6 +75,9 @@ internal sealed class CommandContext : ICommandContext
     public string ConfigVersion => Config.ConfigVersion;
 
     public IGameConfig Config { get; }
+
+    /// <summary>The effective scope of a scoped command (the descriptor this context runs on); null when unscoped (024 review N4).</summary>
+    public CommandScope? Scope { get; }
 
     public IReadOnlyDictionary<DocumentKey, JsonObject> Claims => _claims;
 

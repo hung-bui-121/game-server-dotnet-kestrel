@@ -20,6 +20,18 @@ internal static class IapSelfGrant
         ICommandContext context,
         IIapReporter reporter)
     {
+        // 024 review N4: Plan ran for the request's scope before the transaction and again here; a different answer would otherwise
+        // surface as a misleading DAT-09 / DAT-11 inside GrantAsync.
+        if (context.Scope is { } scope && Difference(plan, scope) is { } difference)
+        {
+            throw Bug(
+                resolver,
+                purchase,
+                difference,
+                "Plan must be pure: answer from the store, the product id and the config only, the same on every call (it runs for the " +
+                "request's scope before the transaction and again in the handler)");
+        }
+
         var state = context.Get<IapState>(IapAggregates.Iap);
         var countKey = IapState.CountKey(purchase.Store, purchase.ProductId);
         var transactionId = IapAnalytics.TransactionId(purchase);
@@ -62,6 +74,25 @@ internal static class IapSelfGrant
         context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase));
         return CommandOutcome<IapPurchaseResult>.Ok(new IapPurchaseResult(granted));
     }
+
+    /// <summary>
+    /// What differs between the handler's plan and the request's scope (plan Touches + <c>iap</c>, plan Reads; compared as sets, the
+    /// runner keeps the bound's order); null when they agree.
+    /// </summary>
+    private static string? Difference(IapGrantPlan plan, CommandScope scope)
+    {
+        string[] touches = [.. plan.Touches ?? [], IapAggregates.Iap];
+        IReadOnlyList<string> reads = plan.Reads ?? [];
+        return SameSet(touches, scope.Touches) && SameSet(reads, scope.Reads)
+            ? null
+            : $"a plan different from the request's scope (plan Touches {List(touches)}, Reads {List(reads)}; scope Touches {List(scope.Touches)}, " +
+              $"Reads {List(scope.Reads)})";
+    }
+
+    private static bool SameSet(IReadOnlyList<string> a, IReadOnlyList<string> b) =>
+        a.ToHashSet(StringComparer.Ordinal).SetEquals(b);
+
+    private static string List(IReadOnlyList<string> ids) => $"[{string.Join(", ", ids)}]";
 
     private static string? Problem(IapGrant[] granted)
     {
@@ -110,6 +141,8 @@ internal sealed class IapSelfGrantContext(ICommandContext inner, IIapSelfGrantin
     public string ConfigVersion => inner.ConfigVersion;
 
     public IGameConfig Config => inner.Config;
+
+    public CommandScope? Scope => inner.Scope;
 
     public TState Get<TState>(string aggregateId)
         where TState : class => inner.Get<TState>(aggregateId);
