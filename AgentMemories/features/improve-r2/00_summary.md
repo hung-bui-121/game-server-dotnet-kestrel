@@ -77,3 +77,13 @@ holds 017 + 018 (GM) without a tag: the round's tag carries them too.
 - Remaining: release-note gate results + doc fixes (G18 `--launch-profile dev-couchbase`, G10 index name `ix_receipts_player_ref` + error 5600 advice, SSD requirement), G2 full suite with Couchbase env, then round close.
 - **Owner 2026-12-04: round close ON HOLD** — more friction-log items still go into 0.8.0. Do NOT bump version / merge / tag until the owner says so; after the serial Couchbase run finishes, record G1/G2 and wait for the owner's next instruction (new slice(s) branch from `023-iap`).
 - G2 (full solution, parallel) on the local single node: all non-Couchbase projects pass (3 614); the Couchbase IT project fails only in fixture index-catalog timeouts when classes provision in parallel (same as 018 T067). Final confirmation = Couchbase IT with `-- --parallel none`.
+- Final G1 serial (`-- --parallel none`, HEAD `24a9374`): 168 / 165 passed / 3 skipped / 0 failed (42 min). G1/G2 recorded `f252b9a`.
+
+## Slice 024 iap-grant-resolver (FG-057) — owner decisions 2026-12-04
+
+Input: game spec `D:\mpsworkspace\deadgate-server\docs\framework-feedback\FG-057-iap-grant-resolver.md` (written against v0.7.0; 023's read-only resolver/parking postdate it). Branch `024-iap-grant-resolver` from `023-iap`.
+- Resolver: **add a self-granting resolver mode**, keep 023's read-only resolver + parking. Self-granting path: product may be outside `iap.json`; framework verifies, claims, calls the game resolver which grants itself (GameCash.Credit / EconomyOperations); resolver Reject → rollback incl. claim (no parking on that path); framework writes `payment` after the resolver's outbox.
+- Scope: **D1-a** — general Core API `ICommandScopeResolver<TRequest>` + `.ScopedBy<T>()`; runner computes the scope once per execution before the transaction (after replay/guard), checks ⊆ the descriptor's bound (≤ 4, aggregates exist), effective descriptor drives keys/context/commit; replay never runs it.
+- Ledger source: **always `iap`** (framework hands `LedgerSource("iap", token, orderId)`).
+- Included: startup check per product (resolver lists products, plan ⊆ bound), public resource→aggregate helper, public `UsesFakeVerifier` (FG-044/045). Deferred: resolver claim markers (Q6).
+- Defaults to take unless owner overrides: Q8 product in both `iap.json` and resolver → [planner proposes]; Q9 iap.json path keeps `[wallet, inventory]` (no narrowing).
