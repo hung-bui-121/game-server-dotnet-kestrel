@@ -2560,7 +2560,7 @@ is the same rule. What to know:
   `iap.json` stops the host at startup: remove it from `iap.json` in the same config change (BC-3). The check also asks `Plan` for
   every `iap.json` key, so a product `Plan` answers for stops the start even when `Products` forgets to list it. `Plan` must be pure:
   it runs for the request's scope and again in the handler, and a different answer is `INTERNAL` with a "plan different from the
-  request's scope" line. The resolver's constructor follows the scope-resolver rule (no store, runner, writer or provider: startup line).
+  request's scope" line (or "no plan although the request's scope came from one" when the second call answers null). The resolver's constructor follows the scope-resolver rule (no store, runner, writer or provider: startup line).
 - **The plan is the request's scope.** `iap.purchase` loads only the plan's Touches, `iap` and the plan's Reads (PCR platform "Bound
   và scope theo request"). Build Touches with `EconomyAggregates.TouchesFor(resources, [...])` from what the product grants; declare
   every id a plan may name in `mayTouch` / `mayRead` (at most 4 Touches with `wallet`, `inventory`, `iap`). A plan outside that bound

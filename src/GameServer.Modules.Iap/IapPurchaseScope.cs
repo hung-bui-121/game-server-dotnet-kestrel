@@ -23,7 +23,7 @@ public sealed class IapPurchaseScope(IapPurchaseScopeSettings settings, IIapSelf
         if (!purchase.Valid || selfGranting?.Plan(purchase.Store, purchase.ProductId, config) is not { } plan)
         {
             // The handler answers INVALID_RECEIPT first for an invalid purchase; Plan is not asked for one.
-            return new CommandScope([EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap], settings.ReadOnlyResolverReads);
+            return CatalogScope(settings);
         }
 
         if (PlanProblem(plan) is { } problem)
@@ -36,6 +36,13 @@ public sealed class IapPurchaseScope(IapPurchaseScopeSettings settings, IIapSelf
 
         return new CommandScope([.. plan.Touches, IapAggregates.Iap], plan.Reads ?? []);
     }
+
+    /// <summary>
+    /// The scope of every purchase the self-granting resolver does not plan (the <c>iap.json</c> path, an invalid receipt): the 023 set. The
+    /// handler compares the request's scope with it when its own <c>Plan</c> answers null (024 review r2).
+    /// </summary>
+    internal static CommandScope CatalogScope(IapPurchaseScopeSettings settings) =>
+        new([EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap], settings.ReadOnlyResolverReads);
 
     /// <summary>What is wrong with a plan in itself (the bound is checked by the runner's scope rule); null when nothing.</summary>
     private static string? PlanProblem(IapGrantPlan plan)

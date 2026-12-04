@@ -83,7 +83,8 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   counter `iap_self_grant_rejected_total{code}`. A player who stays at the cap for 3 days loses a Google purchase to the refund: show
   a "make room" prompt on a resolver rejection (review r1 S2). A reject with `OK`, `ALREADY_GRANTED`, `PURCHASE_PARKED` or a non-200
   code, more than 32 `granted` lines, a null line, an empty resource or a quantity below 1, a write of `iap`, a second claim, a
-  handler plan different from the request's scope (`Plan` not pure, `ICommandContext.Scope`), or an exception → 500 `INTERNAL`,
+  handler plan different from the request's scope or no handler plan for a scope that came from one (`Plan` not pure,
+  `ICommandContext.Scope`), or an exception → 500 `INTERNAL`,
   nothing committed.
 - Startup check per product: invalid key, `Plan` null, plan outside the bound, plan touching `iap`, product also in `iap.json`
   (also an `iap.json` key `Plan` answers for that `Products` does not list), a `Plan` that throws (that product only) → one line each
@@ -218,8 +219,9 @@ SampleHost hosts on Couchbase. Every row below stays open for the round gate (`d
   "make room" prompt); Apple presents it again and never refunds by itself.
 - FR-044 corner (review r1 N3, documented): a read-only resolver read that `mayTouch` also names is loaded as a touch, so an `iap.json`
   receipt lists it first in `schemaVersions` (e.g. `b, a` instead of 023's `a, b`); same set, keys, answer, state and outbox.
-- A scope planned by the resolver followed by a null `Plan` in the handler still fails as DAT-09 / DAT-11 (`INTERNAL`); only the
-  self-granting path compares its plan with `ICommandContext.Scope`.
+- A scope planned by the resolver followed by a null `Plan` in the handler is `INTERNAL` with a "no plan although the request's
+  scope came from one" line (review r2), except when that plan's scope equals the `iap.json` path's (Touches `wallet` + `inventory`,
+  Reads exactly the read-only resolver's): indistinguishable, the purchase takes the `iap.json` path on those aggregates.
 - Resolver claim markers (proposal Q6) deferred: `iap.purchase` keeps one claim.
 - Scope from player state (proposal D2) and a count-based bound (D1-b) not built.
 - 023 follow-ups unchanged: per-product `whenFull` for `iap.json` products, refund re-check at delivery, GM console page for parked.

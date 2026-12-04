@@ -95,6 +95,38 @@ public sealed class CommandContextDoubleScopeTests
     }
 
     [Fact]
+    public async Task Reading_Scope_before_the_freeze_does_not_freeze_the_double()
+    {
+        // 024 review r2: a test may read Scope, then keep configuring the double.
+        var unscoped = Pack();
+        unscoped.Scope.ShouldBeNull();
+        unscoped.WithConfig(TestGameConfig.Empty).Seed(KitScopeModule.Coins, new KitPackState { Amount = 1 });
+
+        var scoped = Pack().WithScope(CoinsOnly);
+        var scope = scoped.Scope.ShouldNotBeNull();
+        scope.Touches.ShouldBe([KitScopeModule.Coins]);
+        scope.Reads.ShouldBe([KitScopeModule.Level]);
+        scoped.WithConfig(TestGameConfig.Empty).Seed(KitScopeModule.Coins, new KitPackState { Amount = 1 });
+
+        await new KitPackHandler().HandleAsync(new KitPack(1), scoped);
+        var frozen = scoped.Scope.ShouldNotBeNull();
+        frozen.Touches.ShouldBe(scope.Touches, "the frozen double exposes the same scope");
+        frozen.Reads.ShouldBe(scope.Reads);
+    }
+
+    [Fact]
+    public void Reading_Scope_resolves_a_pending_WithScopeOf_and_freezes_the_double()
+    {
+        var resolver = new ConfigRecordingScope();
+        var context = Pack().WithScopeOf(resolver, new KitPack(1));
+
+        context.Scope.ShouldNotBeNull().Touches.ShouldBe([KitScopeModule.Coins]);
+
+        resolver.Seen.ShouldHaveSingleItem();
+        Should.Throw<InvalidOperationException>(() => context.WithConfig(TestGameConfig.Empty)).Message.ShouldContain("is already in use");
+    }
+
+    [Fact]
     public async Task A_scope_cannot_be_set_after_the_freeze_nor_for_an_account_initializer()
     {
         var context = Pack();

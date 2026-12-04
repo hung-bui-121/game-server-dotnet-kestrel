@@ -13,6 +13,11 @@ namespace GameServer.Modules.Iap;
 /// </summary>
 internal static class IapSelfGrant
 {
+    /// <summary>The fix of a resolver whose <c>Plan</c> answered differently for the request's scope and in the handler (024 review N4, r2).</summary>
+    private const string PurityFix =
+        "Plan must be pure: answer from the store, the product id and the config only, the same on every call (it runs for the " +
+        "request's scope before the transaction and again in the handler)";
+
     public static async ValueTask<CommandOutcome<IapPurchaseResult>> RunAsync(
         IIapSelfGrantingResolver resolver,
         IapGrantPlan plan,
@@ -24,12 +29,7 @@ internal static class IapSelfGrant
         // surface as a misleading DAT-09 / DAT-11 inside GrantAsync.
         if (context.Scope is { } scope && Difference(plan, scope) is { } difference)
         {
-            throw Bug(
-                resolver,
-                purchase,
-                difference,
-                "Plan must be pure: answer from the store, the product id and the config only, the same on every call (it runs for the " +
-                "request's scope before the transaction and again in the handler)");
+            throw Bug(resolver, purchase, difference, PurityFix);
         }
 
         var state = context.Get<IapState>(IapAggregates.Iap);
@@ -73,6 +73,36 @@ internal static class IapSelfGrant
         // After every outbox entry of the resolver: the payment record's entry index is deterministic as long as the resolver is (CMD-04).
         context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase));
         return CommandOutcome<IapPurchaseResult>.Ok(new IapPurchaseResult(granted));
+    }
+
+    /// <summary>
+    /// 024 review r2: the handler's <c>Plan</c> answered null for a purchase whose request scope is not the <c>iap.json</c> path's
+    /// (<see cref="IapPurchaseScope.CatalogScope"/>), so the scope came from a plan: the resolver's Plan is not pure. Without this the
+    /// purchase would take the <c>iap.json</c> path (a misleading <c>PRODUCT_NOT_CONFIGURED</c>, or catalog grants on the plan's scope).
+    /// Null when the scope is the <c>iap.json</c> path's or the command is unscoped. A plan whose scope equals the <c>iap.json</c> path's
+    /// (Touches <c>wallet</c> and <c>inventory</c>, Reads exactly the read-only resolver's) cannot be told apart from it: that purchase
+    /// takes the <c>iap.json</c> path on exactly the aggregates that path loads.
+    /// </summary>
+    public static InvalidOperationException? PlanVanished(
+        IIapSelfGrantingResolver resolver,
+        VerifiedPurchase purchase,
+        CommandScope? scope,
+        IapPurchaseScopeSettings settings)
+    {
+        if (scope is null)
+        {
+            return null;
+        }
+
+        var catalog = IapPurchaseScope.CatalogScope(settings);
+        return SameSet(catalog.Touches, scope.Touches) && SameSet(catalog.Reads, scope.Reads)
+            ? null
+            : Bug(
+                resolver,
+                purchase,
+                $"no plan although the request's scope came from one (scope Touches {List(scope.Touches)}, Reads {List(scope.Reads)}; the " +
+                $"iap.json path's scope is Touches {List(catalog.Touches)}, Reads {List(catalog.Reads)})",
+                PurityFix);
     }
 
     /// <summary>

@@ -162,8 +162,24 @@ public sealed partial class CommandContextDouble : ICommandContext
 
     public IGameConfig Config => Inner.Config;
 
-    /// <summary>The runner's <see cref="ICommandContext.Scope"/>: the effective scope after <c>WithScope*</c>, else null.</summary>
-    public CommandScope? Scope => Inner.Scope;
+    /// <summary>
+    /// The runner's <see cref="ICommandContext.Scope"/>: the effective scope after <see cref="WithScope"/> / <see cref="WithScopeOf"/>, else
+    /// null. Reading it does not freeze the double (024 review r2), except while a <see cref="WithScopeOf"/> is not resolved yet: reading it
+    /// then resolves that scope, which freezes the double like its first context call (the resolver runs once, with the config set so far).
+    /// </summary>
+    public CommandScope? Scope
+    {
+        get
+        {
+            if (_inner is not null || _pendingScope is not null)
+            {
+                return Inner.Scope;
+            }
+
+            // Before the freeze: what the runner's context will expose, the effective descriptor's lists (null on the bound).
+            return _effective is { } effective ? new CommandScope(effective.Touches, effective.Reads) : null;
+        }
+    }
 
     public CommandContextDouble AsPlayer(string playerId)
     {

@@ -31,13 +31,19 @@ public sealed record IapPurchaseResult(IReadOnlyList<IapGrant> Granted)
 /// count and the <c>payment</c> record. A purchase whose grants do not fit is parked and committed with <c>PURCHASE_PARKED</c>: the money
 /// was taken, so the claim and the payment record commit too.
 /// </summary>
+/// <param name="scopeSettings">
+/// The settings the request's scope was built with (<see cref="IapPurchaseScope"/>; the module registers them with the self-granting
+/// resolver). Null = no read-only resolver reads, the settings of <c>new IapPurchaseScope(new IapPurchaseScopeSettings([]), resolver)</c>;
+/// a kit test with a read-only resolver passes the settings it gives the scope.
+/// </param>
 public sealed class IapPurchaseHandler(
     IapCatalog catalog,
     ResourceCatalog resources,
     IIapReporter? reporter = null,
     IIapGrantResolver? grantResolver = null,
     IapPurchaseSettings? settings = null,
-    IIapSelfGrantingResolver? selfGrantingResolver = null)
+    IIapSelfGrantingResolver? selfGrantingResolver = null,
+    IapPurchaseScopeSettings? scopeSettings = null)
     : ICommandHandler<IapPurchaseCommand, IapPurchaseResult>
 {
     public const string Operation = "iap.purchase";
@@ -48,6 +54,7 @@ public sealed class IapPurchaseHandler(
 
     private readonly IIapReporter _reporter = reporter ?? SilentIapReporter.Instance;
     private readonly IapAccountBinding _binding = settings?.AccountBinding ?? IapAccountBinding.Off;
+    private readonly IapPurchaseScopeSettings _scopeSettings = scopeSettings ?? new IapPurchaseScopeSettings([]);
 
     /// <summary>The descriptor without a grant resolver (no Reads).</summary>
     public static CommandDescriptor Descriptor { get; } = Reading([]);
@@ -93,6 +100,14 @@ public sealed class IapPurchaseHandler(
 
         // Slice 024 FR-041: the plan alone decides the path; a product the self-granting resolver plans never reads iap.json.
         var plan = selfGrantingResolver?.Plan(purchase.Store, purchase.ProductId, context.Config);
+        if (plan is null
+            && selfGrantingResolver is not null
+            && IapSelfGrant.PlanVanished(selfGrantingResolver, purchase, context.Scope, _scopeSettings) is { } impure)
+        {
+            // 024 review r2: the scope came from a plan this call did not repeat. INTERNAL: nothing commits, the claim stays free.
+            throw impure;
+        }
+
         var catalogGrants = plan is null ? catalog.Find(purchase.Store, purchase.ProductId) : null;
         if (plan is null && catalogGrants is null)
         {

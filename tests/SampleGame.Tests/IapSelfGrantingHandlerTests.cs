@@ -272,6 +272,42 @@ public sealed class IapSelfGrantingHandlerTests
         _probe.GrantCalls.ShouldBe(0);
     }
 
+    [Theory]
+    [InlineData("vanishing_pack")]
+    [InlineData("gems_100")]
+    public async Task No_plan_in_the_handler_for_a_scope_that_came_from_a_plan_is_a_programming_error(string productId)
+    {
+        // 024 review r2: the scope planned the product, the handler's second call answers null. Unknown to iap.json, this used to answer
+        // PRODUCT_NOT_CONFIGURED; in iap.json, it would grant the catalog's grants on the plan's scope.
+        _probe.NextPlans.Enqueue(new IapGrantPlan([EconomyAggregates.Wallet], [SampleGameAggregates.Progression]));
+        _probe.NextPlans.Enqueue(null);
+        var command = Valid("nv1", productId);
+        var context = Purchase(command);
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(async () => await Handler().HandleAsync(command, context));
+
+        ex.Message.ShouldBe(
+            $"IAP self-granting resolver {typeof(ProbeSelfGrantingResolver).FullName} returned no plan although the request's scope came from " +
+            $"one (scope Touches [wallet, iap], Reads [progression]; the iap.json path's scope is Touches [wallet, inventory, iap], Reads []) for 'google:{productId}'. Fix: Plan " +
+            "must be pure: answer from the store, the product id and the config only, the same on every call (it runs for the request's scope " +
+            "before the transaction and again in the handler) (FG-057).");
+        context.Claims.ShouldBeEmpty();
+        context.Writes.ShouldBeEmpty();
+        _probe.GrantCalls.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task No_plan_on_the_iap_json_scope_keeps_the_iap_json_answers_with_the_read_only_resolver_reads()
+    {
+        // The handler compares with the scope built from the same settings: the read-only resolver's reads are part of the iap.json scope.
+        var unknown = Valid("nv2", "nowhere");
+        (await Handler(readOnly: true).HandleAsync(unknown, Purchase(unknown, readOnly: true))).Error.ShouldBe(IapErrors.ProductNotConfigured);
+
+        var gems = Valid("nv3", "gems_100");
+        (await Handler(readOnly: true).HandleAsync(gems, Purchase(gems, readOnly: true))).IsOk.ShouldBeTrue();
+        _probe.GrantCalls.ShouldBe(0);
+    }
+
     [Fact]
     public async Task The_resolver_context_refuses_iap_a_second_claim_and_aggregates_outside_the_plan()
     {
@@ -385,5 +421,6 @@ public sealed class IapSelfGrantingHandlerTests
             _reporter,
             grantResolver: readOnly ? new StageGrantResolver(_readOnly) : null,
             settings: new IapPurchaseSettings(binding),
-            selfGrantingResolver: new ProbeSelfGrantingResolver(_probe, Resources));
+            selfGrantingResolver: new ProbeSelfGrantingResolver(_probe, Resources),
+            scopeSettings: new IapPurchaseScopeSettings(readOnly ? [SampleGameAggregates.Progression] : []));
 }

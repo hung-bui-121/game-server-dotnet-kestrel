@@ -190,6 +190,30 @@ public sealed class IapSelfGrantingHttpTests
         host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, "extref::iap_google::np-1")).ShouldBeNull();
     }
 
+    [Fact]
+    public async Task A_resolver_whose_plan_vanishes_in_the_handler_is_internal_not_product_not_configured()
+    {
+        // 024 review r2 on the runner: the request's scope plans a product iap.json does not know, the handler's second call answers null.
+        var probe = new SelfGrantProbe();
+        await using var host = await StartProbeAsync(TestStoreKind.InMemory, probe);
+        var (player, _) = await host.NewPlayerAsync();
+        probe.NextPlans.Enqueue(new IapGrantPlan([EconomyAggregates.Wallet], [SampleGameAggregates.Progression]));
+        probe.NextPlans.Enqueue(null);
+
+        var broken = await player.PostAsync(
+            IapModule.PurchaseRoute, new IapWire.IapPurchaseRequest { Store = "google", ProductId = "vanishing_pack", ReceiptPayload = "valid:nv-1" });
+
+        broken.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        (await broken.ReadErrorAsync()).Code.ShouldBe("INTERNAL");
+        host.LogEntries.ShouldContain(e => (e.Message + " " + e.Exception).Contains(
+            "returned no plan although the request's scope came from one (scope Touches [wallet, iap], Reads [progression]; the iap.json " +
+            "path's scope is Touches [wallet, inventory, iap], Reads []) for 'google:vanishing_pack'. Fix: Plan must be pure",
+            StringComparison.Ordinal));
+        host.LogEntries.ShouldNotContain(e => e.Message.Contains("PRODUCT_NOT_CONFIGURED", StringComparison.Ordinal), "no misleading product line");
+        probe.GrantCalls.ShouldBe(0);
+        host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, "extref::iap_google::nv-1")).ShouldBeNull();
+    }
+
     [Theory]
     [InlineData(TestStoreKind.InMemory)]
     [InlineData(TestStoreKind.File)]
