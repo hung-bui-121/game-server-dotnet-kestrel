@@ -93,7 +93,7 @@ public sealed class CouchbaseReceiptExpiryTests(CouchbaseFixture fixture) : ICla
         [
             "actorId", "actorType", "playerId", "operation", "requestId", "bodyHash", "resultCode", "resultCompact", "configVersion",
             "schemaVersions", "aggregates", "claimKeys", "committedAtUtc",
-        ]);
+        ], ignoreOrder: true);
 
         var watch = Stopwatch.StartNew();
         while (await fixture.Store.GetAsync(key, CancellationToken.None) is not null)

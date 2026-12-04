@@ -75,12 +75,16 @@ public sealed class CouchbaseAnalyticsTests(CouchbaseGameFixture fixture) : ICla
         (await SweepAsync(b)).ShouldBeGreaterThanOrEqualTo(1);
 
         var record = RecordOf(sinkB, purchase.ReceiptId);
-        var entry = pending["outbox"]!.AsArray().Single(e => e!["kind"]!.GetValue<string>() == "analytics")!;
+        // Since slice 019 the ledger is an analytics stream too: the ledger entries come first, then the payment entry.
+        var entry = pending["outbox"]!.AsArray()
+            .Single(e => e!["kind"]!.GetValue<string>() == "analytics" && e["payload"]!["event"]!.GetValue<string>() == "payment")!;
         record["eventId"]!.GetValue<string>().ShouldBe(AnalyticsEventIds.ForOutboxEntry(entry["entryId"]!.GetValue<string>(), pending["committedAtUtc"]!.GetValue<string>()));
         record["chargeTimeUtc"]!.GetValue<string>().ShouldBe(pending["committedAtUtc"]!.GetValue<string>());
         record["transactionID"]!.GetValue<string>().ShouldBe(entry["payload"]!["fields"]!["transactionID"]!.GetValue<string>());
         record["userID"]!.GetValue<string>().ShouldBe(player.PlayerId);
-        (await ReceiptAsync(purchase.ReceiptId))["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
+
+        // Slice 019 FR-003: the finished receipt keeps no relay field.
+        (await ReceiptAsync(purchase.ReceiptId)).ContainsKey("outboxPending").ShouldBeFalse();
     }
 
     [Fact]
@@ -122,8 +126,8 @@ public sealed class CouchbaseAnalyticsTests(CouchbaseGameFixture fixture) : ICla
         (await SweepAsync(host)).ShouldBeGreaterThanOrEqualTo(1);
         RecordOf(sink, purchase.ReceiptId)["transactionID"]!.GetValue<string>().ShouldStartWith("google:GPA.");
         var relayed = await ReceiptAsync(purchase.ReceiptId);
-        relayed["outboxPending"]!.GetValue<bool>().ShouldBeFalse();
-        relayed["outboxDeadLetter"]!.GetValue<bool>().ShouldBeFalse();
+        relayed.ContainsKey("outboxPending").ShouldBeFalse();
+        relayed.ContainsKey("outboxDeadLetter").ShouldBeFalse();
     }
 
     [Fact]

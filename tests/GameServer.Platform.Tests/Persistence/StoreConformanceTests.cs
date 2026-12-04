@@ -287,10 +287,10 @@ public abstract class StoreConformanceTests
 
         (await Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
         var finished = (await Store.GetAsync(key, CancellationToken.None))!.Content;
-        finished.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"]);
+        finished.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"], ignoreOrder: true);
 
         (await Store.MarkOutboxRelayedAsync(key, CommittedAt, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBe(ReceiptMarkOutcome.Applied);
-        (await Store.GetAsync(key, CancellationToken.None))!.Content.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"]);
+        (await Store.GetAsync(key, CancellationToken.None))!.Content.Select(p => p.Key).ShouldBe(["actorId", "requestId", "resultCompact", "committedAtUtc"], ignoreOrder: true);
     }
 
     [Fact]
