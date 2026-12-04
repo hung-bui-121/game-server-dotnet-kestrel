@@ -147,7 +147,9 @@ Suy giảm chỉ giữ cho các section khác và login chạy trong khoảng de
 
 Entry `{entryId = <receiptId>:<index>, kind, payload}` trong receipt. Relay inline sau commit (best effort) +
 sweeper mỗi 30 s ±20 % cho receipt pending cũ hơn 10 s (partial index `ix_receipts_outbox_pending`). Consumer
-idempotent theo `entryId`; projection mặc định Insert-if-absent `<kind>::<entryId>`. Relay thất bại → backoff
+idempotent theo `entryId`; projection mặc định Insert-if-absent `<kind>::<entryId>`. Các entry của một receipt được giao
+đồng thời và không theo thứ tự (gate G9); một consumer có thể bị gọi đồng thời, kể cả cho cùng một entry (relay inline +
+sweeper). Relay thất bại → backoff
 `30 s × 2^(n-1)` (tối đa 1 h) theo `outboxNextAttemptAtUtc`; sau 10 lần → `outboxDeadLetter = true`, ra khỏi hàng
 đợi, metric `outbox_dead_letter_total` (cần vận hành xử lý). Kind không có consumer tính là thất bại. Slice 019: **mọi** receipt
 (kể cả không có entry) commit với `outboxPending = true`; relay giao hết thì một mutation CAS bỏ `outbox` + các field relay và

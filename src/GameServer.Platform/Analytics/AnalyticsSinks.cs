@@ -9,10 +9,10 @@ public interface IAnalyticsSink
     string Name { get; }
 
     /// <summary>
-    /// Writes the batch in order and returns once every record is handed to the destination (file: written and flushed to
-    /// the OS, to disk when the batch holds a <see cref="AnalyticsRecord.Guaranteed"/> record). Throws on any failure; the
-    /// whole batch then counts as failed for this sink, and an outbox delivery in it is not acknowledged (ack rule: a payment
-    /// is acknowledged only when every sink returned).
+    /// Writes the batch in order and returns once every record is handed to the destination (file: one file per event type,
+    /// each written and flushed to the OS; a file that received a <see cref="AnalyticsRecord.Guaranteed"/> record in this batch
+    /// is flushed to disk, the others are not). Throws on any failure; the whole batch then counts as failed for this sink, and
+    /// an outbox delivery in it is not acknowledged (ack rule: an outbox record is acknowledged only when every sink returned).
     /// </summary>
     ValueTask WriteAsync(IReadOnlyList<AnalyticsRecord> batch, CancellationToken cancellationToken);
 }
@@ -21,9 +21,9 @@ public interface IAnalyticsSink
 public sealed record AnalyticsRecord(string Event, string EventId, ReadOnlyMemory<byte> Json)
 {
     /// <summary>
-    /// An outbox delivery (payment, at least once): its receipt is acknowledged once every sink returned, so a sink that
-    /// buffers should make a batch holding such a record durable before returning (file sink: flushed to disk). Best-effort
-    /// records (login) are false. Set by the pipeline.
+    /// An outbox delivery (at least once: <c>payment</c>, <c>ledger</c>, <c>dev_command</c>, a game's own events): its receipt is
+    /// acknowledged once every sink returned, so a sink that buffers should make such a record durable before returning (file
+    /// sink: the file it went to is flushed to disk). Best-effort records (login) are false. Set by the pipeline.
     /// </summary>
     public bool Guaranteed { get; init; }
 }

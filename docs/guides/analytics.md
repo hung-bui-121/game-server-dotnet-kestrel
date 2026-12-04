@@ -200,7 +200,9 @@ là một `fsync` trên đường ack inline của mọi command có entry analy
 đo trên máy dev +58 ms p95 (SC-004 sửa 2026-10-31 cho phép ≤ 100 ms cho purchase); trên **ổ cứng HDD** một `fsync` tốn
 20–300 ms, nên `GameServer:Analytics:Directory` phải nằm trên SSD / block volume (gate G9 v0.8.0: thư mục trên HDD đưa
 buy/end lên ~1 s, trên NVMe bằng `v0.7.0`). Các entry analytics của một receipt được giao cùng lúc, nên chung một batch và
-một `fsync`. Đổi một dòng trong `AnalyticsFileSink.WriteAsync` (`Flush(flushToDisk: durable)` → `false`) bỏ chi phí đó
+một lần flush xuống đĩa cho mỗi file event mà receipt chạm tới (mỗi loại event một file): buy/end một; purchase `ledger` +
+`payment` = hai (tuần tự dưới lock của sink); dev command có đổi resource `dev_command` + `ledger` = hai — tất cả trong một
+`DeliveryTimeoutMs`. Đổi một dòng trong `AnalyticsFileSink.WriteAsync` (`Flush(flushToDisk: durable)` → `false`) bỏ chi phí đó
 nhưng **đánh đổi độ bền khi node crash/mất điện**: dòng đã ack có thể mất trong cửa sổ ghi trễ của OS và không bao giờ được
 giao lại.
 

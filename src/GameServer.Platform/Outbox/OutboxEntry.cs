@@ -16,7 +16,8 @@ public sealed record OutboxDelivery(
 
 /// <summary>
 /// Moves outbox entries of one kind to their destination. Must be idempotent by <see cref="OutboxEntry.EntryId"/>
-/// because delivery is at-least-once (inline relay + sweeper).
+/// because delivery is at-least-once (inline relay + sweeper). Entries of one receipt are handed over concurrently and in no
+/// order; a consumer may be called concurrently, also for the same entry (inline relay + sweeper).
 /// </summary>
 public interface IOutboxConsumer
 {
