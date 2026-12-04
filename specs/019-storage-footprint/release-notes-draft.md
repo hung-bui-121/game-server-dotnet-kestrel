@@ -314,11 +314,11 @@ check like 016 T078); the first-consumer checklist below is written from the spe
      with it).
    - Give an expiry to the receipts relayed before the upgrade (below).
 
-**Optional statement — receipts relayed before the upgrade (UNTESTED on Couchbase; no cluster on the implementing machine).**
+**Optional statement — receipts relayed before the upgrade** (verified on Couchbase EE 7.6.13 in gate G10, 2026-12-04).
 A `v0.7.0` receipt the relay had already finished has `outboxPending = false` and no expiry; 019 never touches it again, so it
 stays until the purge of its player. Pending `v0.7.0` receipts need nothing: the 019 relay finishes them and sets their expiry.
 The statement below sets `committedAt + 25 h` (or 60 s from now when that is already past) on finished, non-dead-letter
-receipts without an expiry; it filters on `playerId` so it can use `ix_receipts_player`. It works in batches of 10 000 so one
+receipts without an expiry; it filters on `playerId` so it can use a player index (the planner picks `ix_receipts_player_ref`). It works in batches of 10 000 so one
 statement never holds the whole collection: run it again until its `mutationCount` is 0 (a receipt it changed no longer has
 `expiration = 0`, so every run takes the next batch). Try it on a copy first, check the count with the `SELECT` form, and
 adjust `90000` (seconds) when `ReceiptRetentionHours` is not 25:
@@ -341,9 +341,10 @@ WHERE r.playerId IS NOT MISSING AND r.outboxPending = false
   AND IFMISSINGORNULL(r.outboxDeadLetter, false) = false AND META(r).expiration = 0;
 ```
 
-The expiration is an absolute Unix time in seconds (any value above 30 days in seconds is read as absolute). Not verified:
-that `UPDATE … SET META().expiration` is accepted on the deployed Couchbase version and edition, and the plan's use of
-`ix_receipts_player`.
+The expiration is an absolute Unix time in seconds (any value above 30 days in seconds is read as absolute). Gate G10
+(EE 7.6.13, 17 098 `v0.7.0` receipts): accepted; two batches (10 000 + 7 066), then `mutationCount` 0; the expiry is
+`committedAt + 25 h`. On error 5600 "Query node has run out of memory" lower the `LIMIT` (e.g. 1 000) or raise the query node
+quota (`queryNodeQuota`), then run it again: the statement is safe to repeat.
 
 ## zh-pvp-server migration checklist (after the round tag)
 

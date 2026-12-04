@@ -12,7 +12,9 @@ setting Couchbase, quyền RBAC và lệnh `--provision`: `docs/guides/environme
 ## 1. Chuẩn bị (một lần)
 
 1. Couchbase Server Enterprise 7.6.x (bản dev/test miễn phí; Windows 10/11 hoặc Linux/WSL2). Bật service **Data, Query,
-   Index**.
+   Index**. Không dùng bản Community: nó chỉ có role `admin`, `bucket_full_access`, `ro_admin` nên các test RBAC (user chỉ-dữ-liệu,
+   user provisioner) không chạy được. Nên nâng index quota lên ≥ 2 GB (512 MB mặc định làm bộ integration timeout khi nhiều class
+   cùng build index).
 2. Hai bucket, **replicas = 0** (một node không đáp ứng được `Majority` khi replicas ≥ 1):
    `gameserver-it` (integration test, mỗi lần chạy tạo scope riêng rồi xoá) và `gameserver-dev` (SampleHost).
 3. Mật khẩu Administrator đặt trong biến môi trường **user** `COUCHBASE_PW` — không ghi vào appsettings hay script
@@ -56,6 +58,11 @@ chạy khi không có lần test nào đang chạy (scope của lần chạy đa
 ./tools/local/start-hosts.ps1 -Count 2          # http://localhost:5080/, http://localhost:5081/ — instance a, b
 ./tools/local/stop-hosts.ps1
 ```
+
+- Thư mục analytics (`GameServer:Analytics:Directory`) phải nằm trên SSD: ledger, `dev_command` và payment được ghi xuống đĩa
+  (fsync) trước khi command trả lời. Trên HDD mỗi lần fsync tốn 20–300 ms (gate G9 v0.8.0). Repo nằm trên HDD thì đặt
+  `$env:GameServer__Analytics__Directory="$env:TEMP\gameserver-local-analytics"` trước khi chạy script.
+- Mở PowerShell mới sau khi đổi `COUCHBASE_PW` ở scope user (script đọc biến của process trước, rồi mới tới user).
 
 - Mỗi host chạy flavor `Dev` (script đặt `ASPNETCORE_ENVIRONMENT=Dev` rồi khôi phục giá trị cũ khi xong); các biến
   `GameServer__Store`, `Couchbase__*` và `--urls` của script vẫn ghi đè `appsettings.Dev.json`.
