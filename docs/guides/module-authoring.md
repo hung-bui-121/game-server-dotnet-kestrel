@@ -615,6 +615,10 @@ public async Task Save_replaces_the_note_and_the_runner_would_commit_it()
   giới hạn resultCompact **và kích thước receipt** (`ReceiptMaxBytes`, đo bằng receipt builder của runner từ actor, request id,
   receipt id, config, `At`, revision đã seed, claim và outbox; chỉnh giới hạn bằng `WithCommandSettings`): consumer guide
   §13.4. `Writes` bỏ qua `Set` không đổi state.
+- Command có scope (`ScopedBy`, slice 024): `WithScope(new CommandScope(touches, reads))` hoặc `WithScopeOf(resolver, request)`
+  (resolve khi double "đóng băng", với config của `WithConfig`). Không gọi một trong hai thì double chạy trên **bound**
+  (`BoundDescriptor` = `Descriptor`), runner thì sẽ thu hẹp. Có scope: `Get`/`Set` ngoài scope ném message DAT-11/DAT-09 của runner,
+  `CheckCommit`/`PreviewCommit` theo Touches hiệu lực; scope ngoài bound ném `InvalidOperationException` với đúng dòng của runner.
 - Host test: `TestHost.StartAsync(modules: b => b.AddModule<IdentityModule>().AddModule<MyModule>())` (mặc định chỉ
   Identity, config rỗng; tham số `config:` nhận một `IGameConfig`, ví dụ `TestGameConfig.FromJson(...)`, thay cho config trên
   đĩa); flavor thật của host game: `new LocalFlavorFactory<Program>()` (thư mục tạm riêng, xoá khi dispose). Startup lỗi →

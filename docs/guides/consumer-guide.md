@@ -469,6 +469,19 @@ loader itself, same `ConfigVersion`).
 An account initializer has its own double, `CommandContextDouble.ForAccountInitializer(name, modules…)` with
 `CheckAccountCreation()` and `PreviewAccountCreation()` (section 13.2).
 
+**A scoped command (slice 024).** A command registered with `.ScopedBy<TScope>()` loads only the aggregates its request needs (PCR
+platform §2). The double has no DI to build the scope resolver, so without a scope it runs on the bound (`Descriptor` =
+`BoundDescriptor`, the registration's descriptor) — the runner would narrow it. Give it the request's scope:
+
+- `WithScope(new CommandScope(Touches: [...], Reads: [...]))` — checked at once with the runner's rule; a scope outside the bound
+  throws `InvalidOperationException` with the runner's line (`Command {op} scope from {type} is outside its declared bound: … Fix: …`).
+- `WithScopeOf(resolver, request)` — the resolver runs when the double freezes (its first context call), with the config set by
+  `WithConfig` at that time, exactly once (as the runner runs it once per execution); `IapPurchaseScope` is public for this.
+
+Then `Get`/`Set` outside the scope throw the runner's DAT-11/DAT-09 messages (they name the scope and the bound), a `Seed` of an
+aggregate outside the scope is not loaded, and `Descriptor`, `CheckCommit`, `PreviewCommit` and `ReceiptBytes` follow the scope's
+Touches (receipt parity with the host: `CommandContextDoubleScopeTests`). An account initializer double has no scope.
+
 ### 5.2 The game host on its real local flavor — `LocalFlavorFactory<Program>`
 
 `LocalFlavorFactory<TEntryPoint>` is a `WebApplicationFactory` that runs the host with its own `appsettings.Local.json`

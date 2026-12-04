@@ -36,6 +36,8 @@ public sealed partial class CommandContextDouble : ICommandContext
     private static readonly DateTimeOffset DefaultNow = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private readonly ModuleRegistry _registry;
+
+    /// <summary>The registration's descriptor (the command's bound, slice 024); for an account initializer the creation's descriptor.</summary>
     private readonly CommandDescriptor _descriptor;
 
     /// <summary>The command of <see cref="Create"/>; null for an account initializer.</summary>
@@ -55,6 +57,12 @@ public sealed partial class CommandContextDouble : ICommandContext
     private string? _receiptId;
     private CommandSettings _commands = new();
     private Dictionary<string, LoadedAggregate>? _loaded;
+
+    /// <summary>The request scope's effective descriptor (<see cref="WithScope"/>, or <see cref="WithScopeOf"/> at freeze); null = the bound.</summary>
+    private CommandDescriptor? _effective;
+
+    /// <summary>A scope resolver and request of <see cref="WithScopeOf"/>, resolved with the configured config when the double freezes.</summary>
+    private (Func<IGameConfig, CommandScope> Resolve, Type ResolverType)? _pendingScope;
     private CommandContext? _inner;
     private InitializerContext? _view;
 
@@ -107,8 +115,19 @@ public sealed partial class CommandContextDouble : ICommandContext
         return new CommandContextDouble(registry, registration, aggregates);
     }
 
-    /// <summary>The command's descriptor; for an account initializer, operation <c>identity.create_account</c> over its touches.</summary>
-    public CommandDescriptor Descriptor => _descriptor;
+    /// <summary>
+    /// The descriptor the runner would run this request on: the request scope's effective descriptor after <see cref="WithScope"/> (or
+    /// <see cref="WithScopeOf"/>, once the double froze), otherwise the command's descriptor (its bound, <see cref="BoundDescriptor"/>). For
+    /// an account initializer, operation <c>identity.create_account</c> over its touches. <see cref="CheckCommit(ICommandOutcome)"/>,
+    /// <see cref="PreviewCommit(ICommandOutcome)"/>, the receipt measure and <see cref="ReceiptId"/> follow it.
+    /// </summary>
+    public CommandDescriptor Descriptor => _effective ?? _descriptor;
+
+    /// <summary>
+    /// The registration's descriptor: the command's bound (slice 024). Equals <see cref="Descriptor"/> unless a scope was set. A double of
+    /// a scoped command without <see cref="WithScope"/> / <see cref="WithScopeOf"/> runs on the bound (the runner would narrow it).
+    /// </summary>
+    public CommandDescriptor BoundDescriptor => _descriptor;
 
     /// <summary>The configured receipt id, else <c>ReceiptIds.Compute(actorId, playerId, operation, requestId)</c> like the runner.</summary>
     public string ReceiptId =>
@@ -193,7 +212,43 @@ public sealed partial class CommandContextDouble : ICommandContext
         return Configure(() => _commands = commands);
     }
 
-    /// <summary>Existing state of an aggregate of Touches ∪ Reads (rev 1); the state must be of the aggregate's state type.</summary>
+    /// <summary>
+    /// The request scope of a scoped command (slice 024 FR-015), checked with the runner's rule against the command's bound: the double
+    /// then loads only the scope's aggregates, so <c>Get</c>/<c>Set</c> outside it throw the runner's DAT-11/DAT-09 messages (naming the
+    /// scope and the bound), and <see cref="Descriptor"/>, <c>CheckCommit</c> and <c>PreviewCommit</c> follow the scope's Touches.
+    /// Throws <see cref="InvalidOperationException"/> with the runner's line for a scope outside the bound (the line names the command's
+    /// scope resolver, or <see cref="CommandScope"/> for an unscoped registration). Replaces an earlier scope.
+    /// </summary>
+    public CommandContextDouble WithScope(CommandScope scope)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return Configure(() =>
+        {
+            _effective = ApplyScope(scope, _registration?.ScopeResolverType ?? typeof(CommandScope));
+            _pendingScope = null;
+        });
+    }
+
+    /// <summary>
+    /// <see cref="WithScope"/> with the scope <paramref name="resolver"/> returns for <paramref name="request"/> (slice 024 FR-016),
+    /// resolved when the double freezes (its first context call) with the double's config at that time, as the runner calls it once
+    /// per execution. An exception of the resolver is thrown by that first call. Replaces an earlier scope.
+    /// </summary>
+    public CommandContextDouble WithScopeOf<TRequest>(ICommandScopeResolver<TRequest> resolver, TRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(resolver);
+        _ = RegistrationForScope();
+        return Configure(() =>
+        {
+            _pendingScope = (config => resolver.Resolve(request, config), resolver.GetType());
+            _effective = null;
+        });
+    }
+
+    /// <summary>
+    /// Existing state of an aggregate of Touches ∪ Reads (rev 1); the state must be of the aggregate's state type. With a request scope,
+    /// a seeded aggregate outside the scope is not loaded (the runner would not read it).
+    /// </summary>
     public CommandContextDouble Seed<TState>(string aggregateId, TState state)
         where TState : class => Seed(aggregateId, state, SeededRev, nameof(state));
 
@@ -369,6 +424,12 @@ public sealed partial class CommandContextDouble : ICommandContext
         var registration = _registration ?? throw new InvalidOperationException(
             $"The double of account initializer '{_initializer!.Registration.Name}' previews with PreviewAccountCreation() and checks with " +
             "CheckAccountCreation(), not PreviewCommit or CheckCommit.");
+        if (_pendingScope is not null)
+        {
+            // A scope of WithScopeOf is resolved when the double freezes: measure on it even if the handler made no context call.
+            _ = Inner;
+        }
+
         if (!outcome.IsOk)
         {
             return CommitPreview.Rejected;
@@ -451,7 +512,14 @@ public sealed partial class CommandContextDouble : ICommandContext
     private OutboxEntry DevCommandEntry()
     {
         var scratch = new CommandContext(
-            _actor, _now, _config, new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal), Descriptor, new DetachedTransaction(_seededClaims), ReceiptId);
+            _actor,
+            _now,
+            _config,
+            new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal),
+            Descriptor,
+            new DetachedTransaction(_seededClaims),
+            ReceiptId,
+            bound: _descriptor);
         scratch.AddAnalyticsEvent(
             DevCommandAnalytics.DevCommand,
             DevCommandAnalytics.Fields(Descriptor.Operation, _actor.ActorType, _actor.ActorId, _actor.PlayerId ?? string.Empty));
@@ -465,14 +533,23 @@ public sealed partial class CommandContextDouble : ICommandContext
     {
         var playerId = _actor.PlayerId
             ?? throw new InvalidOperationException($"The actor {_actor.ActorId} of '{Descriptor.Operation}' has no target player.");
-        var loaded = new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal);
-        foreach (var (aggregateId, aggregate) in _aggregates)
+        if (_pendingScope is { } pending)
         {
+            // Slice 024 FR-016: resolved once, at freeze, with the configured config (the runner resolves once per execution).
+            _effective = ApplyScope(pending.Resolve(_config), pending.ResolverType);
+            _pendingScope = null;
+        }
+
+        // The runner loads Touches ∪ Reads of the effective descriptor in that order (the bound's order for a scope).
+        var loaded = new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal);
+        foreach (var aggregateId in Descriptor.Touches.Concat(Descriptor.Reads).Distinct(StringComparer.Ordinal))
+        {
+            var aggregate = _aggregates[aggregateId];
             loaded[aggregateId] = _seeds.TryGetValue(aggregateId, out var seeded) ? Existing(aggregate, playerId, seeded.State, seeded.Rev) : Missing(aggregate, playerId);
         }
 
         _loaded = loaded;
-        var inner = new CommandContext(_actor, _now, _config, loaded, Descriptor, new DetachedTransaction(_seededClaims), ReceiptId);
+        var inner = new CommandContext(_actor, _now, _config, loaded, Descriptor, new DetachedTransaction(_seededClaims), ReceiptId, bound: _descriptor);
         if (_initializer is not null)
         {
             _view = new InitializerContext(inner, _initializer.Registration, new Dictionary<string, string>(StringComparer.Ordinal));
@@ -505,6 +582,19 @@ public sealed partial class CommandContextDouble : ICommandContext
         var state = AggregateDocumentSerializer.DeserializeState(json, aggregate);
         return new LoadedAggregate(aggregate, playerId, document, rev, aggregate.SchemaVersion, false, state, json);
     }
+
+    /// <summary>The runner's scope rule (slice 024 FR-004): the effective descriptor, or the runner's line as an exception.</summary>
+    private CommandDescriptor ApplyScope(CommandScope? scope, Type resolverType)
+    {
+        _ = RegistrationForScope();
+        return CommandScopes.TryApply(_descriptor, scope, out var problem)
+            ?? throw new InvalidOperationException(CommandScopes.Violation(_descriptor.Operation, resolverType, problem!));
+    }
+
+    /// <summary>Only a command has a request scope; an account initializer runs on its touches.</summary>
+    private CommandRegistration RegistrationForScope() =>
+        _registration ?? throw new InvalidOperationException(
+            $"The double of account initializer '{_initializer!.Registration.Name}' has no request scope: WithScope and WithScopeOf are for commands.");
 
     private CommandContextDouble Configure(Action change)
     {

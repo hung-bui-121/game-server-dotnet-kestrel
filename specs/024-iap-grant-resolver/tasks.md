@@ -120,7 +120,7 @@ Architecture tests green; T002/T003 goldens unchanged.
 
 ## Phase 2 — Test kit (US5, FR-015..FR-019)
 
-- [ ] T020 `CommandContextDouble.WithScope(CommandScope)` and `WithScopeOf<TRequest>(ICommandScopeResolver<TRequest>, TRequest)`
+- [x] T020 `CommandContextDouble.WithScope(CommandScope)` and `WithScopeOf<TRequest>(ICommandScopeResolver<TRequest>, TRequest)`
   (configure-phase, `Configure` guard `CommandContextDouble.cs:509-519`); at freeze (`CreateInner` `:464-482`) resolve the scope with
   the double's config, apply `CommandScopes.Apply` (violation → `InvalidOperationException` with the runner's line), rebuild the
   aggregate map to the scope, keep the effective descriptor in `Descriptor` and add `BoundDescriptor`; pass the bound to the inner
@@ -130,11 +130,26 @@ Architecture tests green; T002/T003 goldens unchanged.
   `CheckCommit` / `PreviewCommit` list only effective Touches; a scope violation message equals the runner's line; a double without
   `WithScope*` equals 023 behaviour (existing kit tests green unchanged); `WithScopeOf` after `WithConfig` uses that config. Effort M.
   Depends on T013.
-- [ ] T021 Receipt parity of a scoped command (FR-017): `ReceiptParityTests` gains
+  — `CommandContextDouble`: `WithScope(scope)` (applied at once with `CommandScopes.TryApply`; violation → `InvalidOperationException`
+  with the runner's line, naming the registration's scope resolver or `CommandScope` for an unscoped one), `WithScopeOf(resolver,
+  request)` (resolved in `CreateInner` at freeze with the configured config; `PreviewCommit` freezes first when a scope is pending),
+  `Descriptor` = effective, new `BoundDescriptor`; the loaded map is built from the effective Touches ∪ Reads (a seed outside the scope
+  is not loaded); the inner context and the `dev_command` scratch context get `bound:`; account-initializer doubles refuse a scope. No
+  kit allow-list change: `CommandScopes` is public (T011 deviation). Tests
+  `tests/GameServer.Platform.Web.Tests/CommandContextDoubleScopeTests.cs` + `KitScopeModule.cs` (the kit tests of this repository live
+  in Platform.Web.Tests): bound without scope, DAT-11/DAT-09 texts, runner line, `WithScopeOf` at freeze + effective Touches in
+  preview/check, config set after `WithScopeOf` is the one used, configure after freeze / initializer refused. Existing kit tests green
+  unchanged.
+- [x] T021 Receipt parity of a scoped command (FR-017): `ReceiptParityTests` gains
   `A_scoped_command_receipt_measures_the_same_in_the_host_and_the_double` (host with the T014 test module, double with the same scope).
   Done when: 0 bytes difference; existing parity tests green. Effort S. Depends on T020.
-- [ ] T022 Docs (FR-019): consumer guide §5 (kit: `WithScope` / `WithScopeOf`, `BoundDescriptor`), module-authoring §8. Done when: both
+  — `CommandContextDoubleScopeTests.A_scoped_command_receipt_measures_the_same_in_the_host_and_the_double` (in the scope test class,
+  next to the kit tests, not in `ReceiptParityTests`): host loads `kitscope_coins` + `kitscope_level` (schemaVersions), the double with
+  `WithScopeOf` measures 0 bytes difference. Existing parity tests green.
+- [x] T022 Docs (FR-019): consumer guide §5 (kit: `WithScope` / `WithScopeOf`, `BoundDescriptor`), module-authoring §8. Done when: both
   name the two methods and say "without them the double uses the bound". Effort S. Depends on T020.
+  — Consumer guide §5.1 paragraph "A scoped command (slice 024)" (`WithScope`, `WithScopeOf`, `BoundDescriptor`, "without them the
+  double runs on the bound"); module-authoring §8 bullet.
 
 Checkpoint 2: commit `feat(testkit): scoped command doubles (024)`; TestKit, Platform.Web, Architecture tests green.
 
