@@ -58,3 +58,14 @@ holds 017 + 018 (GM) without a tag: the round's tag carries them too.
 - `docs/releases/v0.8.0.md` drafted (`15fa573`): 59 BC rows, 23-step zh-pvp checklist (client first → server → deploy/provision → after), gate G1–G22. Consumer guide header restamped to v0.8.0.
 - **Waiting on owner:** Couchbase install → run gate (Couchbase parts of G1–G22). Docker / real Google-Apple / Unity Editor items need another machine or are recorded as unverified — owner decides.
 - Round close (after gate): bump version 0.7.0→0.8.0 (`Directory.Build.props`, Unity `package.json`, 3 gm-console packages; `VersionTests`), fix `git checkout v0.7.0`/UPM `#v0.7.0` lines, restamp remaining "unreleased" pages, merge `023-iap` into `main`, annotated tag `v0.8.0`, ask before push, tell the game session to bump (game `UPGRADE.md` §2).
+
+## Gate run 2026-12-04 (Couchbase EE 7.6.13 local, single node)
+
+- Owner installed CE 8.0.2 first (CE lacks fine-grained RBAC roles → reinstalled EE 7.6.13). Buckets `gameserver-it`, `gameserver-dev` (replicas 0, 1536 MB) created by me; index quota raised 512→2048 MB; `queryNodeQuota` raised 512→4096 MB (G10 hit error 5600 with the node memory counter stuck at the 400 MiB cap).
+- Session gotcha: the PROCESS env `COUCHBASE_PW` of the session was stale (owner fixed the USER value later) → always reload from User scope before `start-hosts.ps1`.
+- G1: first run 20 fail = 17 environment (index-catalog/query timeouts under load, pass on rerun) + 3 test bugs (JSON key order on Couchbase; analytics tests not updated for 019 receipt stripping / ledger outbox entry) fixed `93a2b61`.
+- Baseline `v0.7.0` (worktree `../gs-v070`) LoadTest burst on this machine: commands p50/p95/p99 6.4/10.6/13.0 ms.
+- G18 PASS (pa_iap created, ledger reported unused, second run 0 created). Release-note fix needed: G18 command must use `--launch-profile dev-couchbase` (plain `dotnet run` picks profile `local` = File store).
+- G10 PASS: 17 098 v0.7.0 receipts got expiry in 2 batches (10000 + 7066), plan uses `ix_receipts_player_ref` (doc says `ix_receipts_player`). Doc: on error 5600 lower LIMIT / raise query node quota.
+- **G9 FAIL → regression**: 023 burst commands p95 1026 ms (buy/end ~1000 ms flat, login ~512 ms, start 5 ms). ACC-06 PASS, verify 20/20. code-implementer investigating (suspect awaited inline relay since 019).
+- Still to run: G9 rerun after fix, G11, G19, G15/G16, G2 (full suite incl. Couchbase IT), G7/G8 checks from G1 output.
