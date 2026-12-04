@@ -9,20 +9,30 @@ sequential. Each phase ends with a commit and a green run of the projects it tou
 
 ## Phase 0 — Baseline and pins (before any production change)
 
-- [ ] T001 Record the baseline on `d1b38f5` (+ this spec commit): `--no-incremental` Release build 0 warnings; full suite totals on
+- [x] T001 Record the baseline on `d1b38f5` (+ this spec commit): `--no-incremental` Release build 0 warnings; full suite totals on
   in-memory and File (023 end: 3 700 / 3 567 passed / 133 skipped, then gate fixes `93a2b61`, `0d0fa41`, `24a9374`). Done when:
   numbers written under this task. Effort S.
-- [ ] T002 Golden pin of an unscoped command (FR-012, SC-001), `tests/GameServer.Platform.Tests/Commands/CommandReceiptGoldenTests.cs`:
+  — `db90558` (worktree `../gs-024-base`): build 0 warnings / 0 errors; in-memory 3710 / 3577 passed / 133 skipped / 0 failed; File 3710
+  / 3576 / 133 / **1 failed** (`TelemetryTests.A_command_is_one_trace_from_http_to_the_runner_with_the_request_id`, a timing test under
+  the full parallel run: the class passed 3 of 3 runs alone on File).
+- [x] T002 Golden pin of an unscoped command (FR-012, SC-001), `tests/GameServer.Platform.Tests/Commands/CommandReceiptGoldenTests.cs`:
   a test module command with Touches 2, Reads 1, one claim, one analytics entry and a committed business code, run through
   `CommandRunner` on the in-memory store wrapped in `tests/GameServer.Platform.Tests/Infrastructure/RecordingStore.cs`, fixed clock,
   actor, player and request id. Assert (a) the stored `rcpt::` JSON equals the fixture `Fixtures/receipt-golden-unscoped.json`
   byte-for-byte, (b) the ordered keys of the transaction's `GetManyAsync` equal `Fixtures/receipt-golden-unscoped.keys.txt`. Fixtures
   generated **at this commit** (023 runner) with `UPDATE_GOLDEN=1` and committed. Done when: green on unmodified code; the fixture
   files are in the commit; a deliberate one-byte change to the fixture makes the test fail (checked once, reverted). Effort M.
-- [ ] T003 Golden pin of the IAP `iap.json` path (SC-003 preparation): same harness with `EconomyModule` + `IapModule()` +
+  — `CommandReceiptGoldenTests` + `Infrastructure/GoldenFiles.cs` (`UPDATE_GOLDEN=1` writes, else byte compare from the source tree);
+  `RecordingStore` gained `ReadKeys` and `Inserts`. Fixtures generated on `db90558` (023 runner): two transaction reads (bundle read,
+  claim read). One-byte change of the fixture (`newRev` 1 → 2) made the test fail; restored.
+- [x] T003 Golden pin of the IAP `iap.json` path (SC-003 preparation): same harness with `EconomyModule` + `IapModule()` +
   sample resources/iap config, `iap.purchase` of `google:gems_100` (granted) and of `google:starter_pack` with sword at 10 (parked),
   fake `VerifiedPurchase` with fixed token/order id. Fixtures `receipt-golden-iap-granted.json`, `receipt-golden-iap-parked.json`
   (+ keys). Done when: green on unmodified code, fixtures committed. Effort M. Depends on T002 (harness).
+  — `tests/SampleGame.Tests/IapReceiptGoldenTests.cs` (SampleGame.Tests references the Platform.Tests harness and the IAP projects, so
+  the T003/T044 harness lives there, not in Platform.Web.Tests). **Deviation (scenario):** the parked purchase is a second `gems_100`
+  with the gem cap at 100 (same parked path as `starter_pack` with sword at 10, no seeding through a non-IAP command). Fixtures
+  `tests/SampleGame.Tests/Fixtures/receipt-golden-iap-{granted,parked}.json` + `.keys.txt` generated on `db90558`.
 
 Checkpoint 0: commit `test(platform): golden receipts and read keys of unscoped commands (024 T002-T003)`; Platform tests green.
 

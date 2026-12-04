@@ -11,6 +11,12 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
 {
     public List<string> Operations { get; } = [];
 
+    /// <summary>The keys of every transaction <c>GetManyAsync</c>, in call order (slice 024 golden pins).</summary>
+    public List<IReadOnlyList<DocumentKey>> ReadKeys { get; } = [];
+
+    /// <summary>Every transaction insert with its content as JSON text, in call order (slice 024 golden pins).</summary>
+    public List<(DocumentKey Key, string Json)> Inserts { get; } = [];
+
     public int BodyRuns { get; private set; }
 
     public Func<IReadOnlyList<DocumentKey>, Task>? AfterRead { get; set; }
@@ -70,6 +76,7 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
         public async Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys)
         {
             store.Operations.Add("read " + string.Join(",", keys.Select(k => k.Collection)));
+            store.ReadKeys.Add([.. keys]);
             var documents = await tx.GetManyAsync(keys);
             if (store.AfterRead is { } afterRead)
             {
@@ -82,6 +89,7 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
         public async Task InsertAsync(DocumentKey key, JsonObject content)
         {
             store.Operations.Add("insert " + key.Collection);
+            store.Inserts.Add((key, content.ToJsonString()));
             if (key.Collection == "pa_profile" && store.InsertRacesToFake > 0)
             {
                 store.InsertRacesToFake--;

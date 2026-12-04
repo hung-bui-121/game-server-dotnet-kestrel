@@ -1,0 +1,2 @@
+pa_golden_a/p_golden,pa_golden_b/p_golden,pa_golden_r/p_golden,receipts/rcpt::IE1-7IoiWm4d8UHP836wAjBADvdgHn4Y
+golden_claims/claim-1

@@ -1,0 +1,2 @@
+pa_wallet/p_iap_golden,pa_inventory/p_iap_golden,pa_iap/p_iap_golden,receipts/rcpt::X1qpxpPQeqcx4VnhI7esw1h3jeeWF-mx
+extref_claims/extref::iap_google::tok-golden-2
