@@ -238,3 +238,21 @@ messages, the cross-route test and the claim-namespace scan test, the FG-044 / F
 - **Docs to update:** `docs/pcr/platform.md` §2, §3, §10; `docs/pcr/iap.md` (Luồng, Lỗi, new section, Kiểm khi khởi động);
   `docs/pcr/economy.md`; `docs/guides/consumer-guide.md` §5, §17; `docs/guides/module-authoring.md` §3, §6, §8; constitution: no
   change (R1); `docs/releases/v0.8.0.md` after review.
+
+## R9 — Implementation notes (2026-12-04, recorded after the code)
+
+Where the shipped code differs from the text above (each also in `tasks.md`):
+
+- **`CommandScopes` is public** (`GameServer.Platform.Commands`), not internal (T011): the IAP adapter's per-product startup check
+  (FR-050) applies the runner's exact rule and the adapter has no `InternalsVisibleTo` to Platform. One rule, three callers (runner,
+  kit, startup check); the planned kit allow-list change (FR-018) became unnecessary.
+- **`IapPurchaseHandler.Bound` drops touched ids from Reads** (T041): a read-only resolver read that `mayTouch` also names is
+  loaded once, as a touch (still readable); FR-022 was silent and the runner refuses an id in both lists.
+- **`IapConfigRules.IsValidKey` is public** (the adapter's startup check and the sample's `stage_packs.json` rule use the same key rule).
+- **Startup check plans twice per product**: once for the "no plan" line, once through `IapPurchaseScope` (so a plan problem reads
+  like the run-time failure). `Plan` is pure by contract and this runs at startup only.
+- **Golden / coexistence harness in `tests/SampleGame.Tests`** (T003, T044) instead of `Platform.Web.Tests`: that project references
+  the IAP module and the sample; the parked scenario is a second `gems_100` with a gem cap of 100.
+- **Sample HTTP tests use the committed `samples/SampleHost/config`** (`GameHttp.StartSampleHostAsync`): `tests/Shared/config` stays
+  without `stage_packs.json`, so no config-version pin changed; only the catalog count (`ConfigBundleTests`, "5 catalogs") and the
+  declared-catalog list (`ConfigCatalogArchitectureTests`) moved.

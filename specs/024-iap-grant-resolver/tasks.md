@@ -332,19 +332,39 @@ Checkpoint 6: commit `docs: self-granting IAP resolver and command scope (024)`.
 
 ## Phase 7 — Release and verify
 
-- [ ] T070 `release-notes-draft.md` final: actual type and file names, deviations, test totals, Dead Gate checklist re-read against the
+- [x] T070 `release-notes-draft.md` final: actual type and file names, deviations, test totals, Dead Gate checklist re-read against the
   game repository (read-only; record its HEAD). Done when: every BC of the spec has a row and a migration line; every checklist step
   names a game file. Effort S.
-- [ ] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
+  — Done: draft status "implemented", section "Implementation" (commit table, deviations), shipped names checked (unchanged from the
+  plan), Verification totals, VERIFY rows marked not run. Dead Gate re-read read-only at `deadgate-server` `8fe51a4` (2026-12-04): every
+  file of the checklist exists; `ZhPvpModules.cs:43`, `GameCash.cs:64`, `GameModuleDefinition.cs:57`, `GameModule.cs:171-172`,
+  `ZhPvpRoutes.cs:35/80/122`, `zhpvp_game.proto:491/502` and the FRAMEWORK-GAP markers (FG-055 ×2, FG-044, FG-045) match. Every BC has a
+  row and a fix; every step names a game file.
+- [x] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
   Architecture.Tests. Done when: totals recorded here (baseline T001 + new tests, 0 failed, same skips). Effort S.
-- [ ] T072 Couchbase / gate items (release-notes VERIFY table V-CB4..V-CB9): run on the gate machine if Couchbase is available,
+  — Done at `4511bf3`: `--no-incremental` Release build 0 warnings / 0 errors; full suite **3 843 tests: in-memory 3 710 passed / 133
+  skipped / 0 failed; File 3 710 / 133 / 0** (baseline T001 3 710 + 133 new; same 133 skips). First File run: 1 failure of
+  `TelemetryTests.Obs01_metrics_are_recorded_without_player_or_request_labels` (timing under the full parallel run, same class as the
+  T001 baseline flake; 3 of 3 green alone, full File rerun green). `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99.
+- [x] T072 Couchbase / gate items (release-notes VERIFY table V-CB4..V-CB9): run on the gate machine if Couchbase is available,
   else record "not run" with the reason. Done when: each row has a result or the reason. Effort M.
+  — Not run: this session was told not to run anything against Couchbase nor start SampleHost on Couchbase. V-CB4..V-CB9 stay open as
+  round-gate rows G23–G28 in `docs/releases/v0.8.0.md` (also in the draft's VERIFY table).
 - [ ] T073 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
   owner-deferred. Effort M.
-- [ ] T074 After APPROVE: `docs/releases/v0.8.0.md` gets slice 024 — intro list and drafts list, "Fixed FG ids" (FG-057, FG-055 new
+  — **Open:** no independent tech-lead review was run in this session. Self-review only (implementer): checked the runner scope path
+  (once per execution, never on replay, violation before any read), the self-granting order and rejection rules against FR-025..FR-029,
+  the wrapper context, the startup check lines against FR-050, golden byte-equality (T002/T003/T044). The owner should run the tech-lead
+  review on `db90558..HEAD` before the tag.
+- [x] T074 After APPROVE: `docs/releases/v0.8.0.md` gets slice 024 — intro list and drafts list, "Fixed FG ids" (FG-057, FG-055 new
   rows; FG-043 row "023 + 024"; FG-045 note), "What is new" summary, BC rows `024/BC-1..BC-3`, zh-pvp checklist steps (from the draft),
   gate rows (V-CB4..V-CB9), "Decisions awaiting owner override" row 024, test totals. Done when: the file names 024 in each of those
   sections. Effort S. Depends on T073.
+  — Done ahead of T073 (the session brief asked for the 024 section now): `docs/releases/v0.8.0.md` — intro (017–024, eight drafts,
+  branch), drafts list, Fixed FG ids (FG-057, FG-055 rows; FG-043 "023 + 024"; FG-045 note; 27 entries), What is new (024 bullet, new
+  metric, sample file), BC rows `024/BC-1..BC-3`, zh-pvp checklist step 14a (+ step 14 and 23 updated), gate rows G23–G28 + gate-run
+  line "not run", Known limitations (024), Decisions row 024, Compatibility note, Tests (024 totals), round-close G1–G28 / merge
+  019–024. Revisit if the review changes anything.
 
 ## Dependency summary
 

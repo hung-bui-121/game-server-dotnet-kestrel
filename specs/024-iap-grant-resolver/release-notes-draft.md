@@ -2,8 +2,9 @@
 
 Framework `0.7.0` + slices 019–024 (unreleased; the version is not bumped by this slice). Input of the round note
 `docs/releases/v0.8.0.md` (task T074), written like the 023 draft (cross-slice ids `024/BC-n`). Branch `024-iap-grant-resolver` from
-`023-iap` @ `f252b9a`. **Status: written with the spec, before implementation**; T070 replaces planned names with the shipped ones and
-adds commits, deviations and test totals. Dead Gate facts below were read (read-only) at `deadgate-server` `8fe51a4`.
+`023-iap` @ `f252b9a`. **Status: implemented** (T070, 2026-12-04): the names below are the shipped ones; commits, deviations and
+test totals are in the sections "Implementation" and "Verification". Dead Gate facts below were re-read (read-only) at
+`deadgate-server` `8fe51a4` (2026-12-04, merge of DG-488): every file and line of the checklist exists as written.
 
 **Fixed:** FG-057 (a game sells products from its own table through the framework's `iap.purchase` and grants them with its own code:
 self-granting resolver, per-product aggregate scope), FG-055 (Dead Gate no longer needs a copy of the IAP pipeline: claim, request
@@ -19,6 +20,33 @@ command without `ScopedBy` (byte-for-byte: golden receipt and read-key tests), t
 with the new resolver (byte-for-byte receipts) —, parking, `iap.deliver_parked`, `iap.discard_parked`, the read-only resolver, account
 binding, `granted_to`, collections and `--provision` (nothing new to provision), Unity package and `GameServerFrameworkVersion`
 (`0.7.0`). The IAP module descriptor version is `0.3.0` (informational).
+
+## Implementation
+
+Commits on `024-iap-grant-resolver` (after the spec commit `db90558`):
+
+| Commit | Phase | Content |
+| --- | --- | --- |
+| `d7b5f05` | 0 | golden receipts and read keys of an unscoped command and of the `iap.json` purchase (granted, parked), pinned before the runner changed |
+| `60cdcce` | 1 | `CommandScope`, `ICommandScopeResolver<T>`, `ScopedBy`, runner scope once per execution, `CommandScopes` rule, startup lines |
+| `7840a81` | 2 | kit `WithScope`, `WithScopeOf`, `BoundDescriptor` |
+| `2a98c4a` | 3 | `EconomyAggregates.For` / `TouchesFor`, static `IapOptions.UsesFakeVerifier` |
+| `3f5804c` | 4 | self-granting resolver, `IapPurchaseScope`, handler path, startup check |
+| `55dc9cc` | 5 | sample `stage_packs.json`, `StagePackResolver`, SampleHost registration |
+| `4511bf3` | 6 | PCR iap / sample-game, consumer guide §17.6 (example compiled as a test) |
+
+Deviations from the spec / tasks (each recorded in `tasks.md`):
+
+- `CommandScopes` (`GameServer.Platform.Commands`) is **public**, not internal: the IAP adapter's startup check applies the runner's
+  exact rule and adapters have no `InternalsVisibleTo` to Platform (T011). No kit allow-list change was needed.
+- `IapPurchaseHandler.Bound` drops from Reads an id that is also touched (a read-only resolver read listed in `mayTouch` is loaded
+  once, as a touch, and stays readable); FR-022 did not say (T041 clarification). `IapConfigRules.IsValidKey` became public (startup
+  check).
+- The T003 / T044 harness lives in `tests/SampleGame.Tests` (the IAP module and the sample game are referenced there), and the parked
+  golden scenario is a second `gems_100` with a gem cap of 100 (T003, T044).
+- The startup check asks `Plan` twice per listed product (the "no plan" line, then the request's own scope code), startup only.
+- The sample's HTTP tests run on the committed `samples/SampleHost/config` (`GameHttp.StartSampleHostAsync`); `tests/Shared/config`
+  is unchanged, so no config-version pin moved.
 
 ## Per-request command scope (Core, D1-a)
 
@@ -157,10 +185,12 @@ bump: `pa_iap` provisioning, client acknowledge rule, Google key alias).
 
 ## Verification
 
-- Release build `--no-incremental`: 0 warnings (T071). Full suite in-memory and File, `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests:
-  totals in `tasks.md` T071.
+- Release build `--no-incremental` at `4511bf3`: 0 warnings / 0 errors (T071). Full suite **3 843 tests: in-memory 3 710 passed / 133 skipped / 0 failed; File 3 710 / 133 / 0** (first File run: one timing failure of `TelemetryTests.Obs01_…`, green alone 3 of 3 and on the File rerun; the same class flaked at the baseline). Baseline `db90558`: 3 710 tests; 024 adds 133. `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99.
 
 ### VERIFY (T072; Couchbase EE 7.6.13 local node of the 0.8.0 gate, or the round gate)
+
+**Not run in this slice** (2026-12-04): the implementing session was told not to run anything against Couchbase and not to start
+SampleHost hosts on Couchbase. Every row below stays open for the round gate (`docs/releases/v0.8.0.md` rows G23–G28).
 
 | # | What | Command / procedure | Expected |
 | --- | --- | --- | --- |
