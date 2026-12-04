@@ -102,8 +102,8 @@ public sealed class OutboxTests : IDisposable
     }
 
     /// <summary>
-    /// Gate G9 (review m5): the entries of a receipt are delivered concurrently, so one failing entry does not stop the others;
-    /// the receipt stays pending with one recorded attempt, and the sweeper's retry repeats the delivered entry (idempotent).
+    /// Gate G9 (review m5): the entries of a receipt are delivered concurrently, so a failing first entry does not stop the
+    /// later ones; the receipt stays pending with one recorded attempt, and a retry repeats the delivered entry with its eventId.
     /// </summary>
     [Fact]
     public async Task One_failed_entry_keeps_the_receipt_pending_while_the_other_entries_are_delivered()
@@ -114,7 +114,8 @@ public sealed class OutboxTests : IDisposable
         execution.Code.ShouldBe(CoreErrorCodes.Ok);
         var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
         var receipt = ReceiptDocument.FromJson(key, h.Store.Peek(key)!);
-        receipt.Outbox.Select(e => e.Kind).ShouldBe([AnalyticsOutbox.Kind, MixedOutboxHandler.UnconsumedKind], ignoreOrder: true);
+        // The failing entry comes first: a sequential relay that stopped at the first failure would deliver nothing.
+        receipt.Outbox.Select(e => e.Kind).ShouldBe([MixedOutboxHandler.UnconsumedKind, AnalyticsOutbox.Kind]);
 
         var memory = new InMemoryAnalyticsSink();
         await using var kit = await PipelineKit.StartAsync(new AnalyticsOptions(), memory);
@@ -126,6 +127,13 @@ public sealed class OutboxTests : IDisposable
         memory.OfEvent(MixedOutboxHandler.EventName).Count.ShouldBe(1, "the analytics entry is delivered although its sibling fails");
         Pending(h, execution.ReceiptId!).ShouldBeTrue();
         ReceiptDocument.FromJson(key, h.Store.Peek(key)!).OutboxAttempts.ShouldBe(1);
+
+        // The retry repeats the delivered entry under the same eventId (consumers dedupe) and the receipt stays pending.
+        (await relay.TryRelayAsync(key, ReceiptDocument.FromJson(key, h.Store.Peek(key)!), CancellationToken.None)).ShouldBeFalse();
+        var copies = memory.OfEvent(MixedOutboxHandler.EventName);
+        copies.Count.ShouldBe(2);
+        copies.Select(r => r["eventId"]!.GetValue<string>()).Distinct().Count().ShouldBe(1);
+        ReceiptDocument.FromJson(key, h.Store.Peek(key)!).OutboxAttempts.ShouldBe(2);
     }
 
     private static DescriptorModule MixedOutboxModule() => new(new ModuleDescriptor
@@ -138,7 +146,7 @@ public sealed class OutboxTests : IDisposable
 
     public sealed record MixedOutboxRequest(int Level);
 
-    /// <summary>Adds one analytics event and one entry of a kind no consumer handles.</summary>
+    /// <summary>Adds one entry of a kind no consumer handles (index 0), then one analytics event.</summary>
     public sealed class MixedOutboxHandler : ICommandHandler<MixedOutboxRequest, Unit>
     {
         public const string Operation = "mixed_outbox_probe.emit";
@@ -149,8 +157,8 @@ public sealed class OutboxTests : IDisposable
 
         public ValueTask<CommandOutcome<Unit>> HandleAsync(MixedOutboxRequest request, ICommandContext context)
         {
-            context.AddAnalyticsEvent(new AnalyticsEventType(EventName, 1, "eventTime"), new { level = request.Level });
             context.AddOutbox(UnconsumedKind, new { level = request.Level });
+            context.AddAnalyticsEvent(new AnalyticsEventType(EventName, 1, "eventTime"), new { level = request.Level });
             return ValueTask.FromResult(CommandOutcome<Unit>.Ok(Unit.Value));
         }
     }

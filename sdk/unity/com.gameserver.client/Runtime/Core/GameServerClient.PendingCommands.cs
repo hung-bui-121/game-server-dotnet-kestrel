@@ -238,7 +238,7 @@ namespace GameServer.Client
 
             // Every committed answer carries the committed result bytes: OK, and a business code committed with
             // CommandOutcome.Commit(result, code) (PURCHASE_PARKED, BATTLE_EXPIRED, ...; a replay answers the stored bytes). A
-            // rejection has no receipt and no result, so it stays null.
+            // rejection has no receipt and no result, so it stays null. The Ok clause only matters for a receipt-less fake server.
             TResult? result = null;
             var unreadable = false;
             if (response.Code == ErrorCodes.Ok || !string.IsNullOrEmpty(response.ReceiptId))

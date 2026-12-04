@@ -107,7 +107,7 @@ public sealed class OutboxRelay : IOutboxRelay
     public async Task<bool> TryRelayAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken)
     {
         // Every entry is handed to its consumer before any is awaited (gate G9): the analytics entries of one receipt reach the
-        // dispatcher together and share one batch, with one disk flush per event file the receipt touches (buy/end: one; purchase:
+        // dispatcher together and normally share one batch (the dispatcher may wake between two enqueues), with one disk flush per event file the receipt touches (buy/end: one; purchase:
         // ledger + payment = two), all within one DeliveryTimeoutMs instead of one per entry. Consumers get no order within a
         // receipt (a retry repeats delivered entries anyway); each is already called concurrently for different receipts.
         var deliveries = new Task<bool>[receipt.Outbox.Count];
