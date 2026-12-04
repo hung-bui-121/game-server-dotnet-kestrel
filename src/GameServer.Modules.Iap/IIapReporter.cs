@@ -36,6 +36,15 @@ public interface IIapReporter
     void ParkedNeverFits(string playerId, string parkedId, string resource, long total, long maxQuantity)
     {
     }
+
+    /// <summary>
+    /// The self-granting resolver refused a purchase with <paramref name="code"/> (slice 024 FR-029): nothing committed, the claim is free,
+    /// the client does not acknowledge. Reported in the attempt that ends with the rejection (an attempt retried after a write conflict
+    /// reports again). Default: nothing.
+    /// </summary>
+    void SelfGrantRejected(string playerId, string store, string productId, string transactionId, string code)
+    {
+    }
 }
 
 /// <summary>The reporter of a handler built without one: reports nothing.</summary>

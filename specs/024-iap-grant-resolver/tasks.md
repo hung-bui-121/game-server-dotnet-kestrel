@@ -180,10 +180,12 @@ SampleGame (verifier classes) tests green.
 
 ## Phase 4 — Self-granting resolver (US2, US3, US4, FR-020..FR-052)
 
-- [ ] T040 Public types (FR-020): new `src/GameServer.Modules.Iap/IapSelfGrantingResolver.cs` (`IIapSelfGrantingResolver`,
+- [x] T040 Public types (FR-020): new `src/GameServer.Modules.Iap/IapSelfGrantingResolver.cs` (`IIapSelfGrantingResolver`,
   `IapProductKey`, `IapGrantPlan`, `IapSelfGrantRequest`, `IapSelfGrantOutcome`) with XML doc (purity, ledger, no claim, no `iap`
   write). Done when: build green; architecture tests (business project → Core + Economy only, ARC-01) green. Effort S.
-- [ ] T041 Registration and bound (FR-021, FR-022, FR-024): `IapModuleOptions.UseSelfGrantingResolver<T>(mayTouch, mayRead)` with
+  — Done: `IapSelfGrantingResolver.cs` (interface, `IapProductKey`, `IapGrantPlan`, `IapSelfGrantRequest`, `IapSelfGrantOutcome` with
+  null guards); business project still Core + Economy only (architecture tests green).
+- [x] T041 Registration and bound (FR-021, FR-022, FR-024): `IapModuleOptions.UseSelfGrantingResolver<T>(mayTouch, mayRead)` with
   every FR-021 refusal; `IapModule` stores the type and lists; `IapPurchaseHandler.Bound(...)`; `IapModuleDefinition.Describe`
   overload — registration `.ScopedBy<IapPurchaseScope>()` only with a self-granting resolver; module registers `T` transient,
   `IapPurchaseScopeSettings` singleton, the startup check (T045); IAP module version `0.3.0`. Done when: tests — bound composition
@@ -192,11 +194,16 @@ SampleGame (verifier classes) tests green.
   existing `touches 5 aggregates` startup line; unknown id → existing line; second call, empty `mayTouch`, `iap` in a list, repeated
   ids, a touched id in `mayRead` → `ArgumentException`; `UseGrantResolver` + `UseSelfGrantingResolver` together accepted; DI holds
   exactly one `IIapSelfGrantingResolver` descriptor. Effort M. Depends on T010, T040.
-- [ ] T042 `IapPurchaseScope` (FR-023): invalid purchase → `iap.json` scope without calling `Plan`; `Plan` null → `iap.json` scope =
+  — Done: `tests/SampleGame.Tests/IapSelfGrantingRegistrationTests.cs` (7). **Clarification:** `Bound` drops from Reads an id that is
+  also touched (a read-only resolver read listed in `mayTouch` is loaded once, as a touch, and stays readable).
+  `IapConfigRules.IsValidKey` made public for the adapter's startup check. Version `0.3.0` for both descriptor forms.
+- [x] T042 `IapPurchaseScope` (FR-023): invalid purchase → `iap.json` scope without calling `Plan`; `Plan` null → `iap.json` scope =
   023 descriptor lists (order `wallet`, `inventory`, `iap`; read-only reads); plan → plan Touches + `iap`, plan Reads; plan with empty
   Touches, null list, `iap` inside → `InvalidOperationException` naming resolver + product + `Fix:`. Done when: unit tests for each
   case; `Plan` call count 0 for an invalid purchase. Effort S. Depends on T041.
-- [ ] T043 Handler self-granting path (FR-025..FR-029): `IapPurchaseHandler` optional `selfGrantingResolver`; order of FR-025;
+  — Done: `IapPurchaseScope.cs` (+ public `IapPurchaseScopeSettings`); scope tests in `IapSelfGrantingHandlerTests.cs` (plan, null plan,
+  invalid purchase without `Plan`, four invalid plans).
+- [x] T043 Handler self-granting path (FR-025..FR-029): `IapPurchaseHandler` optional `selfGrantingResolver`; order of FR-025;
   internal `IapSelfGrantContext` wrapper (refuses `Set("iap")`); request with `LedgerSource("iap", transactionId, orderId)` and the
   purchase count before increment; outcome validation (granted ≤ 32, no null, resource non-empty, quantity ≥ 1; reject code HTTP 200
   and not `OK`/`ALREADY_GRANTED`/`PURCHASE_PARKED`); count + `payment` after the resolver's entries; `IIapReporter.SelfGrantRejected`
@@ -216,7 +223,11 @@ SampleGame (verifier classes) tests green.
   8. account binding `IfPresent` mismatch → `PURCHASE_ACCOUNT_MISMATCH` before the claim on the self-granting path.
   Done when: green; 023 handler tests (`IapParkingHandlerTests`, `IapGrantResolverHandlerTests`, `IapAccountBindingTests`) green
   unchanged. Effort L. Depends on T020, T042.
-- [ ] T044 Coexistence (FR-040..FR-045, SC-003), runner level in `tests/GameServer.Platform.Web.Tests/` (the T003 harness):
+  — Done: `IapSelfGrant.cs` (internal run + `IapSelfGrantContext`), handler order valid → plan → (no plan, not in catalog →
+  `PRODUCT_NOT_CONFIGURED`) → binding → claim → path; reporter default + `IapReporter` Warning + counter
+  `iap_self_grant_rejected_total{code}`. `IapSelfGrantingHandlerTests.cs` covers cases 1–8 (27 tests incl. the T044 (d) literal key);
+  023 handler tests green unchanged.
+- [x] T044 Coexistence (FR-040..FR-045, SC-003), runner level in `tests/GameServer.Platform.Web.Tests/` (the T003 harness):
   (a) T003 fixtures reproduced byte-for-byte by a registry whose `IapModule` has a self-granting resolver (granted and parked
   `iap.json` purchases); (b) both kinds registered: an `iap.json` product runs the read-only resolver only, a plan product the
   self-granting one only (call counters); (c) `PurchaseCount` seen by the read-only resolver includes earlier self-granting purchases
@@ -224,7 +235,12 @@ SampleGame (verifier classes) tests green.
   `ALREADY_GRANTED` (`this_player`) on the other, and a marker written with Dead Gate's key form `extref::iap_google::{token}` answers
   `ALREADY_GRANTED`; (e) `iap.deliver_parked` / `iap.discard_parked` behave as in 023 with the resolver registered. Done when: green on
   in-memory and File. Effort M. Depends on T043.
-- [ ] T045 Startup check per product (FR-043, FR-050..FR-052): internal `IapSelfGrantingProductsCheck : IStartupCheck` (adapter).
+  — Done: **Deviation (location):** `tests/SampleGame.Tests/IapSelfGrantingCoexistenceTests.cs` (the T003 harness lives in
+  SampleGame.Tests, see T003). (a) goldens matched with `Describe([], [wallet, inventory], [])` + resolver registered; (b)–(c) host
+  tests on in-memory and File (a product moved between the paths at run time, both directions); (d) cross-path `ALREADY_GRANTED` over
+  HTTP + claim document `extref::iap_google::{token}`, and a literal Dead Gate key seeded on both paths in the handler tests; (e)
+  `iap.deliver_parked` over HTTP with both resolvers registered, deliver/discard registrations equal to 023's (unscoped).
+- [x] T045 Startup check per product (FR-043, FR-050..FR-052): internal `IapSelfGrantingProductsCheck : IStartupCheck` (adapter).
   Done when: tests (host start) — invalid key, `Plan` null, plan Touches an id outside the bound (registered aggregate not in
   `mayTouch`), plan Reads an id outside the bound, plan Touches `iap`, plan with 4 own Touches (5 with `iap`), a product also in
   `iap.json`, `Products` throwing, resolver constructor throwing → one line each in the FR-050 form; a valid resolver → no line; config
@@ -233,10 +249,18 @@ SampleGame (verifier classes) tests green.
   at the first purchase): the mitigation is `EconomyAggregates.TouchesFor` + a kit test per listed product (PCR iap, consumer guide).
   Effort M.
   Depends on T042.
-- [ ] T046 Determinism across attempts (proposal §10 test 11): host-level test forcing 2 attempts of a self-granting purchase (write
+  — Done: `IapSelfGrantingProductsCheck.cs`; `tests/SampleGame.Tests/IapSelfGrantingStartupCheckTests.cs` (12, incl. provision mode →
+  "did not run" warning and `--check-config` → no line). The check asks `Plan` twice per product (the "no plan" line, then the request's
+  own scope code `IapPurchaseScope`); `Plan` is pure, startup only. **Recorded:** a plan that omits an aggregate its `GrantAsync` writes
+  is inside the bound and cannot be caught here (DAT-09 at the first purchase); mitigation `EconomyAggregates.TouchesFor` + a kit test
+  per listed product (PCR iap, consumer guide §17.6).
+- [x] T046 Determinism across attempts (proposal §10 test 11): host-level test forcing 2 attempts of a self-granting purchase (write
   conflict on `pa_wallet` injected between read and commit): `IapPurchaseScope.Resolve` 1 call, `GrantAsync` 2 calls, committed outbox
   = resolver entries then `payment`, entry ids `{receiptId}:0..n` identical to a single-attempt run of the same request. Done when:
   green on in-memory and File. Effort M. Depends on T043.
+  — Done: host test (in-memory and File, inline relay off so the committed receipt keeps its outbox): `ConflictOnce` → `GrantAsync` 2,
+  `Plan` 3 (scope 1 + handler per attempt), outbox `{receiptId}:0` ledger then `:1` payment, one grant; harness test: the 2-attempt
+  receipt equals the single-attempt receipt byte for byte.
 
 Checkpoint 4: commit `feat(iap): self-granting resolver with per-product scope (024, FG-057)`; Iap (SampleGame.Tests IAP classes),
 Platform.Web, TestKit, Gm (IAP classes), Architecture tests green; T002/T003 goldens unchanged.

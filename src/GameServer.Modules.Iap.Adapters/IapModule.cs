@@ -33,6 +33,9 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
     private readonly string[] _googleJsonKeyAliases;
     private readonly Type? _grantResolverType;
     private readonly string[] _purchaseReads;
+    private readonly Type? _selfGrantingResolverType;
+    private readonly string[] _selfGrantingMayTouch;
+    private readonly string[] _selfGrantingMayRead;
 
     public IapModule()
         : this(_ => { })
@@ -41,7 +44,7 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
 
     /// <summary>
     /// The module with host options (slice 023): the aliases of the Google service account JSON (FR-032), the game's grant resolver
-    /// and what it reads (FR-041). The descriptor is built per instance.
+    /// and what it reads (FR-041), the game's self-granting resolver and its bound (slice 024). The descriptor is built per instance.
     /// </summary>
     public IapModule(Action<IapModuleOptions> configure)
     {
@@ -51,9 +54,19 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
         _googleJsonKeyAliases = [.. options.GoogleServiceAccountJsonKeyAliases];
         _grantResolverType = options.GrantResolverType;
         _purchaseReads = [.. options.GrantResolverReads];
+        _selfGrantingResolverType = options.SelfGrantingResolverType;
+        _selfGrantingMayTouch = [.. options.SelfGrantingMayTouch];
+        _selfGrantingMayRead = [.. options.SelfGrantingMayRead];
     }
 
-    public ModuleDescriptor Describe() => IapModuleDefinition.Describe(_purchaseReads);
+    /// <summary>
+    /// The 023 descriptor without a self-granting resolver; with one, <c>iap.purchase</c> on its bound, scoped per request (slice 024
+    /// FR-022: an unscoped registration stays exactly 023's).
+    /// </summary>
+    public ModuleDescriptor Describe() =>
+        _selfGrantingResolverType is null
+            ? IapModuleDefinition.Describe(_purchaseReads)
+            : IapModuleDefinition.Describe(_purchaseReads, _selfGrantingMayTouch, _selfGrantingMayRead);
 
     public void ConfigureServices(IServiceCollection services, ModuleContext context)
     {
@@ -75,6 +88,17 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
             // Created per attempt with the handler (FR-041); a game's own registration of the interface without the option would
             // run without its Reads, so the module owns the registration.
             services.AddTransient(typeof(IIapGrantResolver), _grantResolverType);
+        }
+
+        if (_selfGrantingResolverType is not null)
+        {
+            // Slice 024 FR-024: created for the request's scope (IapPurchaseScope), the handler and the startup check; the module owns the
+            // registration, like the read-only resolver's.
+            services.AddTransient(typeof(IIapSelfGrantingResolver), _selfGrantingResolverType);
+            var reads = _purchaseReads;
+            services.AddSingleton(new IapPurchaseScopeSettings(reads));
+            var resolverType = _selfGrantingResolverType;
+            services.AddSingleton<IStartupCheck>(sp => new IapSelfGrantingProductsCheck(sp, resolverType));
         }
 
         // The validator refused any other value at startup; Off is the default of a missing key.

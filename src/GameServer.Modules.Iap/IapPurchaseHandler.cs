@@ -23,18 +23,21 @@ public sealed record IapPurchaseResult(IReadOnlyList<IapGrant> Granted)
 
 /// <summary>
 /// <c>iap.purchase</c> (SMP-04, IAP-02, ECO-08; slice 023): grants the catalog items once per external reference. The claim marker
-/// <c>extref::iap_{store}::{reference}</c> commits with the grant and the receipt. Order (FR-042): verified, product configured, account
-/// binding (<see cref="IapPurchaseSettings.AccountBinding"/>), claim (<c>ALREADY_GRANTED</c> says who holds it, FR-051),
-/// the game's <see cref="IIapGrantResolver"/> when one is registered (null = catalog grants), fit check, then grant or park (all or
-/// nothing, FR-001), purchase count, <c>payment</c> record. A purchase whose grants do not fit is parked and committed with
-/// <c>PURCHASE_PARKED</c>: the money was taken, so the claim and the payment record commit too.
+/// <c>extref::iap_{store}::{reference}</c> commits with the grant and the receipt. Order (FR-042; slice 024 FR-025): verified, the
+/// self-granting resolver's plan when one is registered, product configured (plan or <c>iap.json</c>), account binding
+/// (<see cref="IapPurchaseSettings.AccountBinding"/>), claim (<c>ALREADY_GRANTED</c> says who holds it, FR-051). A planned product then
+/// goes the self-granting way (the game grants, slice 024); any other the <c>iap.json</c> way: the game's <see cref="IIapGrantResolver"/>
+/// when one is registered (null = catalog grants), fit check, then grant or park (all or nothing, FR-001). Both end with the purchase
+/// count and the <c>payment</c> record. A purchase whose grants do not fit is parked and committed with <c>PURCHASE_PARKED</c>: the money
+/// was taken, so the claim and the payment record commit too.
 /// </summary>
 public sealed class IapPurchaseHandler(
     IapCatalog catalog,
     ResourceCatalog resources,
     IIapReporter? reporter = null,
     IIapGrantResolver? grantResolver = null,
-    IapPurchaseSettings? settings = null)
+    IapPurchaseSettings? settings = null,
+    IIapSelfGrantingResolver? selfGrantingResolver = null)
     : ICommandHandler<IapPurchaseCommand, IapPurchaseResult>
 {
     public const string Operation = "iap.purchase";
@@ -59,6 +62,25 @@ public sealed class IapPurchaseHandler(
         return new(Operation, touches: [EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap], reads: reads, maxClaimMarkers: 1);
     }
 
+    /// <summary>
+    /// The bound of <c>iap.purchase</c> on a host with a self-granting resolver (slice 024 FR-022): Touches <c>wallet</c>,
+    /// <c>inventory</c>, <c>iap</c> and the <paramref name="mayTouch"/> ids not already listed; Reads the read-only resolver's
+    /// <paramref name="readOnlyResolverReads"/> and the <paramref name="mayRead"/> ids, each once and none that is touched; one claim. A
+    /// request's scope narrows it (<see cref="IapPurchaseScope"/>); more than 4 Touches or an unknown id fail the start like any command.
+    /// </summary>
+    public static CommandDescriptor Bound(IReadOnlyList<string> readOnlyResolverReads, IReadOnlyList<string> mayTouch, IReadOnlyList<string> mayRead)
+    {
+        ArgumentNullException.ThrowIfNull(readOnlyResolverReads);
+        ArgumentNullException.ThrowIfNull(mayTouch);
+        ArgumentNullException.ThrowIfNull(mayRead);
+        List<string> touches = [EconomyAggregates.Wallet, EconomyAggregates.Inventory, IapAggregates.Iap];
+        touches.AddRange(mayTouch.Where(id => !touches.Contains(id, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).ToArray());
+
+        // A read-only resolver read that the self-granting resolver may touch is loaded once, as a touch (it stays readable).
+        var reads = readOnlyResolverReads.Concat(mayRead).Distinct(StringComparer.Ordinal).Where(id => !touches.Contains(id, StringComparer.Ordinal)).ToArray();
+        return new(Operation, touches: touches, reads: reads, maxClaimMarkers: 1);
+    }
+
     public async ValueTask<CommandOutcome<IapPurchaseResult>> HandleAsync(IapPurchaseCommand request, ICommandContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -69,7 +91,10 @@ public sealed class IapPurchaseHandler(
             return CommandOutcome<IapPurchaseResult>.Reject(IapErrors.InvalidReceipt);
         }
 
-        if (catalog.Find(purchase.Store, purchase.ProductId) is not { } catalogGrants)
+        // Slice 024 FR-041: the plan alone decides the path; a product the self-granting resolver plans never reads iap.json.
+        var plan = selfGrantingResolver?.Plan(purchase.Store, purchase.ProductId, context.Config);
+        var catalogGrants = plan is null ? catalog.Find(purchase.Store, purchase.ProductId) : null;
+        if (plan is null && catalogGrants is null)
         {
             // FR-009: a real payment of a product the server does not know. Not parked: once the config is fixed, the store presents
             // the unacknowledged purchase again and it is granted.
@@ -92,10 +117,15 @@ public sealed class IapPurchaseHandler(
             return CommandOutcome<IapPurchaseResult>.Reject(EconomyErrors.AlreadyGranted, GrantedTo(owner));
         }
 
+        if (plan is not null)
+        {
+            return await IapSelfGrant.RunAsync(selfGrantingResolver!, plan, purchase, context, _reporter);
+        }
+
         var transactionId = IapAnalytics.TransactionId(purchase);
         var orderId = string.IsNullOrEmpty(purchase.OrderId) ? null : purchase.OrderId;
         var state = context.Get<IapState>(IapAggregates.Iap);
-        var grants = await IapGrantResolution.ResolveAsync(grantResolver, resources, purchase, catalogGrants, context, state);
+        var grants = await IapGrantResolution.ResolveAsync(grantResolver, resources, purchase, catalogGrants!, context, state);
         if (IapGrantLimits.OverCap(grants, resources) is { } over)
         {
             // Review r1 M1: grants that cannot fit even from a zero balance could never be delivered. Parking would keep the money and
@@ -151,7 +181,8 @@ public sealed class IapPurchaseHandler(
         _ => null,
     };
 
-    private static Dictionary<string, long> Incremented(IReadOnlyDictionary<string, long> counts, string key)
+    /// <summary>The purchase counts with one more purchase of <paramref name="key"/> (both paths, slice 024 FR-045).</summary>
+    internal static Dictionary<string, long> Incremented(IReadOnlyDictionary<string, long> counts, string key)
     {
         var copy = new Dictionary<string, long>(counts, StringComparer.Ordinal);
         copy[key] = copy.GetValueOrDefault(key) + 1;

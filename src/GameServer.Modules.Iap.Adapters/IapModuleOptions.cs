@@ -27,6 +27,15 @@ public sealed class IapModuleOptions
     /// <summary>The aggregates the grant resolver reads (the Reads of <c>iap.purchase</c>).</summary>
     public IReadOnlyList<string> GrantResolverReads { get; private set; } = [];
 
+    /// <summary>The game's self-granting resolver of <c>iap.purchase</c> (slice 024); null when the game sells only <c>iap.json</c> products.</summary>
+    public Type? SelfGrantingResolverType { get; private set; }
+
+    /// <summary>The aggregates the self-granting resolver may write besides <c>wallet</c> and <c>inventory</c> (slice 024 FR-021).</summary>
+    public IReadOnlyList<string> SelfGrantingMayTouch { get; private set; } = [];
+
+    /// <summary>The aggregates the self-granting resolver may read only (slice 024 FR-021).</summary>
+    public IReadOnlyList<string> SelfGrantingMayRead { get; private set; } = [];
+
     /// <summary>
     /// The game's rule for what a purchase grants (slice 023 FR-041): <typeparamref name="TResolver"/> is created from DI for every
     /// <c>iap.purchase</c> attempt (registered transient by the module) and may read <paramref name="reads"/> besides <c>wallet</c>,
@@ -66,6 +75,74 @@ public sealed class IapModuleOptions
 
         GrantResolverType = typeof(TResolver);
         GrantResolverReads = declared;
+        return this;
+    }
+
+    /// <summary>
+    /// The game's own products (slice 024, FG-057): <typeparamref name="TResolver"/> plans and grants every product its
+    /// <see cref="IIapSelfGrantingResolver.Plan"/> answers for, with game code, through a writable context; other products keep the
+    /// <c>iap.json</c> way (and the read-only resolver of <see cref="UseGrantResolver{TResolver}"/>, which may be registered too).
+    /// <paramref name="mayTouch"/> and <paramref name="mayRead"/> are the aggregates its plans may name (the bound of <c>iap.purchase</c>,
+    /// <see cref="IapPurchaseHandler.Bound"/>): <c>wallet</c> and <c>inventory</c> may be listed in <paramref name="mayTouch"/> (they are
+    /// touched anyway), <c>iap</c> may not (the framework owns it). Created from DI (transient) by the module, for the request's scope, the
+    /// handler and the startup check that plans every listed product. One per deployment.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// Called twice; <paramref name="mayTouch"/> empty; an id empty or repeated (within or across the lists); <c>iap</c> in a list; a
+    /// <paramref name="mayRead"/> id that <c>iap.purchase</c> touches (<c>wallet</c>, <c>inventory</c>, or one in <paramref name="mayTouch"/>).
+    /// </exception>
+    public IapModuleOptions UseSelfGrantingResolver<TResolver>(IEnumerable<string> mayTouch, IEnumerable<string>? mayRead = null)
+        where TResolver : class, IIapSelfGrantingResolver
+    {
+        ArgumentNullException.ThrowIfNull(mayTouch);
+        if (SelfGrantingResolverType is not null)
+        {
+            throw new ArgumentException(
+                $"The IAP self-granting resolver is already {SelfGrantingResolverType.FullName}; a deployment has one (UseSelfGrantingResolver called twice).",
+                nameof(TResolver));
+        }
+
+        string[] touches = [.. mayTouch];
+        string[] reads = [.. mayRead ?? []];
+        if (touches.Length == 0)
+        {
+            throw new ArgumentException(
+                "mayTouch is empty: a self-granting resolver writes what it grants. Fix: list the aggregates its plans touch (e.g. wallet, inventory).",
+                nameof(mayTouch));
+        }
+
+        List<string> seen = [];
+        foreach (var (id, parameter) in touches.Select(t => (t, nameof(mayTouch))).Concat(reads.Select(r => (r, nameof(mayRead)))))
+        {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                throw new ArgumentException("An aggregate id of the self-granting resolver must not be empty.", parameter);
+            }
+
+            if (string.Equals(id, IapAggregates.Iap, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"'{IapAggregates.Iap}' belongs to the framework (purchase counts, parked purchases): the self-granting resolver neither declares " +
+                    "nor writes it; every self-granted purchase touches it.",
+                    parameter);
+            }
+
+            if (seen.Contains(id, StringComparer.Ordinal))
+            {
+                throw new ArgumentException($"The aggregate '{id}' is declared twice (mayTouch and mayRead hold each id once).", parameter);
+            }
+
+            if (parameter == nameof(mayRead) && PurchaseTouches.Contains(id, StringComparer.Ordinal))
+            {
+                throw new ArgumentException($"'{id}' is touched by iap.purchase and readable already; do not declare it in mayRead.", nameof(mayRead));
+            }
+
+            seen.Add(id);
+        }
+
+        SelfGrantingResolverType = typeof(TResolver);
+        SelfGrantingMayTouch = touches;
+        SelfGrantingMayRead = reads;
         return this;
     }
 

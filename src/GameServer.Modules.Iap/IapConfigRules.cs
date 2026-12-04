@@ -101,8 +101,13 @@ public static class IapConfigRules
         }
     }
 
-    private static bool IsValidKey(string key)
+    /// <summary>
+    /// A product key of <c>iap.json</c>: <c>google</c> or <c>apple</c>, a colon, a product id of 1..<see cref="MaxProductIdLength"/> characters. Also the
+    /// rule of the self-granting resolver's products (slice 024 FR-050).
+    /// </summary>
+    public static bool IsValidKey(string key)
     {
+        ArgumentNullException.ThrowIfNull(key);
         var colon = key.IndexOf(':', StringComparison.Ordinal);
         if (colon < 0)
         {

@@ -122,10 +122,27 @@ public static class IapModuleDefinition
     /// The module descriptor; <paramref name="purchaseReads"/> are the aggregates the host's grant resolver reads (FR-041), added to
     /// the Reads of <c>iap.purchase</c> (startup refuses an unknown one).
     /// </summary>
-    public static GameServer.Modules.ModuleDescriptor Describe(IReadOnlyList<string>? purchaseReads = null) => new()
+    public static GameServer.Modules.ModuleDescriptor Describe(IReadOnlyList<string>? purchaseReads = null) =>
+        Describe(Command.Define<IapPurchaseCommand, IapPurchaseResult>(
+                purchaseReads is { Count: > 0 } ? IapPurchaseHandler.Reading(purchaseReads) : IapPurchaseHandler.Descriptor)
+            .HandledBy<IapPurchaseHandler>());
+
+    /// <summary>
+    /// The module descriptor of a host with a self-granting resolver (slice 024 FR-022): <c>iap.purchase</c> on the bound
+    /// <see cref="IapPurchaseHandler.Bound"/>, scoped per request by <see cref="IapPurchaseScope"/>.
+    /// </summary>
+    public static GameServer.Modules.ModuleDescriptor Describe(
+        IReadOnlyList<string> purchaseReads,
+        IReadOnlyList<string> selfGrantingMayTouch,
+        IReadOnlyList<string> selfGrantingMayRead) =>
+        Describe(Command.Define<IapPurchaseCommand, IapPurchaseResult>(IapPurchaseHandler.Bound(purchaseReads, selfGrantingMayTouch, selfGrantingMayRead))
+            .HandledBy<IapPurchaseHandler>()
+            .ScopedBy<IapPurchaseScope>());
+
+    private static GameServer.Modules.ModuleDescriptor Describe(CommandRegistration purchase) => new()
     {
         Name = ModuleName,
-        Version = "0.2.0",
+        Version = "0.3.0",
         DependsOn = [EconomyModuleDefinition.ModuleName],
         ConfigFiles = [ConfigFileDeclaration.Required(IapCatalog.ConfigFile, IapConfigRules.Products)],
         ConfigCatalogs = [ConfigCatalogDeclaration.Of(c => IapCatalog.Load(c.Config), IapCatalog.ConfigFile)],
@@ -133,9 +150,7 @@ public static class IapModuleDefinition
         Aggregates = [IapAggregates.IapDescriptor],
         Commands =
         [
-            Command.Define<IapPurchaseCommand, IapPurchaseResult>(
-                    purchaseReads is { Count: > 0 } ? IapPurchaseHandler.Reading(purchaseReads) : IapPurchaseHandler.Descriptor)
-                .HandledBy<IapPurchaseHandler>(),
+            purchase,
             Command.Define<IapDeliverParkedCommand, IapDeliverParkedResult>(IapDeliverParkedHandler.Descriptor).HandledBy<IapDeliverParkedHandler>(),
             Command.Define<IapDiscardParkedCommand, IapDiscardParkedResult>(IapDiscardParkedHandler.Descriptor).HandledBy<IapDiscardParkedHandler>(),
         ],

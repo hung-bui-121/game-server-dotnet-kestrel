@@ -12,6 +12,7 @@ public sealed class IapMetrics : IDisposable
     private readonly Counter<long> _parkingFull;
     private readonly Counter<long> _purchaseNeverFits;
     private readonly Counter<long> _parkedNeverFits;
+    private readonly Counter<long> _selfGrantRejected;
 
     public IapMetrics()
     {
@@ -24,6 +25,9 @@ public sealed class IapMetrics : IDisposable
         _parkedNeverFits = _meter.CreateCounter<long>(
             "iap_parked_never_fits_total",
             description: "Parked purchases kept by iap.deliver_parked because their grants of one resource now exceed its maxQuantity (per entry per run)");
+        _selfGrantRejected = _meter.CreateCounter<long>(
+            "iap_self_grant_rejected_total",
+            description: "Purchases refused by the game's self-granting resolver (nothing committed, not acknowledged), by code (per attempt)");
     }
 
     public void ParkingFull() => _parkingFull.Add(1);
@@ -31,6 +35,9 @@ public sealed class IapMetrics : IDisposable
     public void PurchaseNeverFits() => _purchaseNeverFits.Add(1);
 
     public void ParkedNeverFits() => _parkedNeverFits.Add(1);
+
+    /// <summary>Tagged with the business code only (never a player, product or token).</summary>
+    public void SelfGrantRejected(string code) => _selfGrantRejected.Add(1, new KeyValuePair<string, object?>("code", code));
 
     public void Dispose() => _meter.Dispose();
 }
@@ -85,6 +92,19 @@ internal sealed class IapReporter(ILogger<IapReporter> logger, IapMetrics metric
             total,
             resource,
             maxQuantity);
+    }
+
+    public void SelfGrantRejected(string playerId, string store, string productId, string transactionId, string code)
+    {
+        metrics.SelfGrantRejected(code);
+        logger.LogWarning(
+            "iap purchase refused by the self-granting resolver: player {PlayerId}, product {Store}:{ProductId}, transactionID {TransactionId}, " +
+            "answered {Code} with nothing committed (claim free, not acknowledged; the store presents the purchase again or refunds it) (PCR iap).",
+            playerId,
+            store,
+            productId,
+            transactionId,
+            code);
     }
 
     public void ParkedNeverFits(string playerId, string parkedId, string resource, long total, long maxQuantity)
