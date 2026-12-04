@@ -1,7 +1,15 @@
+using GameServer.Analytics;
+using GameServer.Commands;
 using GameServer.Errors;
+using GameServer.Modules;
+using GameServer.Platform.Analytics;
 using GameServer.Platform.Commands;
+using GameServer.Platform.Outbox;
 using GameServer.Platform.Persistence;
+using GameServer.Platform.Testing;
+using GameServer.Platform.Tests.Analytics;
 using GameServer.Platform.Tests.Infrastructure;
+using Microsoft.Extensions.Logging.Abstractions;
 using Sample.Counter;
 using Shouldly;
 
@@ -91,5 +99,59 @@ public sealed class OutboxTests : IDisposable
         execution.Code.ShouldBe(CoreErrorCodes.Ok);
         Pending(h, execution.ReceiptId!).ShouldBeTrue();
         metrics.Sum("outbox_relay_inline_failures_total", "kind", "probe_log").ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Gate G9 (review m5): the entries of a receipt are delivered concurrently, so one failing entry does not stop the others;
+    /// the receipt stays pending with one recorded attempt, and the sweeper's retry repeats the delivered entry (idempotent).
+    /// </summary>
+    [Fact]
+    public async Task One_failed_entry_keeps_the_receipt_pending_while_the_other_entries_are_delivered()
+    {
+        // Inline relay off: the test relays the committed receipt itself, through the real analytics consumer and pipeline.
+        using var h = new RunnerHarness(o => o.Outbox.InlineRelayEnabled = false, MixedOutboxModule());
+        var execution = await h.RunAsync(MixedOutboxHandler.Operation, new MixedOutboxRequest(1));
+        execution.Code.ShouldBe(CoreErrorCodes.Ok);
+        var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
+        var receipt = ReceiptDocument.FromJson(key, h.Store.Peek(key)!);
+        receipt.Outbox.Select(e => e.Kind).ShouldBe([AnalyticsOutbox.Kind, MixedOutboxHandler.UnconsumedKind], ignoreOrder: true);
+
+        var memory = new InMemoryAnalyticsSink();
+        await using var kit = await PipelineKit.StartAsync(new AnalyticsOptions(), memory);
+        var consumer = new AnalyticsOutboxConsumer(new Lazy<AnalyticsPipeline>(kit.Pipeline), kit.Metrics, NullLogger<AnalyticsOutboxConsumer>.Instance);
+        var relay = new OutboxRelay([consumer], h.Registry, h.Store, h.Clock, h.Options, h.Metrics, NullLogger<OutboxRelay>.Instance);
+
+        (await relay.TryRelayAsync(key, receipt, CancellationToken.None)).ShouldBeFalse();
+
+        memory.OfEvent(MixedOutboxHandler.EventName).Count.ShouldBe(1, "the analytics entry is delivered although its sibling fails");
+        Pending(h, execution.ReceiptId!).ShouldBeTrue();
+        ReceiptDocument.FromJson(key, h.Store.Peek(key)!).OutboxAttempts.ShouldBe(1);
+    }
+
+    private static DescriptorModule MixedOutboxModule() => new(new ModuleDescriptor
+    {
+        Name = "mixed_outbox_probe",
+        DependsOn = ["probe"],
+        Commands = [Command.Define<MixedOutboxRequest, Unit>(MixedOutboxHandler.Descriptor).HandledBy<MixedOutboxHandler>()],
+        ErrorCodes = new ErrorCodeSet(20200, 20299),
+    });
+
+    public sealed record MixedOutboxRequest(int Level);
+
+    /// <summary>Adds one analytics event and one entry of a kind no consumer handles.</summary>
+    public sealed class MixedOutboxHandler : ICommandHandler<MixedOutboxRequest, Unit>
+    {
+        public const string Operation = "mixed_outbox_probe.emit";
+        public const string EventName = "mixed_event";
+        public const string UnconsumedKind = "mixed_unconsumed";
+
+        public static CommandDescriptor Descriptor { get; } = new(Operation, touches: [ProbeAggregates.Probe]);
+
+        public ValueTask<CommandOutcome<Unit>> HandleAsync(MixedOutboxRequest request, ICommandContext context)
+        {
+            context.AddAnalyticsEvent(new AnalyticsEventType(EventName, 1, "eventTime"), new { level = request.Level });
+            context.AddOutbox(UnconsumedKind, new { level = request.Level });
+            return ValueTask.FromResult(CommandOutcome<Unit>.Ok(Unit.Value));
+        }
     }
 }

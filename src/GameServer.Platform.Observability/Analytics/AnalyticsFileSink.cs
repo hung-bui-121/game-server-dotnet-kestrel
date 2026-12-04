@@ -50,6 +50,9 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
 
     public AnalyticsFileNames Names => _names;
 
+    /// <summary>Flushes one file of a batch; <c>true</c> = to disk. A seam so tests can observe the per-file rule.</summary>
+    internal Action<FileStream, bool> FlushFile { get; set; } = static (stream, flushToDisk) => stream.Flush(flushToDisk);
+
     /// <summary>Free bytes of the volume holding the directory; null when unknown.</summary>
     public long? FreeBytes() => DiskSpace.FreeBytes(DirectoryPath);
 
@@ -100,7 +103,7 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
                 // each disk flush costs a full fsync on the ack path (gate G9: 20-300 ms on a hard disk).
                 foreach (var (stream, durable) in touched)
                 {
-                    stream.Flush(flushToDisk: durable);
+                    FlushFile(stream, durable);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

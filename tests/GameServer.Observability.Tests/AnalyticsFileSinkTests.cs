@@ -217,4 +217,27 @@ public sealed class AnalyticsFileSinkTests : IDisposable
         Parsed(File("login", "20261030")).ShouldBe([1, 3]);
         Parsed(File("payment", "20261030")).ShouldBe([2]);
     }
+
+    /// <summary>
+    /// Gate G9 (review m4): only a file that received a guaranteed record in the batch goes to disk, once; a file holding only
+    /// best-effort records in the same batch is flushed to the OS.
+    /// </summary>
+    [Fact]
+    public async Task Only_the_files_holding_a_guaranteed_record_are_flushed_to_disk_once_per_batch()
+    {
+        using var sink = await StartedAsync();
+        var flushes = new List<(string File, bool ToDisk)>();
+        sink.FlushFile = (stream, toDisk) =>
+        {
+            flushes.Add((Path.GetFileName(stream.Name), toDisk));
+            stream.Flush(toDisk);
+        };
+
+        await WriteAsync(sink, Record("login", 1), Record("ledger", 2) with { Guaranteed = true }, Record("login", 3));
+
+        flushes.OrderBy(f => f.File, StringComparer.Ordinal).ShouldBe(
+            [("g-inst-1-ledger-20261030.jsonl", true), ("g-inst-1-login-20261030.jsonl", false)]);
+        Parsed(File("ledger", "20261030")).ShouldBe([2]);
+        Parsed(File("login", "20261030")).ShouldBe([1, 3]);
+    }
 }
