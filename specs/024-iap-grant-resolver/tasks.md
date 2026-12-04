@@ -1,0 +1,267 @@
+# Tasks: 024 iap-grant-resolver
+
+Spec: `spec.md`; research with file:line: `research.md`. Owner decisions 2026-12-04 (spec "Owner decisions"). Phases run in order
+except where marked: phase 3 (helpers) touches only `EconomyModel.cs` / `EconomyOperations.cs` / `IapOptions.cs` and may run in a
+worktree in parallel with phase 2; phases 1, 2 and 4 all touch `CommandRunner.cs`/`CommandContext.cs` or the kit double and must stay
+sequential. Each phase ends with a commit and a green run of the projects it touches (checkpoint). Tests:
+`DOTNET_ROOT=$HOME/.dotnet10` (bash), in-memory and File (`GAMESERVER_TEST_STORE=File`). Couchbase items: T072 (a local Couchbase EE
+7.6.13 was used for the 0.8.0 gate on 2026-12-04; run them if it is still available, else they join the gate list).
+
+## Phase 0 — Baseline and pins (before any production change)
+
+- [ ] T001 Record the baseline on `d1b38f5` (+ this spec commit): `--no-incremental` Release build 0 warnings; full suite totals on
+  in-memory and File (023 end: 3 700 / 3 567 passed / 133 skipped, then gate fixes `93a2b61`, `0d0fa41`, `24a9374`). Done when:
+  numbers written under this task. Effort S.
+- [ ] T002 Golden pin of an unscoped command (FR-012, SC-001), `tests/GameServer.Platform.Tests/Commands/CommandReceiptGoldenTests.cs`:
+  a test module command with Touches 2, Reads 1, one claim, one analytics entry and a committed business code, run through
+  `CommandRunner` on the in-memory store wrapped in `tests/GameServer.Platform.Tests/Infrastructure/RecordingStore.cs`, fixed clock,
+  actor, player and request id. Assert (a) the stored `rcpt::` JSON equals the fixture `Fixtures/receipt-golden-unscoped.json`
+  byte-for-byte, (b) the ordered keys of the transaction's `GetManyAsync` equal `Fixtures/receipt-golden-unscoped.keys.txt`. Fixtures
+  generated **at this commit** (023 runner) with `UPDATE_GOLDEN=1` and committed. Done when: green on unmodified code; the fixture
+  files are in the commit; a deliberate one-byte change to the fixture makes the test fail (checked once, reverted). Effort M.
+- [ ] T003 Golden pin of the IAP `iap.json` path (SC-003 preparation): same harness with `EconomyModule` + `IapModule()` +
+  sample resources/iap config, `iap.purchase` of `google:gems_100` (granted) and of `google:starter_pack` with sword at 10 (parked),
+  fake `VerifiedPurchase` with fixed token/order id. Fixtures `receipt-golden-iap-granted.json`, `receipt-golden-iap-parked.json`
+  (+ keys). Done when: green on unmodified code, fixtures committed. Effort M. Depends on T002 (harness).
+
+Checkpoint 0: commit `test(platform): golden receipts and read keys of unscoped commands (024 T002-T003)`; Platform tests green.
+
+## Phase 1 — Core scope API and runner (US1, FR-001..FR-014)
+
+- [ ] T010 Core types (FR-001, FR-002): new `src/GameServer.Core/Commands/CommandScope.cs` (`CommandScope`,
+  `ICommandScopeResolver<in TRequest>` with the XML doc of FR-001); `CommandRegistration.ScopeResolverType`, virtual `ResolveScope`
+  (base `NotSupportedException`, typed override casts and calls `Resolve`), new 3-argument constructor, `ScopedBy<TScope>()`,
+  `WithHandler` copies the type (`CommandRegistration.cs:50-110`); `CommandDescriptor` XML doc "bound" (`CommandDescriptor.cs:5-8`).
+  Done when: unit tests (`tests/GameServer.Platform.Tests/Commands/CommandScopeRegistrationTests.cs`) — `ScopedBy` returns a new
+  registration with the type and the same descriptor/handler; `WithHandler` keeps it; the 2-argument constructor gives null;
+  `ResolveScope` calls the resolver with the typed request; Core still references nothing new (architecture tests green). Effort S.
+- [ ] T011 Scope rule helper (FR-004, FR-005): internal `CommandScopes.Apply(CommandDescriptor bound, CommandScope scope, Type
+  resolverType)` in `src/GameServer.Platform/Commands/CommandScopes.cs` returning the effective descriptor or the violation line (exact
+  FR-004 text). Done when: `CommandScopesTests` cover — subset OK; null Touches / Reads; Touches empty; 5 Touches; repeated Touch;
+  Touch outside bound Touches (a bound Read id included); Read outside bound; Read also in Touches; repeated Read; canonical order
+  (scope `[b, a]` on bound `[a, b, c]` → `[a, b]`; Reads taken from bound Touches-then-Reads order); every line contains the operation,
+  the resolver's full name, the offending id, the scope, the bound and `Fix:`. Effort M. Depends on T010.
+- [ ] T012 Startup validation (FR-009, FR-010): `ModuleRegistry.ValidateCommands` (`ModuleRegistry.cs:294-360`) checks
+  `ScopeResolverType` (non-abstract class, implements `ICommandScopeResolver<RequestType>`) and its constructor parameters with the
+  query-handler rule — extract the forbidden-parameter walk of `QueryHandlerDependencies` (`src/GameServer.Platform/Queries/
+  QueryHandlerDependencies.cs`) into a shared internal helper used by both (no change to query lines; `ModuleRegistryQueries.cs:103`
+  tests unchanged). Done when: tests — wrong request type (registration built with the `Type` constructor), abstract type, a
+  constructor taking `ITransactionalDocumentStore` → one line each naming module, command and type; a valid one → no line; a
+  `ReplaceHandler` of a scoped command keeps the type (registry `Commands[op].ScopeResolverType`); query dependency tests green
+  unchanged. Effort M. Depends on T010.
+- [ ] T013 Runner (FR-003..FR-008): `CommandRunner.ExecuteCoreAsync` computes the effective descriptor lazily once per execution after
+  the fast replay and the guards (`:85-107`), reused across rounds (`:109-122`); `ExecuteTransactionAsync` / `RunAttemptAsync` take the
+  effective descriptor (keys `:198-200`, context `:319`, commit `:338`, audit `:356`, Dev record `:357-362`, receipt `:365`, sizes
+  `:332`/`:368`); violation → one Error line (category `GameServer.Commands`) + `ReportedFailure.Mark(new GameServerException(
+  CoreErrorCodes.Internal, …))`; `CommandContext` gets the optional bound for the FR-007 suffix (`CommandContext.cs:41-59`, `:85-89`,
+  `:208-214`). Done when: build green; T002/T003 goldens green **unchanged**; full Platform and Platform.Web suites green. Effort L.
+  Depends on T011.
+- [ ] T014 Runner tests (spec US1, proposal §10 tests 2–5), `tests/GameServer.Platform.Tests/Commands/CommandScopeRunnerTests.cs`
+  with a test module whose command (bound Touches `a`, `b`, `c`, Reads `r`, `s`) is scoped by a test resolver driven by the request:
+  1. scope `[a] / [r]`: `RecordingStore` shows the transaction read exactly `pa_a/<p>`, `pa_r/<p>`, `rcpt::…` in that order;
+  2. `Set("b")` → 500 (`InvalidOperationException` DAT-09 with the FR-007 suffix); `Get("s")` → 500 DAT-11 with the suffix;
+  3. scope outside the bound / empty / repeated / Read in Touches → `INTERNAL`, **no** transaction call recorded, exactly one Error
+     line containing `Fix:` in the captured log (no `Unhandled exception.` line), metric `INTERNAL`;
+  4. resolver call counter: 1 after a run forced to 3 attempts (write conflict injected through the in-memory store's conflict hook
+     or `StoreFaultInjector`), 1 after a `DocumentExists` round, 0 on `TryReplayAsync`, 0 on the runner fast replay, 0 on an
+     in-transaction replay (receipt committed by another runner between the fast check and the attempt);
+  5. receipt `SchemaVersions` keys = `{a, r}`; `updates` lists only written client-visible aggregates;
+  6. resolver throwing `GameServerException(BadRequest)` → 400 with nothing read; throwing `InvalidOperationException` → 500;
+  7. guards still receive the bound descriptor.
+  Done when: green on in-memory and File. Effort L. Depends on T013.
+- [ ] T015 Docs (FR-013, FR-014): PCR platform §2 (bound vs scope, rule, canonical order, "computed once, never on replay"), §3
+  (replay), §10 (extension point `ScopedBy`); module-authoring §3 (scoped command example) and §6 (`ReplaceHandler` keeps the scope
+  resolver); record in this task the constitution check (principle I wording holds, no amendment). Done when: each doc names
+  `ICommandScopeResolver`, `ScopedBy` and the FR-004 rule; grep "Static description" in `src/` = 0. Effort S. Depends on T013.
+
+Checkpoint 1: commit `feat(platform): per-request command scope within the declared bound (024, FG-057 D1-a)`; Platform, Platform.Web,
+Architecture tests green; T002/T003 goldens unchanged.
+
+## Phase 2 — Test kit (US5, FR-015..FR-019)
+
+- [ ] T020 `CommandContextDouble.WithScope(CommandScope)` and `WithScopeOf<TRequest>(ICommandScopeResolver<TRequest>, TRequest)`
+  (configure-phase, `Configure` guard `CommandContextDouble.cs:509-519`); at freeze (`CreateInner` `:464-482`) resolve the scope with
+  the double's config, apply `CommandScopes.Apply` (violation → `InvalidOperationException` with the runner's line), rebuild the
+  aggregate map to the scope, keep the effective descriptor in `Descriptor` and add `BoundDescriptor`; pass the bound to the inner
+  `CommandContext` and to the `DevCommandEntry` scratch context (`:451-459`). `MeasureWrites` (`:403-420`) and `MeasureReceipt`
+  (`AccountCreationCheck.cs:140-167`) follow `Descriptor`. `TestKitArchitectureTests` allow-list + `CommandScopes`. Done when: kit
+  tests (TestKit test project, a test module with a scoped command) — `Get`/`Set` outside the scope throw the runner's messages;
+  `CheckCommit` / `PreviewCommit` list only effective Touches; a scope violation message equals the runner's line; a double without
+  `WithScope*` equals 023 behaviour (existing kit tests green unchanged); `WithScopeOf` after `WithConfig` uses that config. Effort M.
+  Depends on T013.
+- [ ] T021 Receipt parity of a scoped command (FR-017): `ReceiptParityTests` gains
+  `A_scoped_command_receipt_measures_the_same_in_the_host_and_the_double` (host with the T014 test module, double with the same scope).
+  Done when: 0 bytes difference; existing parity tests green. Effort S. Depends on T020.
+- [ ] T022 Docs (FR-019): consumer guide §5 (kit: `WithScope` / `WithScopeOf`, `BoundDescriptor`), module-authoring §8. Done when: both
+  name the two methods and say "without them the double uses the bound". Effort S. Depends on T020.
+
+Checkpoint 2: commit `feat(testkit): scoped command doubles (024)`; TestKit, Platform.Web, Architecture tests green.
+
+## Phase 3 — Helpers (US6, FR-055..FR-057) — may run in parallel with phase 2
+
+- [ ] T030 `EconomyAggregates.For(ResourceCatalog, string)` and `TouchesFor(ResourceCatalog, IEnumerable<string>)`
+  (`src/GameServer.Modules.Economy/EconomyModel.cs:62-75`); `EconomyOperations.Apply` and `Balance` (`EconomyOperations.cs:36-42`,
+  `:130-139`) use `For`. Done when: tests — currency → `wallet`, item → `inventory`, unknown → null; `TouchesFor` dedupes and orders
+  `wallet`, `inventory`, throws `ArgumentException` naming an unknown resource; every Economy test green unchanged. Effort S.
+- [ ] T031 Static `IapOptions.UsesFakeVerifier(bool? useFakeVerifier, GameServerOptions gameServer)` (`iapa/IapOptions.cs:20-31`); the
+  instance method delegates. Done when: the 023 truth-table test (`StoreVerifierChoiceTests`) also asserts the static form for every
+  row; grep `AllowsDevelopmentTools` in `src/GameServer.Modules.Iap.Adapters/` still only in `AllowsFakeVerifier`. Effort S.
+- [ ] T032 Docs (FR-056): PCR economy helper rows; PCR iap "Lựa chọn verifier là public" adds the static form. Done when: both rows
+  present. Effort S. Depends on T030, T031.
+
+Checkpoint 3: commit `feat(economy,iap): resource-to-aggregate helper and static verifier rule (024, FG-044/FG-045 rest)`; Economy,
+SampleGame (verifier classes) tests green.
+
+## Phase 4 — Self-granting resolver (US2, US3, US4, FR-020..FR-052)
+
+- [ ] T040 Public types (FR-020): new `src/GameServer.Modules.Iap/IapSelfGrantingResolver.cs` (`IIapSelfGrantingResolver`,
+  `IapProductKey`, `IapGrantPlan`, `IapSelfGrantRequest`, `IapSelfGrantOutcome`) with XML doc (purity, ledger, no claim, no `iap`
+  write). Done when: build green; architecture tests (business project → Core + Economy only, ARC-01) green. Effort S.
+- [ ] T041 Registration and bound (FR-021, FR-022, FR-024): `IapModuleOptions.UseSelfGrantingResolver<T>(mayTouch, mayRead)` with
+  every FR-021 refusal; `IapModule` stores the type and lists; `IapPurchaseHandler.Bound(...)`; `IapModuleDefinition.Describe`
+  overload — registration `.ScopedBy<IapPurchaseScope>()` only with a self-granting resolver; module registers `T` transient,
+  `IapPurchaseScopeSettings` singleton, the startup check (T045); IAP module version `0.3.0`. Done when: tests — bound composition
+  (023 reads + mayRead, Touches `wallet, inventory, iap` + new mayTouch ids in order); without the option the registration has
+  `ScopeResolverType == null` and the descriptor equals 023's (`IapPurchaseHandler.Descriptor` / `Reading`); a 5th Touch → the
+  existing `touches 5 aggregates` startup line; unknown id → existing line; second call, empty `mayTouch`, `iap` in a list, repeated
+  ids, a touched id in `mayRead` → `ArgumentException`; `UseGrantResolver` + `UseSelfGrantingResolver` together accepted; DI holds
+  exactly one `IIapSelfGrantingResolver` descriptor. Effort M. Depends on T010, T040.
+- [ ] T042 `IapPurchaseScope` (FR-023): invalid purchase → `iap.json` scope without calling `Plan`; `Plan` null → `iap.json` scope =
+  023 descriptor lists (order `wallet`, `inventory`, `iap`; read-only reads); plan → plan Touches + `iap`, plan Reads; plan with empty
+  Touches, null list, `iap` inside → `InvalidOperationException` naming resolver + product + `Fix:`. Done when: unit tests for each
+  case; `Plan` call count 0 for an invalid purchase. Effort S. Depends on T041.
+- [ ] T043 Handler self-granting path (FR-025..FR-029): `IapPurchaseHandler` optional `selfGrantingResolver`; order of FR-025;
+  internal `IapSelfGrantContext` wrapper (refuses `Set("iap")`); request with `LedgerSource("iap", transactionId, orderId)` and the
+  purchase count before increment; outcome validation (granted ≤ 32, no null, resource non-empty, quantity ≥ 1; reject code HTTP 200
+  and not `OK`/`ALREADY_GRANTED`/`PURCHASE_PARKED`); count + `payment` after the resolver's entries; `IIapReporter.SelfGrantRejected`
+  (default body) + `IapReporter` Warning + counter `iap_self_grant_rejected_total{code}`. Done when: kit tests
+  `tests/SampleGame.Tests/IapSelfGrantingHandlerTests.cs` (double from `new IapModule(o => o.UseSelfGrantingResolver<T>(…))` +
+  `WithScopeOf(new IapPurchaseScope(settings, resolver), command)`) — proposal §10 tests 8–11:
+  1. plan product: resolver called once with the ledger source (`iap`, `IapAnalytics.TransactionId`, order id), its writes and ledger
+     entries commit (`PreviewCommit.Commits`), `granted` = its list, `iap` count +1, `payment` is the last outbox entry;
+  2. `Plan` null → 023 path (granted / parked, read-only resolver called, self-granting `GrantAsync` not called);
+  3. invalid → `INVALID_RECEIPT`, neither resolver called; neither path → `PRODUCT_NOT_CONFIGURED`;
+  4. seeded claim (`SeedClaim(…, playerId)`) → `ALREADY_GRANTED` + `granted_to`, `GrantAsync` not called;
+  5. `Reject(QUANTITY_LIMIT_EXCEEDED)` → rejected outcome, `PreviewCommit` = `Rejected` (no claim, no write, no outbox), reporter
+     called once; `Reject` with `ALREADY_GRANTED` / `PURCHASE_PARKED` / `OK`-like / a 409 code → `InvalidOperationException`;
+  6. resolver throws → exception propagates; resolver `Set("iap")` → `InvalidOperationException`; resolver second claim →
+     DAT-04 `InvalidOperationException`; resolver `Set` of an aggregate outside the plan → DAT-09 with the FR-007 suffix;
+  7. 33 granted lines / null line / empty resource / quantity 0 → `InvalidOperationException` naming the resolver; empty list → OK;
+  8. account binding `IfPresent` mismatch → `PURCHASE_ACCOUNT_MISMATCH` before the claim on the self-granting path.
+  Done when: green; 023 handler tests (`IapParkingHandlerTests`, `IapGrantResolverHandlerTests`, `IapAccountBindingTests`) green
+  unchanged. Effort L. Depends on T020, T042.
+- [ ] T044 Coexistence (FR-040..FR-045, SC-003), runner level in `tests/GameServer.Platform.Web.Tests/` (the T003 harness):
+  (a) T003 fixtures reproduced byte-for-byte by a registry whose `IapModule` has a self-granting resolver (granted and parked
+  `iap.json` purchases); (b) both kinds registered: an `iap.json` product runs the read-only resolver only, a plan product the
+  self-granting one only (call counters); (c) `PurchaseCount` seen by the read-only resolver includes earlier self-granting purchases
+  of the same key and the other way round (`IapSelfGrantRequest.PurchaseCount`); (d) a token claimed through one path answers
+  `ALREADY_GRANTED` (`this_player`) on the other, and a marker written with Dead Gate's key form `extref::iap_google::{token}` answers
+  `ALREADY_GRANTED`; (e) `iap.deliver_parked` / `iap.discard_parked` behave as in 023 with the resolver registered. Done when: green on
+  in-memory and File. Effort M. Depends on T043.
+- [ ] T045 Startup check per product (FR-043, FR-050..FR-052): internal `IapSelfGrantingProductsCheck : IStartupCheck` (adapter).
+  Done when: tests (host start) — invalid key, `Plan` null, plan Touches an id outside the bound (registered aggregate not in
+  `mayTouch`), plan Reads an id outside the bound, plan Touches `iap`, plan with 4 own Touches (5 with `iap`), a product also in
+  `iap.json`, `Products` throwing, resolver constructor throwing → one line each in the FR-050 form; a valid resolver → no line; config
+  not loaded → warning "did not run" and no error from this check; `--check-config` unaffected (no `IStartupCheck` runs). Record in
+  this task that a plan which **omits** an aggregate its `GrantAsync` later writes is inside the bound and cannot be caught here (DAT-09
+  at the first purchase): the mitigation is `EconomyAggregates.TouchesFor` + a kit test per listed product (PCR iap, consumer guide).
+  Effort M.
+  Depends on T042.
+- [ ] T046 Determinism across attempts (proposal §10 test 11): host-level test forcing 2 attempts of a self-granting purchase (write
+  conflict on `pa_wallet` injected between read and commit): `IapPurchaseScope.Resolve` 1 call, `GrantAsync` 2 calls, committed outbox
+  = resolver entries then `payment`, entry ids `{receiptId}:0..n` identical to a single-attempt run of the same request. Done when:
+  green on in-memory and File. Effort M. Depends on T043.
+
+Checkpoint 4: commit `feat(iap): self-granting resolver with per-product scope (024, FG-057)`; Iap (SampleGame.Tests IAP classes),
+Platform.Web, TestKit, Gm (IAP classes), Architecture tests green; T002/T003 goldens unchanged.
+
+## Phase 5 — Sample end to end (FR-060, FR-061, SC-002)
+
+- [ ] T050 Sample config and resolver: `stage_packs.json` (optional, not client-visible; FR-060 rule; catalog `StagePackCatalog`)
+  declared by `SampleGameModule` (`samples/SampleGame/SampleGame/ShopHandler.cs:79-90`); `samples/SampleHost/config/base/
+  stage_packs.json` + `manifest.json` `files`; `StagePackResolver` in `samples/SampleGame/SampleGame/` (new `ProjectReference` to
+  `src/GameServer.Modules.Iap`); host registration in `samples/SampleHost/Program.cs:16`. Done when: the sample host starts on
+  in-memory and File; `--check-config` of the sample config passes; tests that pin the sample file list / config version / config
+  report (`ConfigStartupReportTests`, `SampleAccountInitializerTests`, `IapAnalyticsTests` and any other the full run finds) updated
+  with the new file only (list each in this task). Effort M. Depends on T045, T030.
+- [ ] T051 HTTP scenarios (`tests/SampleGame.Tests/IapSelfGrantingHttpTests.cs`, theory over in-memory and File): `google:stage_pack`
+  at stage 3 → `OK`, gem +300, `granted` = `[gem 300]`, updates `wallet` + `iap` (no `inventory`), ledger record `sourceType = iap`,
+  `externalReference` = payment `transactionID`; `google:stage_bundle` → gem + potion, updates `inventory` too; gem at cap →
+  `QUANTITY_LIMIT_EXCEEDED`, no receipt, no claim (same token then `OK` after `shop.buy sword` spends gems), Warning line + counter 1;
+  same request id → replay (resolver call counter unchanged); new request id → `ALREADY_GRANTED` + `this_player`; one `payment` record
+  per committed purchase; `gems_100` and the parked `starter_pack` answer exactly as in 023 on this host. Done when: green on both
+  stores. Effort M. Depends on T050.
+- [ ] T052 Receipt parity (FR-017): `ReceiptParityTests.A_self_granting_purchase_measures_the_same_in_the_host_and_the_double`
+  (`WithScopeOf(new IapPurchaseScope(…), command)`). Done when: 0 bytes difference. Effort S. Depends on T050.
+
+Checkpoint 5: commit `feat(sample): stage packs sold by a self-granting resolver (024)`; SampleGame, Platform.Web, Architecture
+tests green.
+
+## Phase 6 — Docs (FR-062)
+
+- [ ] T060 PCR `iap`: "Luồng" (two paths, order FR-025), coexistence table (FR-042), new section "Resolver tự cấp (slice 024 — FG-057)"
+  (types, registration, bound, scope, order, rejection rules, wrapper, ledger source, counts, reporter/counter, startup lines, kit
+  recipe, test pointers), "Lỗi" (row: resolver rejection → acknowledge no), "Kiểm khi khởi động" (FR-050 lines); PCR platform done in
+  T015; consumer guide §17.6 "Selling products from a game table" with an example compiled verbatim as a test (023 T046 pattern:
+  `GuideStagePackResolver` run by a test). Done when: the guide example test is green; PCR `iap` names every FR-026 rejection rule
+  and every FR-050 line. Effort M. Depends on T051.
+- [ ] T061 Doc sweep: `README.md`, `templates/module/README.md`, `docs/html/*.html` — any page that says the descriptor is static or
+  that a resolver must be read-only gets one line pointing at the new sections (grep "static", "read-only", "UseGrantResolver" in
+  `docs/` and `templates/`). Done when: grep list recorded here, each hit handled or justified. Effort S. Depends on T060.
+
+Checkpoint 6: commit `docs: self-granting IAP resolver and command scope (024)`.
+
+## Phase 7 — Release and verify
+
+- [ ] T070 `release-notes-draft.md` final: actual type and file names, deviations, test totals, Dead Gate checklist re-read against the
+  game repository (read-only; record its HEAD). Done when: every BC of the spec has a row and a migration line; every checklist step
+  names a game file. Effort S.
+- [ ] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1`
+  Architecture.Tests. Done when: totals recorded here (baseline T001 + new tests, 0 failed, same skips). Effort S.
+- [ ] T072 Couchbase / gate items (release-notes VERIFY table V-CB4..V-CB9): run on the gate machine if Couchbase is available,
+  else record "not run" with the reason. Done when: each row has a result or the reason. Effort M.
+- [ ] T073 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
+  owner-deferred. Effort M.
+- [ ] T074 After APPROVE: `docs/releases/v0.8.0.md` gets slice 024 — intro list and drafts list, "Fixed FG ids" (FG-057, FG-055 new
+  rows; FG-043 row "023 + 024"; FG-045 note), "What is new" summary, BC rows `024/BC-1..BC-3`, zh-pvp checklist steps (from the draft),
+  gate rows (V-CB4..V-CB9), "Decisions awaiting owner override" row 024, test totals. Done when: the file names 024 in each of those
+  sections. Effort S. Depends on T073.
+
+## Dependency summary
+
+T001 → T002 → T003 → T010 → {T011, T012} → T013 → T014 → T015 → T020 → T021, T022; T030, T031 (parallel with phase 2) → T032;
+T040 → T041 → T042 → T043 (also needs T020) → T044, T045, T046 → T050 (also needs T030) → T051, T052 → T060 → T061 → T070 → T071 →
+T072 → T073 → T074.
+
+## Acceptance test map (proposal §10, adapted to 023)
+
+| # | Proposal test | Adaptation to 023 | Task / test |
+| --- | --- | --- | --- |
+| 1 | Unscoped command: receipt byte-for-byte as before, keys unchanged | pinned at 023 HEAD, not `v0.7.0`; also the `iap.json` purchase (granted and parked) | T002, T003, T013 (unchanged), T044 (a) |
+| 2 | Valid scope reads only its documents + receipt; `Set` outside scope → DAT-09; `Get` outside → DAT-11 | messages carry the FR-007 suffix | T014 (1, 2) |
+| 3 | Scope outside the bound / empty / repeated → 500 before any read or write, one log line with `Fix:` | also "Read in Touches"; line marked reported (no middleware line) | T011, T014 (3) |
+| 4 | Scope resolver not run on replay; run once despite several attempts | three replay paths; attempts and insert-race rounds | T014 (4), T046 |
+| 5 | `SchemaVersions` = scope; `updates` = written client-visible | also for the IAP self-granting purchase (`wallet` + `iap`, no `inventory`) | T014 (5), T051 |
+| 6 | `ReplaceHandler` keeps the scope resolver; wrong request type fails the start | plus abstract type and forbidden constructor parameters | T010, T012 |
+| 7 | Kit: double can set a scope; `CheckCommit` follows effective Touches | `WithScope`, `WithScopeOf`, `BoundDescriptor`; receipt parity host vs double | T020, T021, T052 |
+| 8 | Resolver with a plan grants; `granted` = its result; ledger carries the given `LedgerSource` | source = `iap` + payment transaction id + order id (019 rule, not the token) | T043 (1), T051 |
+| 9 | `Plan` null → `iap.json` path; invalid → `INVALID_RECEIPT` before the claim | the `iap.json` path is 023's (read-only resolver, parking); neither path → `PRODUCT_NOT_CONFIGURED` | T043 (2, 3), T044 (b) |
+| 10 | Claim exists → `ALREADY_GRANTED`, resolver not run; `Reject` → claim rolled back (token granted later); throw → 500, no claim | plus `granted_to`; reject-code rules; never parked | T043 (4–6), T051, V-CB6 |
+| 11 | `payment` exactly once, after the resolver's outbox, index deterministic across attempts | | T043 (1), T046 |
+| 12 | Start: bound > 4 or unknown aggregate → existing lines; plan outside the bound → startup check; `new IapModule(reg)` registers the resolver once | registration through `IapModuleOptions`; plus the Q8 line (product in both) | T041, T045 |
+| 13 | HTTP round trip with the fake verifier; kit `Create("iap.purchase", new IapModule(reg), …)` runs | sample `stage_pack` / `stage_bundle` on in-memory and File | T051, T043 |
+| — | 024 additions | coexistence of both kinds, shared counts and claim, Dead Gate key form, helpers | T044, T030, T031 |
+
+## Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| The runner change alters unscoped commands (every command of every game) | High | Golden receipt + read-key pins committed before the change (T002, T003); unscoped path uses the registration's descriptor instance; full suite both stores (T071); Couchbase suite and burst (V-CB4, V-CB9) |
+| A game `Plan` that depends on state or differs between the scope and the handler | Med | Interface takes config only; scope resolver constructor rule (FR-009); mismatch fails safe as DAT-09/DAT-11 → `INTERNAL`, nothing committed, not acknowledged; documented |
+| A plan omits an aggregate `GrantAsync` writes (inside the bound, so not caught at start) | Med | `EconomyAggregates.TouchesFor`; one kit test per listed product (consumer guide, Dead Gate checklist step 6); follow-up kit dry-run helper |
+| Resolver game code not deterministic across attempts (outbox index of `payment`) | Med | Documented purity (CMD-04); T046 pins framework order; Dead Gate code already runs as a handler today |
+| Sample config file breaks tests that pin the sample config (file list, version, report) | Low | File optional; T050 lists every updated test; no change to existing files' content |
+| Default "product in both places fails the start" contradicts the proposal's suggestion | Low | Marked [DEFAULT]; one startup line to drop if the owner prefers "resolver wins" (run-time rule already is) |
+| Self-granting path touches `iap` on every purchase (cost, 3 own Touches max for a plan) | Low | Marked [DEFAULT]; alternative (no counts on that path) is a local change in T043 |
+| Dead Gate ledger moves from `store_iap` + token to `iap` + transaction id | Med (data / refunds) | Checklist step 3 (`GameCash.Classification`, queries); framework rule since 019 (LOG-05) |
+| `CommandContext` / `CommandRegistration` signature changes ripple into the kit and account writer | Low | Optional constructor arguments only; kit allow-list updated in T020; Architecture tests |
