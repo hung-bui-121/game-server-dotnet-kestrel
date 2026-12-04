@@ -10,7 +10,8 @@ namespace GameServer.Platform.Web.Middleware;
 /// <summary>
 /// Outermost error middleware (inside the request event's middleware): maps exceptions to catalog codes (API-04, API-05) and turns unmatched
 /// routes into catalog 404s. Unknown exceptions become 500 <c>INTERNAL</c> without details. A reported failure (a read failure, FG-029, or
-/// a failed account creation, <see cref="ReportedFailure"/>) gets its envelope but no second log line.
+/// a failed account creation, <see cref="ReportedFailure"/>) gets its envelope but no second log line. Its lines carry the request's
+/// correlation id (<see cref="CorrelationMiddleware"/>) as <c>RequestId</c>, like every line logged inside the pipeline.
 /// </summary>
 public sealed class ExceptionMiddleware(RequestDelegate next, ErrorResponseWriter writer, ILogger<ExceptionMiddleware> logger)
 {
@@ -24,40 +25,52 @@ public sealed class ExceptionMiddleware(RequestDelegate next, ErrorResponseWrite
                 await writer.WriteAsync(context, CoreErrorCodes.NotFound);
             }
         }
-        catch (GameServerException ex)
-        {
-            // A read failure or a failed account creation was already logged once where it happened (FR-026, T082 m1).
-            var reported = ReportedFailure.IsReported(ex);
-            if (!reported && ex.Code.HttpStatus >= 500)
-            {
-                logger.LogError(ex, "Request failed with {Code}: {Detail}", ex.Code.Name, ex.Detail);
-            }
-            else if (!reported)
-            {
-                logger.LogInformation("Request rejected with {Code}: {Detail}", ex.Code.Name, ex.Detail);
-            }
-
-            await writer.WriteAsync(context, ex.Code, ex.RetryAfterMs, ex.Details, ex.Errors);
-        }
-        catch (BadHttpRequestException ex)
-        {
-            var code = ex.StatusCode == StatusCodes.Status413PayloadTooLarge ? CoreErrorCodes.PayloadTooLarge : CoreErrorCodes.BadRequest;
-            logger.LogInformation(ex, "Bad HTTP request: {Code}", code.Name);
-            await writer.WriteAsync(context, code);
-        }
-        catch (InvalidProtocolBufferException ex)
-        {
-            logger.LogInformation(ex, "Invalid Protobuf body.");
-            await writer.WriteAsync(context, CoreErrorCodes.BadRequest);
-        }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
             // Client went away; nothing to write.
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Unhandled exception.");
-            await writer.WriteAsync(context, CoreErrorCodes.Internal);
+            // This middleware runs outside CorrelationMiddleware, whose log scope has ended once an exception reaches here: without
+            // this scope the line would carry only the host's RequestId (the connection's trace identifier), not X-Request-Id.
+            using (CorrelationMiddleware.BeginLogScope(logger, CorrelationMiddleware.GetCorrelationId(context)))
+            {
+                await WriteErrorAsync(context, ex);
+            }
+        }
+    }
+
+    private async Task WriteErrorAsync(HttpContext context, Exception exception)
+    {
+        switch (exception)
+        {
+            case GameServerException ex:
+                // A read failure or a failed account creation was already logged once where it happened (FR-026, T082 m1).
+                var reported = ReportedFailure.IsReported(ex);
+                if (!reported && ex.Code.HttpStatus >= 500)
+                {
+                    logger.LogError(ex, "Request failed with {Code}: {Detail}", ex.Code.Name, ex.Detail);
+                }
+                else if (!reported)
+                {
+                    logger.LogInformation("Request rejected with {Code}: {Detail}", ex.Code.Name, ex.Detail);
+                }
+
+                await writer.WriteAsync(context, ex.Code, ex.RetryAfterMs, ex.Details, ex.Errors);
+                break;
+            case BadHttpRequestException ex:
+                var code = ex.StatusCode == StatusCodes.Status413PayloadTooLarge ? CoreErrorCodes.PayloadTooLarge : CoreErrorCodes.BadRequest;
+                logger.LogInformation(ex, "Bad HTTP request: {Code}", code.Name);
+                await writer.WriteAsync(context, code);
+                break;
+            case InvalidProtocolBufferException ex:
+                logger.LogInformation(ex, "Invalid Protobuf body.");
+                await writer.WriteAsync(context, CoreErrorCodes.BadRequest);
+                break;
+            default:
+                logger.LogError(exception, "Unhandled exception.");
+                await writer.WriteAsync(context, CoreErrorCodes.Internal);
+                break;
         }
     }
 }
