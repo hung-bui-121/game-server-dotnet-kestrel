@@ -139,7 +139,9 @@ namespace GameServer.Client
         /// Business code (HTTP 200) of the IAP purchase, <b>committed</b> (it has a receipt: <c>CommandResult.Committed</c> is true;
         /// slice 023): the purchase is paid and kept in section <c>iap</c> because its goods do not fit yet. Acknowledge / finish the
         /// store purchase (<see cref="IapPurchases.ShouldAcknowledge(CommandResult{GameServer.Modules.Iap.Protocol.V1.IapPurchaseResult})"/>),
-        /// show "waiting for space" and send <c>FrameworkRoutes.IapDeliverParked</c> once there is room.
+        /// show "waiting for space" and send <c>FrameworkRoutes.IapDeliverParked</c> once there is room. <c>CommandResult.Result</c> holds
+        /// the committed <c>IapPurchaseResult</c>: <c>granted</c> empty, <c>parked</c> = the kept grants, <c>parked_id</c> = the entry in
+        /// section <c>iap</c>.
         /// </summary>
         public const string PurchaseParked = "PURCHASE_PARKED";
 

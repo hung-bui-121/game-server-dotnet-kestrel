@@ -368,8 +368,10 @@ public sealed class WholeCallCommitTests
         expired.Code.ShouldBe("BATTLE_EXPIRED");
         expired.Committed.ShouldBeTrue();
         expired.ReceiptId.ShouldNotBeNullOrEmpty();
+        expired.Result.ShouldNotBeNull("a committed business code carries its committed result (v0.8.0 gate F1)");
         rejected.Code.ShouldBe("NO_ACTIVE_BATTLE");
         rejected.Committed.ShouldBeFalse();
+        rejected.Result.ShouldBeNull();
         start.Committed.ShouldBeTrue();
     }
 

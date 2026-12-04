@@ -73,13 +73,21 @@ namespace GameServer.Client
 
         public bool Replayed => Response.Replayed;
 
-        /// <summary>Module result; null when rejected or unreadable.</summary>
+        /// <summary>
+        /// Module result of every committed answer: <c>OK</c>, and a business code committed with <c>CommandOutcome.Commit(result,
+        /// code)</c> (<see cref="Committed"/> true), for example <see cref="ErrorCodes.PurchaseParked"/> with its <c>parked</c> grants and
+        /// <c>parked_id</c>; a replay holds the committed result again. Null when this answer was a rejection (no receipt, the server
+        /// sends no result) or when the bytes are unreadable (<see cref="ResultUnreadable"/>).
+        /// </summary>
         public TResult? Result { get; }
 
         /// <summary>Some sections could not be refreshed after the command; call <c>RefreshSectionsAsync</c> later.</summary>
         public bool SectionsStale { get; }
 
-        /// <summary>The command was answered but its result bytes did not parse with the given parser.</summary>
+        /// <summary>
+        /// The command was answered with a committed result (<c>OK</c> or a committed business code) whose bytes did not parse with the
+        /// given parser; <see cref="Result"/> is null and the call did not throw. Read the state from the sections instead.
+        /// </summary>
         public bool ResultUnreadable { get; }
     }
 

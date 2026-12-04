@@ -232,9 +232,10 @@ Một purchase đã trả tiền mà quà vượt `maxQuantity` của một reso
    đã kiểm (cả hai từ chối tổng như vậy) nhánh này không xảy ra; nó giữ cho handler dựng từ catalog khác.
 1. `iap.purchase`, quà không vừa (kiểm mọi grant cùng lúc, tổng theo resource, tràn `long` = không vừa): không cấp gì, thêm entry,
    commit claim + entry + `purchaseCounts` + record `payment` (tiền đã bị lấy), **không** có ledger. Trả
-   `CommandOutcome.Commit(result, PURCHASE_PARKED)`: `IapPurchaseResult.granted` rỗng, `parked` = quà, `parked_id`. Một product hai
-   grant mà chỉ grant thứ hai không vừa → park cả product. Gửi lại cùng request id = replay `PURCHASE_PARKED`; request id mới =
-   `ALREADY_GRANTED`. Receipt hết hạn (slice 019) rồi gửi lại cùng id → handler chạy lại → `ALREADY_GRANTED`.
+   `CommandOutcome.Commit(result, PURCHASE_PARKED)`: `IapPurchaseResult.granted` rỗng, `parked` = quà, `parked_id` (SDK:
+   `CommandResult.Result`, có cho mọi answer đã commit, kể cả replay). Một product hai grant mà chỉ grant thứ hai không vừa → park
+   cả product. Gửi lại cùng request id = replay `PURCHASE_PARKED`; request id mới = `ALREADY_GRANTED`. Receipt hết hạn (slice 019)
+   rồi gửi lại cùng id → handler chạy lại → `ALREADY_GRANTED`.
 2. `iap.deliver_parked` (Player, body rỗng `IapDeliverParkedRequest`): duyệt entry theo thứ tự; entry vừa (tất cả grant) → cấp với
    ledger source của purchase (`sourceType = iap`, `externalReference` = `transactionId`, `orderId`) và xoá entry; entry không vừa
    ở lại và **không chặn** entry sau. Kết quả: entry đã giao (`parked_id`, store, product, grants) và số còn lại. Luôn `OK`, kể cả

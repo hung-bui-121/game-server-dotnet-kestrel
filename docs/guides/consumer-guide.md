@@ -776,7 +776,9 @@ Commands are deduplicated by request id, so the SDK retries every retryable code
 logins (not deduplicated, section 13.1) and for a game's own retry decisions. A business code (HTTP 200, in
 `CommandResult.Code`) can be committed: `CommandOutcome<T>.Commit(result, code)` writes state and a receipt with a code (for
 example `BATTLE_EXPIRED` of the sample game). Ask `CommandResult.Committed` (review r1 M1): a non-empty `ReceiptId` = committed
-(or replayed); an empty one = this answer was a rejection. When `CommandResult.EarlierAttemptMayHaveCommitted` is true (an earlier
+(or replayed); an empty one = this answer was a rejection. `CommandResult.Result` holds the committed result of every committed
+answer, business codes included (`PURCHASE_PARKED`: `Parked`, `ParkedId`), and is null on a rejection; tell the outcome by `Code`,
+never by `Result != null`. When `CommandResult.EarlierAttemptMayHaveCommitted` is true (an earlier
 attempt or call with the same id got no answer or an unknown-outcome answer, review r2 m1), that earlier attempt may still have
 committed: do not resend with a new id. The two HTTP 200 codes of the "no" rows above, `AGGREGATE_TOO_LARGE` and
 `COMMAND_OUTPUT_TOO_LARGE`, cannot be committed: the runner (and the kit) refuse such a commit as a programming error (review r1
@@ -2406,7 +2408,7 @@ answer (`OK`, `PURCHASE_PARKED`) and for `ALREADY_GRANTED`, false for every reje
 | Answer of `FrameworkRoutes.IapPurchase` | Client |
 | --- | --- |
 | `OK` | acknowledge / finish; the goods are in `wallet` / `inventory` |
-| `PURCHASE_PARKED` (committed) | acknowledge / finish; show "waiting for space" from section `iap` (`FrameworkSections.Iap`); after the player makes room, send `FrameworkRoutes.IapDeliverParked` (empty `IapDeliverParkedRequest`) |
+| `PURCHASE_PARKED` (committed) | acknowledge / finish; show "waiting for space" from section `iap` (`FrameworkSections.Iap`) or from `result.Result` (`Parked` = the kept grants, `ParkedId` = the entry, `Granted` empty); after the player makes room, send `FrameworkRoutes.IapDeliverParked` (empty `IapDeliverParkedRequest`) |
 | `ALREADY_GRANTED` | acknowledge / finish (the claim was kept earlier). `IapPurchases.GrantedTo(result)`: `this_player` = a restore or store re-delivery of this player (nothing to show); `other_player` = another account holds it (show the support path); null = unknown |
 | `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full, or grants that could never fit), `PURCHASE_ACCOUNT_MISMATCH` | do **not** acknowledge; the store presents the purchase again (or refunds it) |
 | thrown `STORE_UNAVAILABLE` or an unknown outcome (`NETWORK_ERROR`, `COMMIT_UNKNOWN_RETRY`, …) | do **not** acknowledge; resend the pending command with the same request id (section 13.5) |

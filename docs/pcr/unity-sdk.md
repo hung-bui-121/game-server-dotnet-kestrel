@@ -32,6 +32,9 @@ Yêu cầu: Unity 2021.3+ (C# 9, .NET Standard 2.1). Code SDK giữ C# 9, không
 - **Command**: body serialize **một lần**, mọi lần retry gửi lại đúng mảng bytes đó cùng `X-Request-Id` **và cùng token** (đọc một lần
   trước vòng retry) → server replay, một hiệu ứng. Khi server đã trả lời, `SendCommandAsync` **không ném lỗi**: refetch section thất bại
   → `SectionsStale = true`, result không đọc được → `ResultUnreadable = true` (game retry bằng request mới sẽ áp dụng hai lần).
+  `CommandResult.Result` được parse cho **mọi answer đã commit** (`OK`, hoặc code nghiệp vụ có receipt từ
+  `CommandOutcome.Commit(result, code)`, ví dụ `PURCHASE_PARKED`, `BATTLE_EXPIRED`; replay trả lại result đã commit); null khi câu
+  trả lời là từ chối (không receipt, server không gửi result) hoặc khi bytes không đọc được (v0.8.0 gate F1; trước đó chỉ `OK`).
 - **Login không tự retry** khi kết quả không chắc (mất response, timeout, 503, 500): server không khử trùng login và mỗi login thu hồi
   phiên cũ, một bản trùng đến muộn sẽ làm phiên client đang giữ bị `SESSION_REPLACED`. Chỉ retry câu trả lời chứng minh không có gì
   được commit: `RATE_LIMITED` (guest và provider) và, **chỉ guest login**, 409 `CONCURRENT_UPDATE` (slice 022: đã trả lời nên không
@@ -381,6 +384,8 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
 - `ShouldAcknowledge(CommandResult<IapPurchaseResult> result)` = `result.Committed || result.Code == ErrorCodes.AlreadyGranted`:
   true cho `OK`, `PURCHASE_PARKED` (committed, có receipt) và `ALREADY_GRANTED`; false cho mọi lần từ chối (`INVALID_RECEIPT`,
   `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED`, …). Một code nghiệp vụ mới mà có receipt cũng là committed → true.
+- Với `PURCHASE_PARKED`, `result.Result` (`IapPurchaseResult`) có `parked` (quà được giữ) và `parked_id` (entry trong section
+  `iap`), `granted` rỗng; test `tests/GameServer.Client.Tests/CommittedResultClientTests.cs`.
 - `ShouldAcknowledge(GameServerException exception)`: luôn false (lỗi ném không bao giờ chứng minh server đã giữ tiền).
 - Hằng `ErrorCodes.PurchaseParked`, `ProductNotConfigured`, `AlreadyGranted` (XML doc: nghĩa commit và luật acknowledge).
   `IsDefinitelyNotCommitted` không đổi (mọi code mới là HTTP 200; `PURCHASE_PARKED` commit).
