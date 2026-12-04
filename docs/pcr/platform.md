@@ -51,7 +51,10 @@ Budget tổng = giá trị × số instance.
   luật audit, receipt (`schemaVersions` = tập đã đọc) và kích thước; guard vẫn nhận bound. Command không `ScopedBy` chạy byte-for-byte
   như 023 (golden test receipt + key đọc, `CommandReceiptGoldenTests`). Resolver phải thuần theo request và config (không store, đồng hồ,
   ngẫu nhiên, I/O): scope không thể phụ thuộc state của player. Constitution nguyên tắc I giữ nguyên: mọi ghi vẫn nằm trong `Touches`
-  đã khai (≤ 4).
+  đã khai (≤ 4). Handler đọc scope hiệu lực qua `ICommandContext.Scope` (Core, default member: null khi không scoped hay context không
+  biết; review 024 N4 — handler IAP tự cấp so plan của nó với scope). `CommandScopes` và `ConstructorDependencies` (luật constructor
+  của scope resolver / query handler) là public chỉ vì adapter IAP của framework dùng chúng, có `[EditorBrowsable(Never)]`: không
+  phải điểm mở rộng cho module (review 024 N2, N6).
 - Đọc bundle (DAT-11): **mặc định đọc tuần tự** `GetOptionalAsync` (N + 1 RTT) cho tới khi TST-04 (V23-T1) và
   bộ conformance chạy trên cluster thật. **Phát hiện khi implement (SDK 3.10.0):** `GetMulti` không trả
   `TransactionGetResult`, nên ở chế độ `Couchbase:UseGetMulti=true` mỗi aggregate **thực sự bị ghi** cần thêm một

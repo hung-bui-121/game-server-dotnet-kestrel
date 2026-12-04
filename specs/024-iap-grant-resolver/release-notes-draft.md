@@ -80,11 +80,15 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   resolver's list.
 - `Reject(code)` → that code, nothing committed (claim, state, outbox), never parked; the client does not acknowledge (the store
   presents the purchase again or Google refunds it after 3 days); Warning `iap purchase refused by the self-granting resolver: …`,
-  counter `iap_self_grant_rejected_total{code}`. A reject with `OK`, `ALREADY_GRANTED`, `PURCHASE_PARKED` or a non-200 code, more than
-  32 `granted` lines, a null line, an empty resource or a quantity below 1, a write of `iap`, a second claim, or an exception →
-  500 `INTERNAL`, nothing committed.
-- Startup check per product: invalid key, `Plan` null, plan outside the bound, plan touching `iap`, product also in `iap.json` →
-  one line each `[module iap] self-granting resolver {type}: product '{store}:{id}' … Fix: … (FG-057)`. A plan that omits an aggregate
+  counter `iap_self_grant_rejected_total{code}`. A player who stays at the cap for 3 days loses a Google purchase to the refund: show
+  a "make room" prompt on a resolver rejection (review r1 S2). A reject with `OK`, `ALREADY_GRANTED`, `PURCHASE_PARKED` or a non-200
+  code, more than 32 `granted` lines, a null line, an empty resource or a quantity below 1, a write of `iap`, a second claim, a
+  handler plan different from the request's scope (`Plan` not pure, `ICommandContext.Scope`), or an exception → 500 `INTERNAL`,
+  nothing committed.
+- Startup check per product: invalid key, `Plan` null, plan outside the bound, plan touching `iap`, product also in `iap.json`
+  (also an `iap.json` key `Plan` answers for that `Products` does not list), a `Plan` that throws (that product only) → one line each
+  `[module iap] self-granting resolver {type}: product '{store}:{id}' … Fix: … (FG-057)`. A resolver constructor taking a store,
+  runner, writer or the provider → one startup line per parameter (review r1 N2). A plan that omits an aggregate
   its `GrantAsync` writes is inside the bound and fails at the first purchase (DAT-09 → `INTERNAL`): build plans with
   `EconomyAggregates.TouchesFor` and test each product in the kit.
 
@@ -106,14 +110,16 @@ None, either or both may be registered. Per product `Plan` decides: non-null →
 | --- | --- | --- | --- | --- |
 | BC-1 | `IapPurchaseHandler` constructor gains a last optional parameter `selfGrantingResolver` (FR-024) | code compiled against 023 calling the constructor (tests), not recompiled | `MissingMethodException` | recompile (source compatible) |
 | BC-2 | `ReplaceHandler` keeps the scope resolver of a scoped command (FR-010) | a game replacing `iap.purchase` while registering a self-granting resolver | the replacement handler gets DAT-09/DAT-11 (500) outside the request's scope | declare the aggregates in `mayTouch` / `mayRead`, or do not replace |
-| BC-3 | A product listed by the self-granting resolver must not be in `iap.json` (FR-043) | deployments that opt into the resolver | the host does not start: one `[module iap] self-granting resolver …` line | remove the product from `iap.json` in the same config change |
+| BC-3 | A product listed by the self-granting resolver (or one its `Plan` answers for, review r1 S1) must not be in `iap.json` (FR-043) | deployments that opt into the resolver | the host does not start: one `[module iap] self-granting resolver …` line | remove the product from `iap.json` in the same config change |
 
 Additive (no break): `CommandScope`, `ICommandScopeResolver<T>`, `CommandRegistration.ScopeResolverType` / `ResolveScope` /
 `ScopedBy` / 3-argument constructor, kit `WithScope` / `WithScopeOf` / `BoundDescriptor`, `IIapSelfGrantingResolver`,
 `IapProductKey`, `IapGrantPlan`, `IapSelfGrantRequest`, `IapSelfGrantOutcome`, `IapModuleOptions.UseSelfGrantingResolver`,
 `IapPurchaseHandler.Bound`, `IapPurchaseScope`, `IapPurchaseScopeSettings`, `IapModuleDefinition.Describe` overload,
 `IIapReporter.SelfGrantRejected` (empty default body), counter `iap_self_grant_rejected_total`, `EconomyAggregates.For` / `TouchesFor`,
-static `IapOptions.UsesFakeVerifier(bool?, GameServerOptions)`.
+static `IapOptions.UsesFakeVerifier(bool?, GameServerOptions)`, `ICommandContext.Scope` (default member, null), and — framework
+helpers made public for the IAP adapter, `[EditorBrowsable(Never)]`, not extension points — `CommandScopes` and
+`ConstructorDependencies` (review r1 N2, N6).
 
 ## Dead Gate (zh-pvp) migration checklist — after the `v0.8.0` tag
 
@@ -185,6 +191,9 @@ bump: `pa_iap` provisioning, client acknowledge rule, Google key alias).
 
 ## Verification
 
+- After review r1 (2026-12-04): Release build `--no-incremental` 0 warnings / 0 errors; full suite **3 854 tests: in-memory 3 721
+  passed / 133 skipped / 0 failed; File 3 721 / 133 / 0** (+11 tests: S1, S3 ×2, N1, N2, N4 kit + HTTP, N4 `ICommandContext.Scope` ×3,
+  N5); no flaky rerun needed.
 - Release build `--no-incremental` at `4511bf3`: 0 warnings / 0 errors (T071). Full suite **3 843 tests: in-memory 3 710 passed / 133 skipped / 0 failed; File 3 710 / 133 / 0** (first File run: one timing failure of `TelemetryTests.Obs01_…`, green alone 3 of 3 and on the File rerun; the same class flaked at the baseline). Baseline `db90558`: 3 710 tests; 024 adds 133. `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99.
 
 ### VERIFY (T072; Couchbase EE 7.6.13 local node of the 0.8.0 gate, or the round gate)
@@ -205,6 +214,12 @@ SampleHost hosts on Couchbase. Every row below stays open for the round gate (`d
 
 - A plan that omits an aggregate `GrantAsync` writes is not caught at startup (inside the bound); follow-up: a kit helper that runs every
   listed product against default state.
+- A resolver rejection is not acknowledged: Google refunds the purchase after 3 days if the player never makes room (the game shows a
+  "make room" prompt); Apple presents it again and never refunds by itself.
+- FR-044 corner (review r1 N3, documented): a read-only resolver read that `mayTouch` also names is loaded as a touch, so an `iap.json`
+  receipt lists it first in `schemaVersions` (e.g. `b, a` instead of 023's `a, b`); same set, keys, answer, state and outbox.
+- A scope planned by the resolver followed by a null `Plan` in the handler still fails as DAT-09 / DAT-11 (`INTERNAL`); only the
+  self-granting path compares its plan with `ICommandContext.Scope`.
 - Resolver claim markers (proposal Q6) deferred: `iap.purchase` keeps one claim.
 - Scope from player state (proposal D2) and a count-based bound (D1-b) not built.
 - 023 follow-ups unchanged: per-product `whenFull` for `iap.json` products, refund re-check at delivery, GM console page for parked.

@@ -356,6 +356,23 @@ Checkpoint 6: commit `docs: self-granting IAP resolver and command scope (024)`.
   (once per execution, never on replay, violation before any read), the self-granting order and rejection rules against FR-025..FR-029,
   the wrapper context, the startup check lines against FR-050, golden byte-equality (T002/T003/T044). The owner should run the tech-lead
   review on `db90558..HEAD` before the tag.
+  — **Review r1 (2026-12-04): SHIP WITH FIXES** — S1–S3 and N1–N6 fixed (N3 documented, not changed); details in research R10.
+  Fix tasks, all done:
+  - [x] T080 S1: startup check plans every `iap.json` key `Products` does not list; a plan there = the overlap line
+    (`IapSelfGrantingProductsCheck`; test `An_iap_json_product_that_Plan_answers_for_but_Products_omits_is_the_same_line`).
+  - [x] T081 S2: Google 3-day refund caveat + "make room" prompt in consumer guide §17.6, PCR iap, draft, v0.8.0 limitations.
+  - [x] T082 S3: HTTP FR-027 case on both stores (`A_throwing_grant_is_internal_commits_nothing_and_the_same_token_is_granted_once_fixed`).
+  - [x] T083 N1: per-product `Plan` try/catch (`A_throwing_Plan_is_a_line_on_its_product_and_the_other_products_are_still_checked`).
+  - [x] T084 N2: `IapSelfGrantingResolverDependenciesCheck` on the concrete resolver; `ConstructorDependencies` public,
+    `[EditorBrowsable(Never)]` (`A_resolver_taking_the_command_runner_is_refused_at_startup`).
+  - [x] T085 N3: documented (research R10, PCR iap, draft, v0.8.0): no small fix keeps 023's order without dropping FR-005.
+  - [x] T086 N4: Core `ICommandContext.Scope` (default null; runner context, kit double, self-grant wrapper); `IapSelfGrant` refuses a
+    plan different from the scope (`A_plan_that_differs_from_the_request_scope_is_a_programming_error_before_the_grant`, HTTP
+    `A_resolver_whose_plan_changes_between_the_scope_and_the_handler_is_internal_with_the_purity_line`, `CommandContextScopeTests`).
+  - [x] T087 N5: rule `sample.stage_packs` bounds `gemPerStage × maxStage` (`A_stage_pack_that_could_never_be_granted_at_the_highest_stage_is_refused`).
+  - [x] T088 N6: `CommandScopes` remark + `[EditorBrowsable(Never)]`.
+  - [x] T089 Release build `--no-incremental` 0 warnings; full suite 3 854: in-memory 3 721 / 133 skipped / 0 failed, File the same.
+  Re-review: not run in this session (the brief asked for the fixes only).
 - [x] T074 After APPROVE: `docs/releases/v0.8.0.md` gets slice 024 — intro list and drafts list, "Fixed FG ids" (FG-057, FG-055 new
   rows; FG-043 row "023 + 024"; FG-045 note), "What is new" summary, BC rows `024/BC-1..BC-3`, zh-pvp checklist steps (from the draft),
   gate rows (V-CB4..V-CB9), "Decisions awaiting owner override" row 024, test totals. Done when: the file names 024 in each of those

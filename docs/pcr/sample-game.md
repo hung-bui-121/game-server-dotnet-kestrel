@@ -157,7 +157,11 @@ Ví dụ của "Resolver tự cấp" (PCR iap) và consumer guide §17.6: sản 
 [module sample.game] config stage_packs.json key '{key}': the key must be "google:{productId}" or "apple:{productId}" with a product id of 1 to 128 characters. Fix: correct the key (keys as in iap.json).
 [module sample.game] config stage_packs.json key '{key}': 'gemPerStage' must be an integer from 1 to {gem maxQuantity}, found {value}. Fix: set the gems granted per unlocked stage, at least 1 and at most the gem maxQuantity.
 [module sample.game] config stage_packs.json key '{key}': 'potion' must be an integer from 0 to {potion maxQuantity}, found {value}. Fix: set the potions of the pack, from 0 to the potion maxQuantity.
+[module sample.game] config stage_packs.json key '{key}': gemPerStage {n} times maxStage {m} (battle.json) is over the gem maxQuantity {cap} of resources.json: a purchase at the highest stage could never be granted. Fix: lower gemPerStage or raise the gem maxQuantity.
 ```
+
+  Dòng cuối (review 024 N5, cùng tinh thần 023 r1 M1 cho `iap.json`): purchase ở stage cao nhất không bao giờ vừa kể cả từ số dư 0
+  thì mọi lần giao đều bị từ chối; chỉ kiểm khi `gemPerStage` hợp lệ và `maxStage` của `battle.json` là số nguyên ≥ 1.
 
   (cùng dạng dòng chung cho object `packs` thiếu và gói không phải object; test `SampleConfigRulesTests`.)
 - `StagePackResolver` (business project `samples/SampleGame/SampleGame/`, tham chiếu `GameServer.Modules.Iap`): `Plan` = Touches

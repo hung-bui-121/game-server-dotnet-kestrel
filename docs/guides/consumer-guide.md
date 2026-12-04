@@ -2557,7 +2557,10 @@ is the same rule. What to know:
 
 - **One path per product.** `Plan` decides: non-null → the resolver sells it; null → `iap.json` (and the read-only resolver of 17.4,
   which may be registered too). A product in neither answers `PRODUCT_NOT_CONFIGURED`. A product listed by `Products` **and** present in
-  `iap.json` stops the host at startup: remove it from `iap.json` in the same config change (BC-3).
+  `iap.json` stops the host at startup: remove it from `iap.json` in the same config change (BC-3). The check also asks `Plan` for
+  every `iap.json` key, so a product `Plan` answers for stops the start even when `Products` forgets to list it. `Plan` must be pure:
+  it runs for the request's scope and again in the handler, and a different answer is `INTERNAL` with a "plan different from the
+  request's scope" line. The resolver's constructor follows the scope-resolver rule (no store, runner, writer or provider: startup line).
 - **The plan is the request's scope.** `iap.purchase` loads only the plan's Touches, `iap` and the plan's Reads (PCR platform "Bound
   và scope theo request"). Build Touches with `EconomyAggregates.TouchesFor(resources, [...])` from what the product grants; declare
   every id a plan may name in `mayTouch` / `mayRead` (at most 4 Touches with `wallet`, `inventory`, `iap`). A plan outside that bound
@@ -2567,7 +2570,10 @@ is the same rule. What to know:
   always with `request.Ledger` (source `iap`, the payment's transaction id and order id); no claim (the framework holds the one claim),
   no write to `iap` (`request.PurchaseCount` is the number of earlier purchases of the product, both paths). `Reject(code)` with a
   business code (HTTP 200, not `OK`, `ALREADY_GRANTED` or `PURCHASE_PARKED`) commits nothing: the client must not acknowledge, the store
-  presents the purchase again and it is granted once the player has room. Rejections are logged (Warning) and counted
+  presents the purchase again and it is granted once the player has room. **But Google refunds a purchase left unacknowledged for 3
+  days**: a player who stays at the cap that long loses the purchase (it is refunded, nothing granted). On a resolver rejection the
+  game should show a "make room" prompt (the code, e.g. `QUANTITY_LIMIT_EXCEEDED`, says why) so the next delivery succeeds in time;
+  Apple presents the purchase again and never refunds by itself (PCR iap "Lỗi", store facts V30). Rejections are logged (Warning) and counted
   (`iap_self_grant_rejected_total{code}`). The `granted` list is what the client shows (at most 32 lines, quantity ≥ 1).
 - **Never parked.** Parking is the `iap.json` way; `iap.deliver_parked` / `iap.discard_parked` do not see these products.
 
