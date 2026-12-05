@@ -10,7 +10,8 @@ namespace GameServer.Platform.Analytics;
 /// Consumer of outbox kind <c>analytics</c> (R4, FR-003, FR-013, FR-014). Inactive analytics acknowledges without writing.
 /// Otherwise the envelope comes from the receipt (<c>userID</c> = receipt player, time = commit time, <c>receiptId</c>,
 /// event id = digest of entry id and commit time, <c>operation</c>, and <c>actorId</c> when the actor is not the player — slice
-/// 025, FG-064 a) and the call returns only after every sink wrote the record; any
+/// 025, FG-064 a; an entry that names its own player — slice 028 — has that player as <c>userID</c> and no <c>actorId</c>) and the call
+/// returns only after every sink wrote the record; any
 /// failure throws, so the relay records an attempt and the sweeper retries (backoff, dead letter).
 /// The pipeline is resolved on the first delivery, not when the relay is built: building the relay (startup report,
 /// duplicate-kind check FR-040) never reads the validated analytics options.
@@ -43,9 +44,16 @@ public sealed class AnalyticsOutboxConsumer(Lazy<AnalyticsPipeline> lazyPipeline
             delivery.ReceiptId,
             fields,
             delivery.Operation,
-            string.Equals(delivery.ActorId, delivery.PlayerId, StringComparison.Ordinal) ? null : delivery.ActorId);
+            ActorIdOf(delivery));
         return pipeline.DeliverAsync(envelope, cancellationToken);
     }
+
+    /// <summary>
+    /// 025 FR-030 with slice 028 FR-015: the actor when it is not the player, except on an entry that names its own player (the counterparty
+    /// of a command): that record is about another player than the actor's, and the actor's id never lands in it.
+    /// </summary>
+    private static string? ActorIdOf(OutboxDelivery delivery) =>
+        delivery.NamesOwnPlayer || string.Equals(delivery.ActorId, delivery.PlayerId, StringComparison.Ordinal) ? null : delivery.ActorId;
 
     /// <summary>Reads <c>{event, schemaVersion, timeField, fields}</c> (<see cref="AnalyticsOutboxEvent"/>) without throwing.</summary>
     private static bool TryReadType(JsonNode? payload, out AnalyticsEventType type, out JsonObject fields)

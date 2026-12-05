@@ -33,6 +33,32 @@ public sealed class SdkPublicApiTests
         Removed(baseline, current).ShouldBe([dropped]);
     }
 
+    /// <summary>Slice 028 T052, T053 (FR-082, FR-085): the additive API of the identity take-over, pinned member by member.</summary>
+    [Fact]
+    public void The_slice_028_additions_are_public()
+    {
+        string[] added =
+        [
+            "type GameServer.Client.LinkConflicts : System.Object []",
+            "  GameServer.Client.LinkConflicts :: field static const System.String TicketDetail = conflict_ticket",
+            "  GameServer.Client.LinkConflicts :: static System.String TicketOf<>(GameServer.Client.GameServerError error)",
+            "  GameServer.Client.ErrorCodes :: field static const System.String LinkNotConflicted = LINK_NOT_CONFLICTED",
+            "  GameServer.Client.ErrorCodes :: field static const System.String LinkHolderSuspended = LINK_HOLDER_SUSPENDED",
+            "  GameServer.Client.ErrorCodes :: field static const System.String LinkHolderPurging = LINK_HOLDER_PURGING",
+            "  GameServer.Client.GameServerError :: prop System.Boolean RetryWithNewRequest {get;}",
+            "  GameServer.Client.GameServerClient :: System.Threading.Tasks.Task`1[GameServer.Client.QueryResult`1[" +
+                "GameServer.Modules.Identity.Protocol.V1.LinkConflictResult]] GetLinkConflictAsync<>(System.String conflictTicket, " +
+                "System.Threading.CancellationToken cancellationToken=)",
+            "  GameServer.Client.GameServerClient :: System.Threading.Tasks.Task`1[GameServer.Client.CommandResult`1[" +
+                "GameServer.Modules.Identity.Protocol.V1.TakeOverLinkResult]] TakeOverLinkAsync<>(System.String conflictTicket, " +
+                "System.String requestId=, System.Threading.CancellationToken cancellationToken=)",
+            "  GameServer.Client.FrameworkRoutes :: field static const System.String IdentityLinkConflict = api/v1/identity/link-conflict",
+            "  GameServer.Client.FrameworkRoutes :: field static const System.String IdentityTakeOverLink = api/v1/identity/link-take-over",
+        ];
+
+        added.Except(Snapshot(Sdk), StringComparer.Ordinal).ShouldBeEmpty();
+    }
+
     internal static IEnumerable<string> Removed(IEnumerable<string> baseline, IEnumerable<string> current) =>
         baseline.Except(current, StringComparer.Ordinal).Order(StringComparer.Ordinal);
 

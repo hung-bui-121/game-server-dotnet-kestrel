@@ -135,6 +135,34 @@ public static class CommandEndpointFactory
         return routes.MapPlayerCommand<TWireRequest, TRequest, TResult>(route.Template, operation, toDomain, toWire, afterExecute).WithDeclaration(route);
     }
 
+    /// <summary>
+    /// Player command with an after-execute hook whose synchronous domain conversion also gets the request (slice 028: the take-over keeps
+    /// the holder it read from the request in <see cref="HttpContext.Items"/> for its hook). Like every synchronous conversion it runs
+    /// before the runner, so also for a request the runner then replays: it must be pure (no outbound call, no single-use proof; use the
+    /// async overload for those). Mapped from its declaration (FR-005).
+    /// </summary>
+    public static IEndpointConventionBuilder MapPlayerCommand<TWireRequest, TRequest, TResult>(
+        this IEndpointRouteBuilder routes,
+        RouteDeclaration route,
+        Func<TWireRequest, HttpContext, TRequest> toDomain,
+        Func<TResult, IMessage> toWire,
+        Func<CommandExecution, HttpContext, Task> afterExecute)
+        where TWireRequest : IMessage<TWireRequest>, new()
+        where TRequest : notnull
+    {
+        ArgumentNullException.ThrowIfNull(toDomain);
+        ArgumentNullException.ThrowIfNull(afterExecute);
+        var operation = RequireOperation(route);
+        return routes.MapCommand<TWireRequest, TRequest, TResult>(
+                route.Template,
+                operation,
+                (wire, http) => Task.FromResult(toDomain(wire, http)),
+                toWire,
+                afterExecute: afterExecute)
+            .AsPlayerEndpoint()
+            .WithDeclaration(route);
+    }
+
     /// <summary>Development-only command (see the string overload), mapped from its declaration (FR-005).</summary>
     public static IEndpointConventionBuilder MapDevCommand<TWireRequest, TRequest, TResult>(
         this IEndpointRouteBuilder routes,

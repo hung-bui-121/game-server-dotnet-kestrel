@@ -40,7 +40,16 @@ public sealed record AccountLoginWrite<TProfile>(
     Func<TProfile, TProfile> Mutate,
     DocumentKey CreationAnchor,
     string CorrelationId)
-    where TProfile : class;
+    where TProfile : class
+{
+    /// <summary>
+    /// Slice 028 FR-050: a returning login also reads <see cref="CreationAnchor"/> with the profile (one bundle read) and throws
+    /// <see cref="AggregateAnchorMovedException"/>, nothing staged, when it is missing or names another player: the identity moved to
+    /// another account after the caller read it. Provider logins set it (an identity can be taken over); guest logins do not.
+    /// <see cref="Mutate"/> runs first, so its own refusal (a deletion or ban committed meanwhile) wins.
+    /// </summary>
+    public bool VerifyAnchorOnUpdate { get; init; }
+}
 
 /// <param name="Created">True only when this call committed the creation of the account.</param>
 /// <param name="CreationReceiptId">Receipt of the creation; null when not created or when the initializers had no effect.</param>
@@ -222,16 +231,24 @@ internal sealed partial class AccountWriter : IAccountWriter
     {
         run.Creating = false;
         var key = AggregateDocumentSerializer.KeyFor(descriptor, write.PlayerId);
-        var stored = (await tx.GetManyAsync([key]))[0];
+        var read = await tx.GetManyAsync(write.VerifyAnchorOnUpdate ? [key, write.CreationAnchor] : [key]);
+        var stored = read[0];
         if (stored is null)
         {
             // No profile in this attempt: create the account (second read of the attempt, VERIFY V4).
             return await CreateAsync(tx, descriptor, key, write, run);
         }
 
-        // Returning player, or the loser of a creation race: today's login write, no anchor read, no initializer.
+        // Returning player, or the loser of a creation race: today's login write, no initializer; the anchor only when asked.
         var current = _serializer.Load(descriptor, write.PlayerId, stored);
         var (updated, document, size) = Apply(descriptor, current, write);
+        if (write.VerifyAnchorOnUpdate && !NamesPlayer(read[1], write.PlayerId))
+        {
+            // The identity moved after the caller's mapping read (slice 028 FR-050). The read is not conflict-detected on its own: a
+            // take-over always writes the former holder's profile, so this replace and the move serialize (FR-052).
+            throw new AggregateAnchorMovedException(write.CreationAnchor, write.PlayerId);
+        }
+
         if (document is null)
         {
             return new Attempt<TProfile>(updated, current.Rev, Created: false, ProfileBytes: null);

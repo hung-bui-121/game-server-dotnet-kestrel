@@ -37,6 +37,11 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
     public const string DisplayNameRoute = "/api/v1/identity/display-name";
     public const string ProviderLoginRoute = "/api/v1/identity/login/provider";
     public const string LinkRoute = "/api/v1/identity/link";
+    public const string LinkConflictRoute = "/api/v1/identity/link-conflict";
+    public const string TakeOverLinkRoute = "/api/v1/identity/link-take-over";
+
+    /// <summary>Name of the link conflict summary (slice 028 FR-030): the route name and the request log operation.</summary>
+    public const string LinkConflictOperation = "identity.link_conflict";
     public const string BanRoute = "/gm/v1/players/{playerId}/ban";
     public const string UnbanRoute = "/gm/v1/players/{playerId}/unban";
     public const string DeleteAccountRoute = "/api/v1/identity/delete-account";
@@ -49,7 +54,7 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
     public ModuleDescriptor Describe() => new()
     {
         Name = ModuleName,
-        Version = "0.9.0",
+        Version = "0.10.0",
         Aggregates = [IdentityAggregates.ProfileDescriptor],
         Permissions = [IdentityPermissions.PlayerBan],
         ErrorCodes = IdentityErrors.All,
@@ -59,6 +64,9 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
             Command.Define<UnbanPlayerCommand, BanResult>(UnbanPlayerHandler.Descriptor).HandledBy<UnbanPlayerHandler>(),
             Command.Define<SetDisplayNameCommand, SetDisplayNameResult>(SetDisplayNameHandler.Descriptor).HandledBy<SetDisplayNameHandler>(),
             Command.Define<LinkIdentityCommand, LinkIdentityResult>(LinkIdentityHandler.Descriptor).HandledBy<LinkIdentityHandler>(),
+            Command.Define<TakeOverLinkCommand, TakeOverLinkResult>(TakeOverLinkHandler.Descriptor)
+                .HandledBy<TakeOverLinkHandler>()
+                .WithCounterparty<TakeOverCounterparty>(),
             Command.Define<RequestDeletionCommand, RequestDeletionResult>(RequestDeletionHandler.Descriptor).HandledBy<RequestDeletionHandler>(),
             Command.Define<CancelDeletionCommand, CancelDeletionResult>(CancelDeletionHandler.Descriptor).HandledBy<CancelDeletionHandler>(),
         ],
@@ -98,12 +106,25 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
         services.AddSingleton<IdentityProviders>();
         services.AddSingleton<ProviderLoginService>();
+        services.AddSingleton<IdentityMappings>();
         services.AddSingleton<ICommandGuard, BanCommandGuard>();
 
         // Slice 020 (FR-023): whether another player may be shown by a query, from the cached profile.
         services.Replace(ServiceDescriptor.Singleton<IPlayerStatusSource, ProfilePlayerStatusSource>());
         services.TryAddSingleton<IDisplayNamePolicy, AcceptAllDisplayNamePolicy>();
+        services.TryAddSingleton<IDefaultDisplayName, NoDefaultDisplayName>();
+        services.AddSingleton<DefaultDisplayNames>();
         services.AddSingleton(sp => new AccountDeletionPolicy(sp.GetRequiredService<IOptions<IdentityOptions>>().Value.Deletion.GraceDays));
+
+        // Slice 028: conflict tickets, the link conflict summary and the take-over policy.
+        services.AddSingleton<LinkConflictTickets>();
+        services.AddSingleton<LinkConflictReader>();
+        services.AddSingleton<IStartupCheck, LinkConflictSummaryReadsCheck>();
+        services.AddSingleton(sp =>
+        {
+            var identity = sp.GetRequiredService<IOptions<IdentityOptions>>().Value;
+            return new LinkTakeOverPolicy(identity.LinkTakeOver.FormerHolder, identity.Deletion.GraceDays);
+        });
 
         services.AddAuthentication()
             .AddScheme<AuthenticationSchemeOptions, PlayerBearerAuthenticationHandler>(PlayerBearerAuthenticationHandler.SchemeName, null);
@@ -138,7 +159,7 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
                 var options = services.GetRequiredService<GameServerOptions>();
                 var request = ProtobufBinding.Parse<Wire.ProviderLoginRequest>(await ProtobufBinding.ReadBodyAsync(http, options.Limits.PlayerBodyBytes));
                 var result = await services.GetRequiredService<ProviderLoginService>().LoginAsync(
-                    ToDomain(request.Credential),
+                    ProviderCredentials.FromWire(request.Credential),
                     request.SwitchAccount,
                     BearerToken(http),
                     ClientIp(http),
@@ -149,9 +170,18 @@ public sealed partial class IdentityModule : IGameModule, IPlayerApiModule, IGmA
             .AsPublicPlayerEndpoint();
 
         routes.MapPlayerCommand<Wire.LinkIdentityRequest, LinkIdentityCommand, LinkIdentityResult>(
-            IdentityRoutes.Link,
-            VerifyLinkAsync,
-            result => new Wire.LinkIdentityResult { Provider = result.Provider, AlreadyLinked = result.AlreadyLinked });
+                IdentityRoutes.Link,
+                VerifyLinkAsync,
+                result => new Wire.LinkIdentityResult { Provider = result.Provider, AlreadyLinked = result.AlreadyLinked })
+            .AddEndpointFilter(LinkConflictTicketFilter.InvokeAsync);
+
+        routes.MapDeclared(IdentityRoutes.LinkConflict, LinkConflictEndpoint.HandleAsync).AsPlayerEndpoint();
+
+        routes.MapPlayerCommand<Wire.TakeOverLinkRequest, TakeOverLinkCommand, TakeOverLinkResult>(
+            IdentityRoutes.TakeOverLink,
+            LinkTakeOverEndpoint.ToDomain,
+            LinkTakeOverEndpoint.ToWire,
+            LinkTakeOverEndpoint.AfterExecuteAsync);
 
         routes.MapDeclared(IdentityRoutes.Logout, async (HttpContext http) =>
             {
@@ -290,17 +320,19 @@ public sealed partial class IdentityModule
         var limits = services.GetRequiredService<LoginRateLimits>();
         var playerId = services.GetRequiredService<ActorContextAccessor>().GetActor(http).PlayerId!;
         var clientIp = ClientIp(http);
-        var credential = ToDomain(wire.Credential);
+        var credential = ProviderCredentials.FromWire(wire.Credential);
         limits.Enter(clientIp);
         providers.EnterLink(playerId);
         try
         {
-            return new LinkIdentityCommand(await providers.VerifyAsync(credential, http.RequestAborted));
+            var identity = await providers.VerifyAsync(credential, http.RequestAborted);
+            LinkConflictTicketFilter.Remember(http, identity.MappingKey);
+            return new LinkIdentityCommand(identity);
         }
         catch (GameServerException ex) when (ex.Code == IdentityErrors.IdentityProofInvalid)
         {
             limits.Failed(clientIp);
-            throw;
+            throw ProofFailures.RetryWithNewRequestId(ex);
         }
     }
 
@@ -328,22 +360,6 @@ public sealed partial class IdentityModule
             .WriteSections(result.PlayerId, result.Sections, result.Unavailable, response.Sections, response.UnavailableSections);
         return response;
     }
-
-    private static IdentityCredential ToDomain(Wire.ProviderCredential? credential) => credential?.CredentialCase switch
-    {
-        Wire.ProviderCredential.CredentialOneofCase.PlayGames => new PlayGamesCredential(credential.PlayGames.ServerAuthCode),
-        Wire.ProviderCredential.CredentialOneofCase.GameCenter => new GameCenterCredential(
-            credential.GameCenter.PublicKeyUrl,
-            credential.GameCenter.Signature.ToByteArray(),
-            credential.GameCenter.Salt.ToByteArray(),
-            credential.GameCenter.Timestamp,
-            credential.GameCenter.TeamPlayerId,
-            credential.GameCenter.GamePlayerId,
-            credential.GameCenter.BundleId),
-        Wire.ProviderCredential.CredentialOneofCase.Custom when ProviderIdentities.IsValidProvider(credential.Custom.Provider) =>
-            new CustomCredential(credential.Custom.Provider, credential.Custom.Data.ToByteArray()),
-        _ => throw new GameServerException(CoreErrorCodes.BadRequest, "credential must be play_games, game_center or custom with a valid provider."),
-    };
 }
 
 /// <summary>Body of <c>POST /gm/v1/players/{playerId}/ban</c>; no end time = permanent, no scope = login.</summary>

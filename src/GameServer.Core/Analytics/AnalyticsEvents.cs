@@ -192,7 +192,8 @@ public static class AnalyticsOutbox
     /// <summary>
     /// Records an analytics event inside the current command (at-least-once, committed with it). At delivery the platform
     /// adds the envelope: userID = the receipt's player, time = the receipt commit time, event id, game, environment, zone, the
-    /// command's <c>operation</c> and — when another actor than the player ran it — <c>actorId</c> (slice 025; a field with either
+    /// command's <c>operation</c> and — when another actor than the player ran it — <c>actorId</c> (slice 025; never on a record of the
+    /// command's counterparty, slice 028; a field with either
     /// name is then ignored). <paramref name="fields"/> must serialize to a JSON object; the members
     /// <see cref="AnalyticsEventType.Omit"/> names are not stored (null ones by default). Throws
     /// <see cref="ArgumentException"/> for an invalid type or fields (a module bug: the command fails INTERNAL, nothing commits).
@@ -200,6 +201,25 @@ public static class AnalyticsOutbox
     public static void AddAnalyticsEvent(this ICommandContext context, AnalyticsEventType type, object fields)
     {
         ArgumentNullException.ThrowIfNull(context);
+        context.AddOutbox(Kind, Build(type, fields));
+    }
+
+    /// <summary>
+    /// <see cref="AddAnalyticsEvent(ICommandContext, AnalyticsEventType, object)"/> about <paramref name="forPlayerId"/> (slice 028,
+    /// FG-047 d): the actor's player (same record as the overload without it) or the command's counterparty, whose record then has
+    /// <c>userID</c> = <paramref name="forPlayerId"/> and <b>no</b> <c>actorId</c> (the actor's id never lands in another player's record).
+    /// Any other id throws <see cref="InvalidOperationException"/> (a module bug: <c>INTERNAL</c>, nothing commits).
+    /// </summary>
+    public static void AddAnalyticsEvent(this ICommandContext context, AnalyticsEventType type, object fields, string forPlayerId)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrEmpty(forPlayerId);
+        context.AddOutbox(Kind, Build(type, fields), forPlayerId);
+    }
+
+    /// <summary>The entry payload of an analytics event, shared with the adapter outbox of transaction adapters (slice 028 FR-060).</summary>
+    internal static AnalyticsOutboxEvent Build(AnalyticsEventType type, object fields)
+    {
         ArgumentNullException.ThrowIfNull(fields);
         AnalyticsEventType.ThrowIfInvalid(type);
         if (JsonSerializer.SerializeToNode(fields, fields.GetType(), FieldOptions) is not JsonObject node)
@@ -209,6 +229,6 @@ public static class AnalyticsOutbox
 
         // A JsonObject passed as is keeps its null values through serialization: the omission drops them here.
         AnalyticsFields.Omit(node, type.Omit);
-        context.AddOutbox(Kind, new AnalyticsOutboxEvent(type.Name, type.SchemaVersion, type.TimeField, node));
+        return new AnalyticsOutboxEvent(type.Name, type.SchemaVersion, type.TimeField, node);
     }
 }

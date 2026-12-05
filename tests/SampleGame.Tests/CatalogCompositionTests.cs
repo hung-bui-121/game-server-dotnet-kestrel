@@ -34,8 +34,9 @@ public sealed class CatalogCompositionTests
         "gm.player_receipts", "gm.player_search", "gm.receipt", "gm.sso_callback", "gm.sso_start", "gm.staff", "gm.staff_audit",
         "gm.staff_create", "gm.staff_disable", "gm.staff_enable", "gm.staff_grant", "gm.staff_list", "gm.staff_revoke_sessions", "gm.ui",
         "iap.deliver_parked", "iap.discard_parked", "iap.purchase",
-        "identity.ban", "identity.ban_scopes", "identity.cancel_deletion", "identity.link", "identity.login_guest", "identity.login_provider", "identity.logout",
-        "identity.request_deletion", "identity.set_display_name", "identity.unban",
+        "identity.ban", "identity.ban_scopes", "identity.cancel_deletion", "identity.link", "identity.link_conflict", "identity.login_guest",
+        "identity.login_provider", "identity.logout",
+        "identity.request_deletion", "identity.set_display_name", "identity.take_over_link", "identity.unban",
         "platform.config", "platform.gm_openapi", "platform.health_live", "platform.health_ready", "platform.receipt", "platform.snapshot",
         "platform.time",
     ];

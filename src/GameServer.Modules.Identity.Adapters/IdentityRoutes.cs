@@ -19,6 +19,16 @@ public static class IdentityRoutes
 
     public static RouteDeclaration Link { get; } = RouteDeclaration.Command(LinkIdentityHandler.Descriptor, IdentityModule.LinkRoute);
 
+    /// <summary>
+    /// What the holder of a conflicted identity has (slice 028 FR-030): a Player endpoint with query semantics (<c>QueryResponse</c>, no
+    /// runner, no receipt), not a 020 query route — a query cannot read a player pending deletion nor reach the store (FR-034).
+    /// </summary>
+    public static RouteDeclaration LinkConflict { get; } =
+        RouteDeclaration.Post(IdentityModule.LinkConflictOperation, IdentityModule.LinkConflictRoute, SecurityProfile.Player);
+
+    /// <summary>Moves a conflicted identity to the caller (slice 028 FR-040).</summary>
+    public static RouteDeclaration TakeOverLink { get; } = RouteDeclaration.Command(TakeOverLinkHandler.Descriptor, IdentityModule.TakeOverLinkRoute);
+
     public static RouteDeclaration RequestDeletion { get; } = RouteDeclaration.Command(RequestDeletionHandler.Descriptor, IdentityModule.DeleteAccountRoute);
 
     public static RouteDeclaration Ban { get; } = RouteDeclaration.Command(BanPlayerHandler.Descriptor, IdentityModule.BanRoute);
@@ -36,5 +46,5 @@ public static class IdentityRoutes
         IdentityPermissions.PlayerBan);
 
     public static IReadOnlyList<RouteDeclaration> All { get; } =
-        [LoginGuest, LoginProvider, Logout, SetDisplayName, Link, RequestDeletion, Ban, Unban, CancelDeletion, BanScopes];
+        [LoginGuest, LoginProvider, Logout, SetDisplayName, Link, LinkConflict, TakeOverLink, RequestDeletion, Ban, Unban, CancelDeletion, BanScopes];
 }

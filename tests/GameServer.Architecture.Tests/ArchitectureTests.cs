@@ -9,6 +9,7 @@ using GameServer.Platform.Couchbase;
 using GameServer.Platform.LocalStore;
 using GameServer.Platform.Observability;
 using GameServer.Platform.Observability.Analytics;
+using GameServer.Platform.Outbox;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Web.Hosting;
 using GameServer.TestKit;
@@ -163,11 +164,53 @@ public sealed class ArchitectureTests
     {
         // Runner and account creation writer (Commands), aggregate writer (Aggregates), stores (Persistence) and the purge
         // writer (Privacy) only: keeps jobs and future platform code off the transactional write path (DAT-09, slices 010, 016).
+        // Slice 028 (FR-060): the adapter outbox stages its carrier in a transaction adapter's own transaction.
         ShouldPass(
             Types.InAssembly(Platform)
                 .That().DoNotResideInNamespaceMatching(@"^GameServer\.Platform\.(Commands|Aggregates|Persistence|Privacy)(\..*)?$")
+                .And().DoNotHaveName(nameof(AdapterOutbox))
                 .ShouldNot().HaveDependencyOn(typeof(ITransactionContext).FullName!),
-            "GameServer.Platform types outside Commands, Aggregates, Persistence and Privacy must not depend on ITransactionContext");
+            "GameServer.Platform types outside Commands, Aggregates, Persistence, Privacy and AdapterOutbox must not depend on ITransactionContext");
+    }
+
+    [Fact]
+    public void Only_the_runner_the_account_writer_the_stores_and_the_adapter_outbox_write_receipts()
+    {
+        // Slice 028 T022 (FR-061): a type that knows receipts and holds a transaction context writes receipts. Besides the runner,
+        // the account creation writer and the stores (which implement the transactions and the relay's receipt mutations),
+        // AdapterOutbox is the one public path, for transaction adapters: they pass their transaction and Platform writes the
+        // carrier (CMD-05 "only Platform writes receipts" holds). The purge writer rewrites stored receipts by collection name.
+        var writers = AllFrameworkAndModules.SelectMany(ReceiptWriters).Order(StringComparer.Ordinal).ToArray();
+
+        writers.ShouldBe(
+            [
+                "GameServer.Platform.Commands.AccountWriter",
+                "GameServer.Platform.Commands.CommandRunner",
+                "GameServer.Platform.Couchbase.CouchbaseDocumentStore",
+                "GameServer.Platform.LocalStore.InMemoryDocumentStore",
+                "GameServer.Platform.Outbox.AdapterOutbox",
+            ],
+            "a new receipt write path needs a decision (CMD-05); transaction adapters stage their entries through AdapterOutbox");
+        ReceiptWriters(typeof(DeliberateReceiptWriter).Assembly).ShouldContain(typeof(DeliberateReceiptWriter).FullName!, "the rule sees a violation");
+    }
+
+    /// <summary>Outer types (async state machines and closures folded) of <paramref name="assembly"/> that depend on both receipts and transactions.</summary>
+    private static IEnumerable<string> ReceiptWriters(Assembly assembly) =>
+        Types.InAssembly(assembly)
+            .That().HaveDependencyOn(typeof(ReceiptDocument).FullName!)
+            .And().HaveDependencyOn(typeof(ITransactionContext).FullName!)
+            .GetTypes()
+            .Select(t => Outer(t).FullName!)
+            .Distinct(StringComparer.Ordinal);
+
+    private static Type Outer(Type type)
+    {
+        while (type.DeclaringType is { } declaring)
+        {
+            type = declaring;
+        }
+
+        return type;
     }
 
     [Fact]
@@ -290,4 +333,10 @@ public sealed class ArchitectureTests
         arguments.Where(t => typeof(Google.Protobuf.IMessage).IsAssignableFrom(t))
             .ShouldBeEmpty("adapters map wire messages to domain models before calling query handlers too (ARC-02, slice 020)");
     }
+}
+
+/// <summary>The violation <see cref="ArchitectureTests.Only_the_runner_the_account_writer_the_stores_and_the_adapter_outbox_write_receipts"/> must see.</summary>
+internal static class DeliberateReceiptWriter
+{
+    public static Task WriteAsync(ITransactionContext tx, ReceiptDocument receipt) => tx.InsertAsync(ReceiptDocument.KeyFor(receipt.ReceiptId), receipt.ToJson());
 }

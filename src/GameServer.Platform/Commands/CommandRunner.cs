@@ -21,7 +21,7 @@ namespace GameServer.Platform.Commands;
 /// run the handler, write changed aggregates + claim markers + receipt, commit; replay committed receipts
 /// (DAT-04, DAT-09, DAT-11, CMD-01..07). This is the only writer of <c>pa_*</c> and <c>receipts</c>.
 /// </summary>
-public sealed class CommandRunner(
+public sealed partial class CommandRunner(
     ModuleRegistry registry,
     ITransactionalDocumentStore store,
     AggregateDocumentSerializer serializer,
@@ -85,6 +85,9 @@ public sealed class CommandRunner(
         // Slice 024 FR-003: an unscoped command runs on its registration's descriptor (same instance); a scoped one gets its effective
         // descriptor once per execution, at the first round past the replay check and the guards, reused by every later round and attempt.
         var effective = registration.ScopeResolverType is null ? descriptor : null;
+
+        // Slice 028 FR-003: the counterparty is resolved at the same place and as rarely as the scope (never on a replay path).
+        var counterparty = registration.CounterpartyResolverType is null ? ResolvedCounterparty.None : null;
         for (var round = 1; ; round++)
         {
             // Fast replay path outside the transaction (Read Committed is valid here, DAT-09).
@@ -110,9 +113,10 @@ public sealed class CommandRunner(
             }
 
             effective ??= ResolveScope(registration, invocation);
+            counterparty ??= ResolveCounterparty(registration, invocation, playerId);
             try
             {
-                return await ExecuteTransactionAsync(registration, effective, invocation, playerId, receiptId, receiptKey, requestAborted);
+                return await ExecuteTransactionAsync(registration, effective, invocation, playerId, counterparty.PlayerId, receiptId, receiptKey, requestAborted);
             }
             catch (Exception ex) when (ex is DocumentExistsException or StaleReadException)
             {
@@ -224,6 +228,7 @@ public sealed class CommandRunner(
         GameServer.Commands.CommandDescriptor descriptor,
         CommandInvocation invocation,
         string playerId,
+        string? counterpartyId,
         string receiptId,
         DocumentKey receiptKey,
         CancellationToken requestAborted)
@@ -233,7 +238,11 @@ public sealed class CommandRunner(
         // Slice 026 FR-020: the hidden source of a split target and the probes of a touched source's targets join the same read, before
         // the receipt key (last). A game without a split reads exactly Touches ∪ Reads + receipt.
         var set = AggregateReadSet.Create(registry.Splits, descriptors, playerId, descriptor.Touches);
-        var keys = set.Keys.Append(receiptKey).ToArray();
+
+        // Slice 028 FR-004: the counterparty's documents (with the probes of its split sources) after the actor's, before the receipt. A
+        // command without a counterparty reads exactly the keys it read before 028.
+        var counterpartySet = counterpartyId is null ? null : CounterpartySet(registration.Descriptor, counterpartyId);
+        var keys = counterpartySet is null ? set.Keys.Append(receiptKey).ToArray() : [.. set.Keys, .. counterpartySet.Keys, receiptKey];
         var attempts = 0;
         var stopwatch = Stopwatch.StartNew();
 
@@ -242,7 +251,7 @@ public sealed class CommandRunner(
         {
             // No request token below this line: a client disconnect must not abort the commit (PERF-02).
             result = await store.RunTransactionAsync(
-                tx => RunAttemptAsync(tx, attempts++, registration, descriptor, invocation, playerId, receiptId, receiptKey, set, keys),
+                tx => RunAttemptAsync(tx, attempts++, registration, descriptor, invocation, playerId, receiptId, receiptKey, set, counterpartySet, keys),
                 new TransactionRunOptions(TimeSpan.FromSeconds(options.Transactions.ExpirationSeconds)));
         }
         catch (CommandRejectedException rejected)
@@ -295,6 +304,15 @@ public sealed class CommandRunner(
             AggregateWritePlanner.Record(metrics, write, AggregateMetricLabels.Command);
         }
 
+        // Slice 028: a one-player command enumerates nothing more than before (review r1 nit: no Concat iterator per execution).
+        if (result.CounterpartyWrites.Count > 0)
+        {
+            foreach (var write in result.CounterpartyWrites)
+            {
+                AggregateWritePlanner.Record(metrics, write, AggregateMetricLabels.Command);
+            }
+        }
+
         foreach (var skipped in result.Skipped)
         {
             metrics.AggregateUpgradeWriteSkipped(skipped.AggregateId, skipped.Reason);
@@ -335,6 +353,7 @@ public sealed class CommandRunner(
         string receiptId,
         DocumentKey receiptKey,
         AggregateReadSet set,
+        AggregateReadSet? counterpartySet,
         DocumentKey[] keys)
     {
         metrics.TransactionAttempt(descriptor.Operation, attempt > 0);
@@ -363,7 +382,9 @@ public sealed class CommandRunner(
             ? NoProbes
             : set.Probes.ToDictionary(p => p.AggregateId, p => set.DocumentOf(p.AggregateId, documents) is not null, StringComparer.Ordinal);
 
-        var context = new CommandContext(invocation.Actor, now, config, loaded, descriptor, tx, receiptId, registry.ProvisionedCollections, registration.Descriptor);
+        var counterparty = counterpartySet is null ? null : LoadCounterparty(registration.Descriptor, set, counterpartySet, documents);
+        var context = new CommandContext(
+            invocation.Actor, now, config, loaded, descriptor, tx, receiptId, registry.ProvisionedCollections, registration.Descriptor, counterparty?.View);
         var handler = ActivatorUtilities.CreateInstance(services, registration.HandlerType);
         var outcome = await registration.InvokeAsync(handler, invocation.Request, context);
         if (!outcome.IsOk)
@@ -392,7 +413,10 @@ public sealed class CommandRunner(
             serializer,
             now);
         var changes = AggregateWritePlanner.Changes(input);
-        if (changes.Any(w => CommitRules.ExceedsHardBytes(w.Before.Descriptor, w.SizeBytes)))
+
+        // FR-006: the counterparty's changes pass the same rules (no write-back of its unchanged documents).
+        var counterpartyWrites = counterparty is null ? [] : AggregateWritePlanner.Changes(counterparty.WriteInput(context, registry.Splits, serializer, now));
+        if (changes.Any(ExceedsHardBytes) || (counterpartyWrites.Count > 0 && counterpartyWrites.Any(ExceedsHardBytes)))
         {
             throw new CommandRejectedException(CoreErrorCodes.AggregateTooLarge);
         }
@@ -451,9 +475,20 @@ public sealed class CommandRunner(
             }
         }
 
+        // FR-006: the counterparty's documents right after the actor's (they exist: SetCounterparty refuses a missing one).
+        foreach (var write in counterpartyWrites)
+        {
+            await tx.ReplaceAsync(write.Before.Document!, write.Document);
+        }
+
         foreach (var (claimKey, claim) in context.Claims)
         {
             await tx.InsertAsync(claimKey, claim);
+        }
+
+        foreach (var reassignment in context.Reassignments)
+        {
+            await tx.ReplaceAsync(reassignment.Existing, reassignment.Replacement);
         }
 
         if (receiptDocument is null)
@@ -466,7 +501,7 @@ public sealed class CommandRunner(
             await tx.ReplaceAsync(receiptDocument, receiptJson);
         }
 
-        return AttemptResult.Commit(receipt, receiptSize, writes, skipped, resultBytes, superseded: receiptDocument is not null);
+        return AttemptResult.Commit(receipt, receiptSize, writes, skipped, resultBytes, superseded: receiptDocument is not null, counterpartyWrites);
     }
 
     /// <summary>
@@ -486,6 +521,9 @@ public sealed class CommandRunner(
             violation.Details[CommitViolation.LimitDetail],
             CommitRules.OutputLimitSetting(part));
     }
+
+    /// <summary>The planned document exceeds its aggregate's hard size (<c>AGGREGATE_TOO_LARGE</c>).</summary>
+    private static bool ExceedsHardBytes(PlannedWrite write) => CommitRules.ExceedsHardBytes(write.Before.Descriptor, write.SizeBytes);
 
     /// <summary>SEC-14 (<see cref="CommitRules.CheckAudit"/>): a violation is a module bug (INTERNAL, nothing commits).</summary>
     private static void EnsureAudit(GameServer.Commands.CommandDescriptor descriptor, CommandContext context)
@@ -529,7 +567,7 @@ public sealed class CommandRunner(
             config.ConfigVersion,
             loaded.Values.Select(l => l.Descriptor),
             writes.Select(w => new ReceiptAggregate(w.Before.Descriptor.AggregateId, w.NewRev)),
-            context.Claims.Keys,
+            context.ReceiptClaimKeys,
             context.Outbox,
             invocation.Actor.CorrelationId,
             now));
@@ -603,6 +641,9 @@ public sealed class CommandRunner(
 
         public IReadOnlyList<PlannedWrite> Writes { get; private init; } = [];
 
+        /// <summary>The counterparty's documents of the commit (slice 028): metrics only, never in the receipt or the updates.</summary>
+        public IReadOnlyList<PlannedWrite> CounterpartyWrites { get; private init; } = [];
+
         public IReadOnlyList<SkippedWriteBack> Skipped { get; private init; } = [];
 
         public byte[] ResultBytes { get; private init; } = [];
@@ -618,8 +659,18 @@ public sealed class CommandRunner(
             IReadOnlyList<PlannedWrite> writes,
             IReadOnlyList<SkippedWriteBack> skipped,
             byte[] result,
-            bool superseded) =>
-            new() { Receipt = receipt, ReceiptSize = size, Writes = writes, Skipped = skipped, ResultBytes = result, Superseded = superseded };
+            bool superseded,
+            IReadOnlyList<PlannedWrite> counterpartyWrites) =>
+            new()
+            {
+                Receipt = receipt,
+                ReceiptSize = size,
+                Writes = writes,
+                Skipped = skipped,
+                ResultBytes = result,
+                Superseded = superseded,
+                CounterpartyWrites = counterpartyWrites,
+            };
     }
 
     /// <summary>

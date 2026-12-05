@@ -235,16 +235,12 @@ internal sealed partial class AccountWriter
     /// The creation anchor must exist and name the player. A read alone is not conflict-detected by Couchbase transactions,
     /// which is why the caller rewrites it unchanged before inserting the profile.
     /// </summary>
-    private static StoredDocument RequireAnchor(StoredDocument? anchor, DocumentKey anchorKey, string playerId)
-    {
-        var owner = anchor?.Content[AnchorPlayerField] is JsonValue value && value.TryGetValue<string>(out var id) ? id : null;
-        if (anchor is null || !string.Equals(owner, playerId, StringComparison.Ordinal))
-        {
-            throw new AggregateAnchorMissingException(anchorKey);
-        }
+    private static StoredDocument RequireAnchor(StoredDocument? anchor, DocumentKey anchorKey, string playerId) =>
+        NamesPlayer(anchor, playerId) ? anchor! : throw new AggregateAnchorMissingException(anchorKey);
 
-        return anchor;
-    }
+    /// <summary>True when <paramref name="anchor"/> exists and its <c>playerId</c> is <paramref name="playerId"/>.</summary>
+    private static bool NamesPlayer(StoredDocument? anchor, string playerId) =>
+        anchor?.Content[AnchorPlayerField] is JsonValue value && value.TryGetValue<string>(out var id) && string.Equals(id, playerId, StringComparison.Ordinal);
 
     /// <summary>A changed initializer aggregate of the creation.</summary>
     /// <param name="Planned">The planner's write (its per-document counters are recorded after the commit, slice 026 FR-045).</param>

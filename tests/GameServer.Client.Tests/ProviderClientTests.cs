@@ -11,7 +11,8 @@ namespace GameServer.Client.Tests;
 
 /// <summary>
 /// Slice 009 end to end: the SDK against a real host with the Development fake Play Games adapter (<c>fake:{id}</c>):
-/// link, reinstall login, SWITCH_ACCOUNT keeps the session, IDENTITY_CONFLICT (ACC-03, ACC-29, SDK-02).
+/// link, reinstall login, SWITCH_ACCOUNT keeps the session, IDENTITY_CONFLICT (ACC-03, ACC-29, SDK-02). Slice 028 T053 (FR-085): the
+/// conflict's ticket, the summary and the take-over, resent after a dropped answer.
 /// </summary>
 public sealed class ProviderClientTests
 {
@@ -126,5 +127,53 @@ public sealed class ProviderClientTests
         ex.Error.Details["provider"].ShouldBe("pgs");
         delay.Delays.ShouldBeEmpty();
         other.HasSession.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_conflict_ticket_leads_to_the_summary_and_a_take_over_resent_after_a_dropped_answer_replays()
+    {
+        await using var host = await SampleTestHost.StartAsync(GameHttp.FullGame);
+        var id = "g" + Guid.NewGuid().ToString("N")[..16];
+        var (owner, _, _) = NewClient(host);
+        var (ownerLocal, ownerSecret) = SdkHarness.NewDevice();
+        await owner.LoginGuestAsync(ownerLocal, ownerSecret);
+        (await owner.LinkProviderAsync(Pgs(id))).IsOk.ShouldBeTrue();
+        var (caller, delay, transport) = NewClient(host);
+        var (localId, secret) = SdkHarness.NewDevice();
+        var guest = await caller.LoginGuestAsync(localId, secret);
+
+        var conflict = await Should.ThrowAsync<GameServerException>(() => caller.LinkProviderAsync(Pgs(id)));
+        var ticket = LinkConflicts.TicketOf(conflict.Error).ShouldNotBeNull();
+        var summary = await caller.GetLinkConflictAsync(ticket);
+
+        summary.IsOk.ShouldBeTrue();
+        summary.Value!.PendingDeletionUntilUtcMs.ShouldBe(0);
+        summary.Value.ConflictTicket.ShouldNotBeNullOrEmpty();
+        var takeOverRoute = FrameworkRoutes.IdentityTakeOverLink;
+        var dropped = false;
+        transport.After = (request, _, response) =>
+        {
+            if (request.Url.AbsolutePath.TrimStart('/') == takeOverRoute && !dropped)
+            {
+                dropped = true;
+                throw new TransportException("lost");
+            }
+
+            return response;
+        };
+
+        var takeOver = await caller.TakeOverLinkAsync(summary.Value.ConflictTicket);
+
+        takeOver.IsOk.ShouldBeTrue();
+        takeOver.Replayed.ShouldBeTrue("the resend with the same request id replays the committed take-over");
+        takeOver.Result!.Provider.ShouldBe("pgs");
+        takeOver.Result.AlreadyLinked.ShouldBeFalse();
+        takeOver.Result.FormerHolderPurgeAfterUtcMs.ShouldBeGreaterThan(0);
+        var sent = transport.RequestsTo(takeOverRoute).ToList();
+        sent.Count.ShouldBe(2);
+        sent[1].Headers["X-Request-Id"].ShouldBe(sent[0].Headers["X-Request-Id"]);
+        delay.Delays.Count.ShouldBe(1);
+        var (reinstalled, _, _) = NewClient(host);
+        (await reinstalled.LoginWithProviderAsync(Pgs(id))).PlayerId.ShouldBe(guest.PlayerId);
     }
 }

@@ -43,6 +43,22 @@ public static class IdentityErrors
     public static readonly ErrorCode DeletionGraceOver = new(14006, "DELETION_GRACE_OVER", 409, false,
         "The grace period is over; the account deletion can no longer be cancelled.");
 
+    /// <summary>
+    /// The identity is not in the conflict a link take-over or its summary needs (slice 028 FR-031, FR-042): details <c>state</c> =
+    /// <c>unlinked</c> (nobody holds it), <c>self</c> (the caller holds it), <c>changed</c> (another holder, a newer login of the holder,
+    /// or an unreadable ticket) or <c>expired</c> (the ticket is too old). Open the conflict again with <c>identity.link</c>.
+    /// </summary>
+    public static readonly ErrorCode LinkNotConflicted = new(14007, "LINK_NOT_CONFLICTED", 200, false,
+        "The identity is no longer linked to the other account as shown. Link it again.");
+
+    /// <summary>The account holding the identity is banned (any scope): it cannot be taken over (slice 028 FR-042).</summary>
+    public static readonly ErrorCode LinkHolderSuspended = new(14008, "LINK_HOLDER_SUSPENDED", 200, false,
+        "The account holding this identity is suspended.");
+
+    /// <summary>The account holding the identity is being purged: the identity becomes free when the purge ends (slice 028 FR-042).</summary>
+    public static readonly ErrorCode LinkHolderPurging = new(14009, "LINK_HOLDER_PURGING", 200, false,
+        "The account holding this identity is being deleted. Try again later.");
+
     public static ErrorCodeSet All { get; } = new(
         14000,
         14099,
@@ -52,7 +68,10 @@ public static class IdentityErrors
         IdentityProofInvalid,
         ProviderUnavailable,
         DeletionNotPending,
-        DeletionGraceOver);
+        DeletionGraceOver,
+        LinkNotConflicted,
+        LinkHolderSuspended,
+        LinkHolderPurging);
 }
 
 public sealed record BanPlayerCommand(string Reason, DateTimeOffset? UntilUtc, IReadOnlyList<string> Scope);

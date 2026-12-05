@@ -399,6 +399,32 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
   `appAccountToken` (Guid, `new Guid(token)`) — **[VERIFY] V32** tên API theo bản Unity IAP của game. Hằng
   `ErrorCodes.PurchaseAccountMismatch` (không acknowledge).
 
+## Chuyển liên kết danh tính và details lỗi (semantic với client — slice 028, FG-047, FR-080..FR-085)
+
+| Member | Ý nghĩa |
+| --- | --- |
+| `GameServerClient.GetLinkConflictAsync(string conflictTicket, CancellationToken)` → `QueryResult<LinkConflictResult>` | tóm tắt tài khoản đang giữ identity (`identity.link_conflict`): OK có `summary` (message của game), `pending_deletion_until_utc_ms`, `conflict_ticket` gắn lại epoch hiện tại của người giữ với **cùng hạn** (không gia hạn, review r1 M1: hết hạn → `state=expired`, link lại bằng code mới); mã nghiệp vụ trả trong `QueryResult` (không ném). Chỉ đọc: gửi lại tự do, không vào pending store. Bọc `QueryResult` (FR-085 viết `LinkConflictResult`) để game thấy mã |
+| `GameServerClient.TakeOverLinkAsync(string conflictTicket, string? requestId = null, CancellationToken)` → `CommandResult<TakeOverLinkResult>` | command `identity.take_over_link`: `already_linked`, `former_holder_purge_after_utc_ms`; luật request id và pending store như mọi command (gửi lại cùng id sau kết quả không biết → replay) |
+| `LinkConflicts.TicketOf(GameServerError)` → `string?`, `LinkConflicts.TicketDetail` (`conflict_ticket`) | ticket của `IDENTITY_CONFLICT` từ `LinkProviderAsync`; null với lỗi khác hoặc server không phát được ticket (server cũ, đọc holder lỗi) |
+| `ErrorCodes.LinkNotConflicted` (`LINK_NOT_CONFLICTED`, details `state` = `changed` / `expired` / `unlinked` / `self`), `LinkHolderSuspended`, `LinkHolderPurging` | mã nghiệp vụ HTTP 200, không commit |
+| `GameServerError.RetryWithNewRequest` (bool) | details `retry=new_request`: attempt này không commit gì, gửi lại cùng request id không bao giờ thành công (attempt trước cùng id có thể đã commit — review r1 m3) |
+| `FrameworkRoutes.IdentityLinkConflict`, `IdentityTakeOverLink` (sinh) | route |
+
+Luật (semantic):
+
+- **`subject=target` (FR-080, D-I [DEFAULT]):** lỗi có details `subject=target` nói về player mà request nhắm tới, không phải session
+  này: trên **mọi** route SDK không xoá session, không phát `AccountBlocked` / `SessionReplaced` / `Maintenance` / `UpdateRequired`, chỉ
+  ném `GameServerException` bình thường. Không có detail đó → hành vi như trước (kể cả luật riêng của login provider). Server đặt nó
+  qua `GameServerException.AboutTarget` (review r1 m1); framework không có lỗi non-200 nào về player khác (mã của take-over là HTTP 200).
+- **`retry=new_request` (FR-082):** vòng retry không bao giờ gửi lại lỗi đó với cùng request id, kể cả mã retryable. Pending store coi
+  đó là câu trả lời cuối (xoá entry) **kể cả sau một attempt trước có thể đã commit** (`COMMIT_UNKNOWN_RETRY`, mất response): gửi lại
+  không bao giờ thành công, nhưng attempt trước có commit hay không vẫn không biết (server verify bằng chứng trước khi tìm receipt).
+  `EarlierAttemptMayHaveCommitted` của lỗi vẫn true: game làm mới state (snapshot, profile) trước khi báo thất bại (review r1 m3). Server đặt nó trên `IDENTITY_PROOF_INVALID` của `identity.link` và login provider: lấy code mới, gửi request id mới.
+- SDK `v0.8.0` với server mới: hai key là details lạ, hành vi như trước.
+- File mới `Runtime/Core/LinkConflicts.cs` (+ `.meta`); API ghim từng dòng trong `SdkPublicApiTests.The_slice_028_additions_are_public`.
+  Test: `ErrorDetailsClientTests` (luật), `ProviderClientTests` (conflict → ticket → summary → take-over, response đầu bị cắt → gửi lại
+  cùng `X-Request-Id` → replay).
+
 ## Nghiệm thu
 
 | Mục | Trạng thái |

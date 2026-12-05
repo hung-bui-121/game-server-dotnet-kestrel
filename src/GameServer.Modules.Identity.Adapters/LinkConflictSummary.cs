@@ -1,0 +1,191 @@
+using GameServer.Errors;
+using GameServer.Platform;
+using GameServer.Platform.Aggregates;
+using GameServer.Platform.Registry;
+using GameServer.Time;
+using Google.Protobuf;
+using Microsoft.Extensions.Logging;
+
+namespace GameServer.Modules.Identity;
+
+/// <summary>
+/// The game's part of <c>identity.link_conflict</c> (slice 028 FR-033): what the player sees of the account holding the identity before
+/// choosing to take it over (e.g. its currencies and trophies). Optional; register one with
+/// <c>services.AddSingleton&lt;ILinkConflictSummaryProvider, T&gt;()</c>. Without one the summary bytes are empty.
+/// </summary>
+public interface ILinkConflictSummaryProvider
+{
+    /// <summary>The holder's aggregates <see cref="Summarize"/> reads, loaded in one bundle read; an unknown id fails startup.</summary>
+    IReadOnlyList<string> Reads { get; }
+
+    /// <summary>
+    /// The summary message (serialized ≤ <see cref="LinkConflictReader.MaxSummaryBytes"/> bytes), or null for empty bytes. Pure: no I/O.
+    /// Never put the holder's player id, display name or ban into it: the framework keeps them from the client.
+    /// </summary>
+    IMessage? Summarize(LinkConflictHolder holder);
+}
+
+/// <summary>
+/// The holder of a conflicted identity as <see cref="ILinkConflictSummaryProvider.Summarize"/> sees it: the declared aggregates, a
+/// client-visible one as another player's query sees it (hidden members and client-state-filtered values removed), a server-only one
+/// whole (the provider declared it by id), the default state when absent.
+/// </summary>
+public sealed class LinkConflictHolder
+{
+    private readonly IReadOnlyDictionary<string, object> _states;
+
+    internal LinkConflictHolder(DateTimeOffset? pendingDeletionUntilUtc, IReadOnlyDictionary<string, object> states)
+    {
+        PendingDeletionUntilUtc = pendingDeletionUntilUtc;
+        _states = states;
+    }
+
+    /// <summary>When the holder is purged, if its deletion was requested already; null otherwise.</summary>
+    public DateTimeOffset? PendingDeletionUntilUtc { get; }
+
+    /// <summary>The state of a declared aggregate; an undeclared id or another state type throws <see cref="InvalidOperationException"/>.</summary>
+    public TState Get<TState>(string aggregateId)
+        where TState : class
+    {
+        ArgumentNullException.ThrowIfNull(aggregateId);
+        if (!_states.TryGetValue(aggregateId, out var state))
+        {
+            throw new InvalidOperationException(
+                $"The link conflict summary read aggregate '{aggregateId}', which its ILinkConflictSummaryProvider.Reads does not declare (slice 028 FR-033).");
+        }
+
+        return state as TState ?? throw new InvalidOperationException(
+            $"Aggregate '{aggregateId}' has state {state.GetType().Name}, not {typeof(TState).Name} (slice 028 FR-033).");
+    }
+}
+
+/// <summary>One answer of <c>identity.link_conflict</c>: a code with its details, and on OK the result fields.</summary>
+internal sealed record LinkConflictAnswer(
+    ErrorCode Code,
+    IReadOnlyDictionary<string, string> Details,
+    DateTimeOffset? PendingDeletionUntilUtc = null,
+    byte[]? Summary = null,
+    string? Ticket = null);
+
+/// <summary>
+/// Reads <c>identity.link_conflict</c> (slice 028 FR-030..FR-034, decision D-D) outside any transaction: opens the ticket, reads the claim
+/// and the holder fresh, decides in the order of FR-031 and, on OK, re-binds the ticket to the holder's current session epoch keeping its
+/// expiry (review r1 M1). A dedicated reader, not a 020 query: a query sees no player pending deletion and its handler may not reach the
+/// store (FR-034 verified).
+/// Writes nothing.
+/// </summary>
+internal sealed class LinkConflictReader(
+    LinkConflictTickets tickets,
+    IdentityMappings mappings,
+    PlayerSnapshotReader reader,
+    OtherPlayerStates states,
+    IEnumerable<ILinkConflictSummaryProvider> providers,
+    IClock clock)
+{
+    /// <summary>Largest serialized summary (FR-033); a larger one answers <c>INTERNAL</c>.</summary>
+    public const int MaxSummaryBytes = 4096;
+
+    private static readonly IReadOnlyDictionary<string, string> NoDetails = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    private readonly ILinkConflictSummaryProvider? _provider = providers.LastOrDefault();
+
+    public async Task<LinkConflictAnswer> ReadAsync(string callerId, string? ticketText, CancellationToken cancellationToken)
+    {
+        if (tickets.Open(ticketText, callerId) is not { } ticket)
+        {
+            return NotConflicted(LinkTakeOverRules.StateChanged);
+        }
+
+        var now = clock.UtcNow;
+        if (now >= ticket.ExpiresAtUtc)
+        {
+            return NotConflicted(LinkTakeOverRules.StateExpired);
+        }
+
+        var mapping = await mappings.GetAsync(ticket.MappingKey, cancellationToken);
+        if (mapping is null)
+        {
+            return NotConflicted(LinkTakeOverRules.StateUnlinked);
+        }
+
+        if (string.Equals(mapping.PlayerId, callerId, StringComparison.Ordinal))
+        {
+            return NotConflicted(LinkTakeOverRules.StateSelf);
+        }
+
+        if (!string.Equals(mapping.PlayerId, ticket.HolderId, StringComparison.Ordinal))
+        {
+            return NotConflicted(LinkTakeOverRules.StateChanged);
+        }
+
+        var reads = _provider?.Reads ?? [];
+        var loaded = (await reader.ReadManyAsync(ticket.HolderId, [IdentityAggregates.Profile, .. reads], cancellationToken))
+            .ToDictionary(a => a.Descriptor.AggregateId, StringComparer.Ordinal);
+        var profileDocument = loaded[IdentityAggregates.Profile];
+        var holder = profileDocument.Exists ? (ProfileState)profileDocument.State : null;
+        if (LinkTakeOverRules.IsHolderPurging(holder))
+        {
+            return new LinkConflictAnswer(IdentityErrors.LinkHolderPurging, NoDetails);
+        }
+
+        if (LinkTakeOverRules.IsHolderSuspended(holder, now))
+        {
+            return new LinkConflictAnswer(IdentityErrors.LinkHolderSuspended, NoDetails);
+        }
+
+        var pendingUntil = holder.Deleted?.PurgeAfterUtc;
+        var declared = reads.Distinct(StringComparer.Ordinal).ToDictionary(id => id, id => states.StateOf(loaded[id]), StringComparer.Ordinal);
+        var summary = Summarize(new LinkConflictHolder(pendingUntil, declared));
+        var fresh = tickets.Refresh(ticket, holder.SessionEpoch);
+        return new LinkConflictAnswer(CoreErrorCodes.Ok, NoDetails, pendingUntil, summary, fresh);
+    }
+
+    private static LinkConflictAnswer NotConflicted(string state) => new(IdentityErrors.LinkNotConflicted, LinkTakeOverRules.StateDetails(state));
+
+    private byte[] Summarize(LinkConflictHolder holder)
+    {
+        if (_provider is null)
+        {
+            return [];
+        }
+
+        IMessage? message;
+        try
+        {
+            message = _provider.Summarize(holder);
+        }
+        catch (Exception ex)
+        {
+            throw new GameServerException(
+                CoreErrorCodes.Internal, $"Link conflict summary provider {_provider.GetType().FullName} threw (slice 028 FR-033).", ex);
+        }
+
+        var bytes = message?.ToByteArray() ?? [];
+        return bytes.Length <= MaxSummaryBytes
+            ? bytes
+            : throw new GameServerException(
+                CoreErrorCodes.Internal,
+                $"Link conflict summary provider {_provider.GetType().FullName} returned {bytes.Length} bytes, above {MaxSummaryBytes} (slice 028 FR-033).");
+    }
+}
+
+/// <summary>Startup line for an unknown aggregate id in <see cref="ILinkConflictSummaryProvider.Reads"/> (slice 028 FR-033).</summary>
+internal sealed class LinkConflictSummaryReadsCheck(ModuleRegistry registry, IEnumerable<ILinkConflictSummaryProvider> providers) : IStartupCheck
+{
+    public void Check(StartupCheckResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        foreach (var provider in providers)
+        {
+            foreach (var id in provider.Reads ?? [])
+            {
+                if (!registry.Aggregates.ContainsKey(id))
+                {
+                    result.Errors.Add(
+                        $"[module identity] link conflict summary provider {provider.GetType().FullName} reads unknown aggregate '{id}'. " +
+                        "Fix: list registered aggregate ids in ILinkConflictSummaryProvider.Reads (slice 028 FR-033).");
+                }
+            }
+        }
+    }
+}

@@ -42,6 +42,8 @@ command), `linkedAtUtc` (giờ liên kết duy nhất còn lưu của mapping t�
 | `POST /api/v1/identity/logout` | Player | xoá session của player **chỉ khi** nó còn giữ token này (CAS, slice 019); token đã bị thay không xoá gì |
 | `POST /api/v1/identity/login/provider` | Public, Protobuf, gated | `ProviderLoginRequest{credential, switch_account}` → `LoginResponse`; gửi kèm `Authorization` của phiên đang có (nếu có) |
 | `POST /api/v1/identity/link` | Player command `identity.link` | `LinkIdentityRequest{credential}` → `LinkIdentityResult{provider, already_linked}` |
+| `POST /api/v1/identity/link-conflict` | Player, declared endpoint `identity.link_conflict` (query semantics, slice 028) | `LinkConflictRequest{conflict_ticket}` → `QueryResponse` (`result = LinkConflictResult{pending_deletion_until_utc_ms, summary, conflict_ticket}`), không receipt |
+| `POST /api/v1/identity/link-take-over` | Player command `identity.take_over_link` (slice 028) | `TakeOverLinkRequest{conflict_ticket}` → `TakeOverLinkResult{provider, already_linked, former_holder_purge_after_utc_ms}` |
 | `POST /api/v1/identity/delete-account` | Player command `identity.request_deletion` (slice 010) | `RequestAccountDeletionRequest{}` → `RequestAccountDeletionResult{requested_at_utc_ms, purge_after_utc_ms}` + update section `profile` |
 | `POST /gm/v1/players/{playerId}/deletion/cancel` | GM command `identity.cancel_deletion`, `player.ban`, CSRF (slice 010) | `{reason}` → `GmCommandResponse` (`result = {before: DeletionInfo}`); xem PCR gm |
 
@@ -274,3 +276,82 @@ hết hạn chưa tới commit point (`CbTransactionExpired`) — VERIFY ở rou
 - `SessionService`: key là player id (`KeyOf(playerId)`), `ValidateAsync` trả `SessionValidation` (Valid/Replaced/Unknown),
   `RemoveAsync(playerId, tokenHash, …)` trả `bool`. Claim session của bearer giữ `tokenHash` thay vì key document.
 - Store tự viết phải cài `IKeyValueStore.RemoveAsync(StoredDocument existing, …)` (CAS remove, PCR platform mục 25).
+
+## Chuyển liên kết (slice 028 — FG-047 a/f/h/i, FG-054)
+
+Luồng (US1): A link identity G mà B đang giữ → 409 `IDENTITY_CONFLICT` có `conflict_ticket` → A xem tóm tắt của B
+(`identity.link_conflict`) → A xác nhận → command `identity.take_over_link` chuyển G sang A trong **một** transaction. Không merge dữ
+liệu; không gửi lại credential ở bước take-over. Hướng dẫn cho game: consumer guide §21.
+
+### Ticket (FR-020..FR-022)
+
+| Mục | Giá trị (semantic) |
+| --- | --- |
+| Nội dung | `{callerId, mappingKey, provider, holderId, holderSessionEpoch, expiresAtUtc}` mã hoá xác thực bằng key ring Data Protection dùng chung, purpose `gameserver.identity.link-conflict.v2` (v1 tới review r1 M1: ticket v1 không mở được nữa), application name `gameserver:{GameId}:{EnvironmentId}` (instance khác cùng deployment mở được; environment khác thì không); base64url, tối đa 1024 ký tự |
+| Hạn | `Identity:LinkConflict:TicketSeconds` (mặc định 300, 60..1800, kiểm khi khởi động) **[DEFAULT]**, tính từ 409 của `identity.link` (lúc credential được verify) và **không bao giờ gia hạn** (review r1 M1): tóm tắt chỉ gắn lại epoch, giữ nguyên hạn; hết hạn kiểm theo đồng hồ server |
+| Mở | sửa byte, purpose khác, caller khác, thiếu field, holder = caller → coi như không có ticket (`state=changed`); > 1024 ký tự → 400 `BAD_REQUEST` trước mọi việc |
+| Phát ở `identity.link` | endpoint filter bắt 409 `IDENTITY_CONFLICT`, đọc claim (`IdentityMappings`) và profile của holder (đọc mới), thêm details `provider` + `conflict_ticket` (`holderSessionEpoch` = 0 khi holder không còn profile). Đọc lỗi → 409 không ticket + một dòng Warning. Envelope không bao giờ chứa id của holder. Đường thành công và `PROVIDER_ALREADY_LINKED` không đổi |
+
+### Tóm tắt `identity.link_conflict` (FR-030..FR-034)
+
+- FR-034 `[VERIFY]` → **endpoint khai báo**, không phải query 020: query context trả `Unavailable` cho player đang chờ xoá và
+  validator route query đòi query đã đăng ký. `RouteDeclaration.Post(..., Player)` + `MapDeclared(...).AsPlayerEndpoint()`, cùng wire
+  `QueryResponse`, không runner, không receipt, không cần request id.
+- Thứ tự (FR-031): ticket không mở được / caller khác → `LINK_NOT_CONFLICTED state=changed`; hết hạn → `expired`; claim không còn →
+  `unlinked`; claim là của A → `self`; claim không phải holder của ticket → `changed`; holder không có profile hoặc purge đã bắt đầu
+  → `LINK_HOLDER_PURGING`; holder bị ban (bất kỳ scope, còn hiệu lực) → `LINK_HOLDER_SUSPENDED`; còn lại OK. Mọi code HTTP 200
+  trong `QueryResponse`; `result` rỗng khi không OK.
+- OK (FR-032): `pending_deletion_until_utc_ms` (0 khi B không chờ xoá), `summary` = byte của game, `conflict_ticket` gắn lại epoch
+  **hiện tại** của B và **giữ nguyên hạn** của ticket gửi lên (review r1 M1) — take-over sau đó chỉ từ chối thay đổi xảy ra sau khi
+  người chơi đã xem; gọi tóm tắt bao nhiêu lần, bằng chứng credential cũng chỉ dùng được tối đa `TicketSeconds` sau khi verify.
+- Hook game (FR-033): `ILinkConflictSummaryProvider { Reads; IMessage? Summarize(LinkConflictHolder) }`, tuỳ chọn
+  (`services.AddSingleton<ILinkConflictSummaryProvider, T>()`). `LinkConflictHolder.Get<TState>(id)` trên các `Reads` đọc một lần
+  bundle: aggregate client-visible đi qua `OtherPlayerStates` (bỏ member hidden + bộ lọc client-state 027, như query của player khác
+  thấy); aggregate server-only được trao nguyên vẹn (game khai id = opt-in rõ ràng); thiếu document → state mặc định; id không khai →
+  `InvalidOperationException`. Id lạ trong `Reads` → khởi động lỗi một dòng `reads unknown aggregate '{id}'`. Provider ném lỗi hoặc
+  byte > 4096 → 500 `INTERNAL`, một dòng log mỗi request. Không bao giờ trả id, tên hay ban của holder.
+
+### Take-over `identity.take_over_link` (FR-040..FR-049)
+
+| Mục | Giá trị (semantic) |
+| --- | --- |
+| Descriptor | Player, touches `profile`, `counterpartyTouches: [profile]`, `maxClaimMarkers: 1`, counterparty = holder của ticket (`TakeOverCounterparty`); nhóm command `identity` (ban theo nhóm `identity` chặn ở guard) |
+| Mapper (FR-041) | mở ticket (không I/O ra ngoài, không credential, không bộ đếm IP / link); ticket không mở được → `Ticket = null` → handler trả `changed`. Mapper chạy cả khi replay (để giữ id holder cho hook sau) — kết quả replay không đổi |
+| Quyết định (FR-042, FR-043) | `LinkTakeOverRules.Decide` (public, thuần), chạy lại ở mỗi attempt trên dữ liệu vừa đọc. Thứ tự: không ticket / ticket của caller khác → `changed`; claim của A → `already_linked` (thêm G vào profile A nếu thiếu: self-heal); không ai giữ → `unlinked`; hết hạn (`context.Now`) → `expired`; claim không phải holder của ticket → `changed`; A đã có identity khác của provider → `PROVIDER_ALREADY_LINKED`; holder không profile / purge đã bắt đầu → `LINK_HOLDER_PURGING`; epoch khác → `changed`; holder bị ban → `LINK_HOLDER_SUSPENDED`; A đã yêu cầu xoá → `ACCOUNT_DELETED` (details như xoá tài khoản); luật game; chuyển |
+| Code | `LINK_NOT_CONFLICTED` 14007 (200, details `state` ∈ `unlinked`, `self`, `changed`, `expired`), `LINK_HOLDER_SUSPENDED` 14008 (200), `LINK_HOLDER_PURGING` 14009 (200); mọi từ chối không ghi gì, không receipt |
+| Chuyển (FR-044) | `ReassignClaimAsync(identities, G, B, A)` (claim giữ `attributes`, thêm `reassignedAtUtc`) + profile A thêm G + profile B bỏ G, `SessionEpoch + 1`, `Deleted` theo policy |
+| Policy (FR-045) | `Identity:LinkTakeOver:FormerHolder` = `RequestDeletion` (mặc định) **[DEFAULT]**: `Deleted {now, now + Identity:Deletion:GraceDays}` trừ khi B đã có (giữ nguyên ngày cũ); `Keep`: `Deleted` không đổi. Cả hai tăng epoch của B (mọi session của B kết thúc) |
+| Luật game (FR-046) | `ILinkTakeOverRule { ErrorCode? Check(LinkTakeOverFacts) }` (thuần; facts = profile hai bên, provider, now); code trả về phải HTTP 200 (khác → `InvalidOperationException` → 500 `INTERNAL`) **[DEFAULT]**; liệt kê code trong `ErrorCodeSet` của module game (runner chỉ kiểm catalog khi commit, không khi từ chối) |
+| Analytics (FR-047) | event `identity_link` v1, time field `activeTime`, field `{action = "take_over", role, provider, linkChangeId}`; `receiver` cho A, `giver` cho B (record của B mang `userID` của B, không actor id — quy tắc 025 FR-015); `linkChangeId = context.NewId("identity.take_over_link")` nối hai record; không bao giờ subject provider hay id của người kia **[DEFAULT]**. Commit cùng receipt (at-least-once) |
+| Dấu vết người giữ cũ (review r1 m2) | **không** có dòng `gm_audit`: SEC-14 chỉ cho command GM ghi audit (`CommitRules.CheckAudit`), take-over là command Player. Dấu vết lâu dài: record analytics `identity_link` `role = giver` (`userID` = B, nối với record của A bằng `linkChangeId`, file analytics theo retention của game), claim `identities` của A mang `reassignedAtUtc` + `receiptId`, profile B mất key và tăng epoch (`Deleted` theo policy), dòng log Information bên dưới. Support tra "ai lấy Google của B" bằng analytics (`linkChangeId`) hoặc log; receipt của A hết hạn sau relay (slice 019) |
+| Log, metric (FR-048) | một dòng Information mỗi lần chuyển đã commit: `Link take-over: {Provider} identity moved from player {HolderId} to player {CallerId}; policy {Policy}.`; `identity_link_take_over_total{result}` với `moved`, `already_linked` (từ chối: `command_results_total{operation, code}` của runner) |
+| Sau commit (FR-049) | `ProfileCache.ReadFreshAsync` của A và B trên instance phục vụ: session của B kết thúc ngay ở đây; instance khác ≤ `Identity:CacheSeconds` |
+| Resend | cùng request id → replay receipt (kể cả sau `COMMIT_UNKNOWN_RETRY`); request id mới sau khi đã chuyển → `already_linked = true` |
+
+### Đua và bất biến (FR-050..FR-053)
+
+- **Bất biến: một lần chuyển luôn ghi profile của người giữ cũ** (FR-052). Login, purge, ban GM hay take-over khác của B đều ghi
+  `pa_profile` của B, nên xung đột ghi–ghi với take-over: một bên chạy lại trên kết quả của bên kia. Không dựa vào phát hiện xung
+  đột đọc (Couchbase không có).
+- Login provider trở lại (FR-050, FR-051): attempt đọc mapping cùng profile trong một `GetManyAsync`
+  (`AccountLoginWrite.VerifyAnchorOnUpdate`); mapping mất hoặc chỉ player khác → không ghi gì, 409 `CONCURRENT_UPDATE`
+  (retryable, 200 ms) details `reason=identity_moved` **[DEFAULT]**, metric `login{result="identity_moved"}`; lần login sau vào chủ
+  mới. Login guest không đổi (key đọc giữ nguyên, golden). Với `RequestDeletion` login đua thua thấy `ACCOUNT_DELETED`.
+- Hai A cùng ticket song song → đúng một chuyển, bên thua `changed` và không bị đánh dấu xoá; cùng request id song song → một chuyển,
+  một receipt.
+- Purge (FR-053, FG-047 h): purge xoá mapping `identities` theo field `playerId`; claim đã chuyển chỉ chủ mới nên **sống sót** khi
+  purge người giữ cũ. Purge đã bắt đầu → take-over `LINK_HOLDER_PURGING`.
+
+### Tên hiển thị mặc định (FR-070..FR-074)
+
+- `IDefaultDisplayName { string For(string playerId); }` (`TryAddSingleton`, mặc định `NoDefaultDisplayName` = `""`). Mỗi login (tạo mới
+  và trở lại) của tài khoản có tên rỗng lưu `Normalize(For(playerId))` khi qua `DisplayNameRules` và `IDisplayNamePolicy`.
+- Không hợp lệ (null, không normalize được, policy từ chối, `For` ném) → tên giữ rỗng, login thành công, một dòng Error mỗi process
+  (tên kiểu provider, không có tên người chơi) + `identity_default_display_name_rejected_total`.
+- Không đăng ký → transaction login giống từng byte (golden). Account initializer vẫn không ghi `profile`: tên khởi đầu đặt ở đây.
+
+### Bằng chứng provider bị từ chối (FR-081, FR-082)
+
+`IDENTITY_PROOF_INVALID` của `identity.link` và login provider mang details `retry=new_request` **[DEFAULT]**: bằng chứng dùng một lần
+nên gửi lại cùng request id không bao giờ thành công. Nghĩa là attempt **này** không commit gì; một attempt trước cùng id (mất response)
+có thể đã link — client làm mới state trước khi báo thất bại (review r1 m3). SDK không gửi lại và bỏ entry pending (PCR unity-sdk).

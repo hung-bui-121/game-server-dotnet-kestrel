@@ -288,6 +288,42 @@ namespace GameServer.Client
             SendCommandAsync(LinkRoute, new LinkIdentityRequest { Credential = credential }, LinkIdentityResult.Parser, cancellationToken);
 
         /// <summary>
+        /// What the player would take over (slice 028): the holder's summary for the conflict ticket of an IDENTITY_CONFLICT
+        /// (<see cref="LinkConflicts.TicketOf"/>). OK carries <c>summary</c> (the game's message, empty without a game provider),
+        /// <c>pending_deletion_until_utc_ms</c> and a <c>conflict_ticket</c> bound to what this answer showed, to pass to
+        /// <see cref="TakeOverLinkAsync"/>; it keeps the expiry of the ticket sent (the server's
+        /// <c>Identity:LinkConflict:TicketSeconds</c> after the IDENTITY_CONFLICT): calling again never extends it. Business codes:
+        /// LINK_NOT_CONFLICTED (details <c>state</c>: <c>changed</c>, <c>expired</c>, <c>unlinked</c>, <c>self</c>; after
+        /// <c>expired</c>, link again with a new credential), LINK_HOLDER_SUSPENDED, LINK_HOLDER_PURGING. Read-only: sent again
+        /// freely, never recorded in the pending store.
+        /// </summary>
+        public Task<QueryResult<LinkConflictResult>> GetLinkConflictAsync(string conflictTicket, CancellationToken cancellationToken = default) =>
+            SendQueryAsync(
+                FrameworkRoutes.IdentityLinkConflict,
+                new LinkConflictRequest { ConflictTicket = conflictTicket ?? throw new ArgumentNullException(nameof(conflictTicket)) },
+                LinkConflictResult.Parser,
+                cancellationToken);
+
+        /// <summary>
+        /// Moves the identity of a conflict ticket from the player holding it to this player (slice 028), after the player confirmed
+        /// it. No credential: the ticket proves the link was verified a moment ago (it expires after the server's
+        /// <c>Identity:LinkConflict:TicketSeconds</c>). OK: <c>already_linked</c> when this player held it already (a resend);
+        /// <c>former_holder_purge_after_utc_ms</c> when the former holder was put on the deletion path. Business codes as
+        /// <see cref="GetLinkConflictAsync"/> plus PROVIDER_ALREADY_LINKED, ACCOUNT_DELETED; nothing was written for any of them. A
+        /// command like any other: resend with the same <paramref name="requestId"/> after an unknown outcome (pending store rules).
+        /// </summary>
+        public Task<CommandResult<TakeOverLinkResult>> TakeOverLinkAsync(
+            string conflictTicket,
+            string? requestId = null,
+            CancellationToken cancellationToken = default) =>
+            SendCommandAsync(
+                FrameworkRoutes.IdentityTakeOverLink,
+                new TakeOverLinkRequest { ConflictTicket = conflictTicket ?? throw new ArgumentNullException(nameof(conflictTicket)) },
+                TakeOverLinkResult.Parser,
+                requestId,
+                cancellationToken);
+
+        /// <summary>
         /// Requests deletion of the logged-in player's account (PRIV-01). The account is locked at once and erased after the
         /// grace period unless support cancels it. On OK the session and sections are cleared and <see cref="AccountBlocked"/>
         /// is raised with code ACCOUNT_DELETED and details <c>purgeAfter</c> (the erase date, <c>yyyy-MM-ddTHH:mm:ssZ</c>).
@@ -568,7 +604,9 @@ namespace GameServer.Client
                 }
 
                 var loginConflict = mode == RetryMode.GuestLogin && error.Code == ErrorCodes.ConcurrentUpdate;
-                var retryable = mode switch
+
+                // Slice 028 FR-082: retry=new_request is never resent with the same request id, whatever the code's retryable mark.
+                var retryable = !error.RetryWithNewRequest && mode switch
                 {
                     RetryMode.Idempotent => error.Retryable,
                     RetryMode.GuestLogin => error.Code == ErrorCodes.RateLimited || (loginConflict && loginConflictRetries < MaxLoginConflictRetries),
@@ -595,6 +633,12 @@ namespace GameServer.Client
         /// <summary>Raises the account/session/gate events. True when the error must not be retried by the SDK.</summary>
         private bool Notify(GameServerError error, string route)
         {
+            // Slice 028 FR-080: an error about the player the request targets (subject=target) says nothing about this session.
+            if (error.IsAboutTarget)
+            {
+                return false;
+            }
+
             // A provider login reports the state of the account it would enter, not of the session this client holds:
             // ACCOUNT_DELETED / ACCOUNT_SUSPENDED / SWITCH_ACCOUNT there leave the current session alone (review m4).
             var aboutTarget = route == ProviderLoginRoute;

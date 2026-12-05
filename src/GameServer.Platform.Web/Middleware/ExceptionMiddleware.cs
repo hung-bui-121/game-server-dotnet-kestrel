@@ -56,7 +56,7 @@ public sealed class ExceptionMiddleware(RequestDelegate next, ErrorResponseWrite
                     logger.LogInformation("Request rejected with {Code}: {Detail}", ex.Code.Name, ex.Detail);
                 }
 
-                await writer.WriteAsync(context, ex.Code, ex.RetryAfterMs, ex.Details, ex.Errors);
+                await writer.WriteAsync(context, ex.Code, ex.RetryAfterMs, DetailsOf(ex), ex.Errors);
                 break;
             case BadHttpRequestException ex:
                 var code = ex.StatusCode == StatusCodes.Status413PayloadTooLarge ? CoreErrorCodes.PayloadTooLarge : CoreErrorCodes.BadRequest;
@@ -72,5 +72,30 @@ public sealed class ExceptionMiddleware(RequestDelegate next, ErrorResponseWrite
                 await writer.WriteAsync(context, CoreErrorCodes.Internal);
                 break;
         }
+    }
+
+    /// <summary>
+    /// The exception's details plus <c>retry=new_request</c> when it asks for a new request id (slice 028 FR-081) and
+    /// <c>subject=target</c> when it is about another player (FR-080, review r1 m1).
+    /// </summary>
+    private static IReadOnlyDictionary<string, string>? DetailsOf(GameServerException exception)
+    {
+        if (!exception.RetryWithNewRequestId && !exception.AboutTarget)
+        {
+            return exception.Details;
+        }
+
+        var details = exception.Details is null ? new Dictionary<string, string>() : new Dictionary<string, string>(exception.Details);
+        if (exception.RetryWithNewRequestId)
+        {
+            details[ErrorDetails.Retry] = ErrorDetails.RetryNewRequest;
+        }
+
+        if (exception.AboutTarget)
+        {
+            details[ErrorDetails.Subject] = ErrorDetails.SubjectTarget;
+        }
+
+        return details;
     }
 }

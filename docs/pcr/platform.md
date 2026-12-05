@@ -2501,6 +2501,10 @@ analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn f
   ngay sau `receiptId`, rồi `actorId` khi actor khác player (so sánh ordinal; staff id của GM `staff-7`, hoặc actor system do consumer
   tự dựng — framework không tạo actor system khác player: tạo account dùng actor system với `ActorId` = player, nên không có key này).
   Command của chính player: không có `actorId`. Event best effort (login): không key nào.
+- **Đổi ở slice 028 (FR-015, 028/BC-7):** entry ghi cho một player khác actor (`forPlayerId`, mục 28) mang `userID` = player đó và
+  **không** `actorId` (trước: `actorId` có mặt khi khác `userID`, nên record của B sẽ mang id của A). Quy tắc mới: `actorId` chỉ có
+  khi actor khác player của receipt **và** entry không tự nêu player của nó; `operation` vẫn có. Entry không có `playerId` (mọi command
+  trước slice 028) giữ nguyên byte.
 - Va chạm theo từng record: field của type tên `operation`/`actorId` bị bỏ (một Error mỗi type) chỉ trên record mà envelope ghi key
   đó; event best effort hoặc record không có actor khác giữ field cùng tên.
 - `ledger` và `dev_command` thôi mang bản sao trong payload outbox (`LedgerFields.ActorId`, `DevCommandFields.Operation`/`ActorId`
@@ -2559,3 +2563,73 @@ analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn f
 | BC-3 | Dòng analytics qua outbox thêm `operation` (luôn) và `actorId` (actor ≠ player); field cùng tên của event game qua outbox bị bỏ (envelope thắng, một Error mỗi type) | ingestion của data team (cột mới trên mọi event của command, ví dụ `payment`); event game có field như vậy | nhận cột mới; đổi tên field của game |
 | BC-4 | `EconomyAnalytics.Fields`, `DevCommandAnalytics.Fields` bỏ tham số player/actor (và operation); `LedgerFields.ActorId`, `DevCommandFields.Operation`/`ActorId` bỏ; payload receipt không còn các key đó | code gọi helper; test đọc `actorId`/`operation` từ payload outbox | gọi chữ ký mới; đọc dòng record (key vẫn có, từ envelope) |
 | BC-5 | `RetainLocalDays` xoá file cũ của **mọi** instance của game trong thư mục (và lock của instance đã chết); thư mục có marker của deployment khác → không xoá gì, một Error mỗi lượt | vận hành dùng chung một thư mục cho nhiều deployment cùng game id, hoặc game `x` và `x-y` | một thư mục analytics cho mỗi deployment |
+
+## 28. Command có player thứ hai, chuyển claim, outbox theo entry, adapter outbox (slice 028 — FG-047 a/b/d, FG-064 c; FR-001..FR-016, FR-060..FR-064, FR-080, FR-081)
+
+Ví dụ dùng: `identity.take_over_link` (PCR identity "Chuyển liên kết"). Viết module: `docs/guides/module-authoring.md` §3.2
+(command đổi player khác); game: consumer guide §21.
+
+### Counterparty (semantic với code module — FR-001..FR-009)
+
+| Mục | Giá trị |
+| --- | --- |
+| Khai báo | `new CommandDescriptor(..., counterpartyTouches: [ids])` + `.WithCounterparty<TResolver>()`; `ICounterpartyResolver<TRequest> { string? Resolve(TRequest) }` thuần trên request (không store, clock, I/O; constructor theo luật dependency của query handler) |
+| Startup (một dòng mỗi lỗi, có `Fix:`) | 0..2 id đã đăng ký, không trùng; `Touches + CounterpartyTouches ≤ 4` (`CommandDescriptor.MaxTouches`; nguyên tắc I của constitution: touch của counterparty tính vào 4); có touch ⇔ có resolver; không vừa scoped (024) vừa counterparty **[DEFAULT]**; touch của counterparty không là đích split 026 **[DEFAULT]** |
+| Runner | id resolve **một lần mỗi lần chạy**, sau replay nhanh và guard, dùng lại mọi round / attempt, không bao giờ trên đường replay. Resolver ném `GameServerException` → trả nguyên; lỗi khác, id = player của actor, id không hợp lệ → một dòng Error `GameServer.Commands` + `INTERNAL`, không đọc gì. `null` = không counterparty (handler thấy `CounterpartyPlayerId = null`) |
+| Đọc | key của counterparty nối vào cùng `GetManyAsync`, sau key của actor, trước key receipt; nạp vào dictionary riêng (receipt `SchemaVersions`, `updates`, replay không đổi). **Không** lease bởi `PerPlayerCommandLimiter`, **không** qua guard (ban, deletion) của counterparty: handler tự kiểm trạng thái B từ state đọc được |
+| Context | `CounterpartyPlayerId`, `GetCounterparty<T>(id)` (null khi không có document; state **chưa lọc** — không trả cho actor, không vào analytics / outbox của actor; muốn cho actor xem thì lọc như `OtherPlayerStates`, review r1 m5), `SetCounterparty<T>(id, state)`; id ngoài `CounterpartyTouches`, không có counterparty, hoặc `SetCounterparty` lên document không tồn tại → `InvalidOperationException` (không bao giờ tạo dữ liệu của player khác). Member mặc định của `ICommandContext` ném `NotSupportedException` (implementer khác không vỡ) |
+| Commit | ghi của counterparty theo cùng luật (đổi state mới ghi, `HardBytes` → `AGGREGATE_TOO_LARGE`, rev + 1), stage ngay sau ghi của actor; không write-back schema lười (026) cho document của counterparty **[DEFAULT]**. Receipt **không** chứa id hay aggregate của counterparty **[DEFAULT]**; chỉ entry outbox viết cho B mang `playerId` = B. Receipt của A hết hạn sau relay (slice 019) nên id đó đi cùng nó; receipt còn pending hoặc dead-letter khi B bị purge **giữ** `outbox[].playerId` = B (purge chỉ sửa receipt có `playerId` = B; tìm receipt của player khác theo entry cần index mới) — giới hạn đã biết (review r1 m6). Document mỗi transaction ≤ touch actor + touch counterparty + `MaxClaimMarkers` + 1 ≤ 7 |
+| Không có | account initializer và query (FR-007) |
+
+### Chuyển claim (semantic — FR-010, FR-011)
+
+`ReassignClaimAsync(collection, key, expectedOwner, newOwner)` → `ClaimReassignment`: `Reassigned` (stage replace: `playerId = newOwner`,
+`receiptId` = receipt này, `reassignedAtUtc` = thời điểm attempt, giữ mọi field khác như `attributes`, `linkedAtUtc`), `Missing`,
+`OtherOwner`, `AlreadyNewOwner` (claim đã của `newOwner`; slice 028 thêm giá trị thứ tư so với FR-010 để handler phân biệt "đã là của
+caller" với "player thứ ba"). Cùng luật collection như `ClaimAsync`, hai owner ∈ {actor, counterparty} và khác nhau, tính vào
+`MaxClaimMarkers`. Ngoài command không có reassign: `ClaimStore` vẫn insert-only **[DEFAULT]**.
+
+### Outbox theo entry (semantic với data team — FR-013..FR-015)
+
+- `OutboxEntry.PlayerId` tuỳ chọn (JSON `playerId`, chỉ ghi khi có); delivery dùng player của entry, không có thì player của receipt.
+  Receipt không dùng nó giữ nguyên byte (golden 024).
+- `AddOutbox(kind, payload, forPlayerId)`, `AnalyticsOutbox.AddAnalyticsEvent(ctx, type, fields, forPlayerId)`,
+  `AddAudit(..., targetPlayerId)`; `forPlayerId` phải là actor hoặc counterparty (khác → `InvalidOperationException` → `INTERNAL`).
+- Analytics: record mang `userID` = player của entry, không `actorId` (mục 27, 028/BC-7). Projection `gm_audit` lưu `playerId` = player
+  đó (purge của player đó ẩn danh nó) và giữ `actorId` (audit GM cần actor; không phải file analytics).
+
+### Adapter outbox (semantic với code adapter — FR-060..FR-064)
+
+- `AdapterOutbox` (singleton DI): `StageAsync(ITransactionContext tx, AdapterOutboxBatch batch)` trong transaction của adapter,
+  `RelayAsync(batch, ct)` sau commit (best effort, lỗi để sweeper; không ném vì relay). `AdapterOutboxBatch(playerId, operation,
+  batchId)` với `AddOutbox(kind, payload, forPlayerId?)` và `AddAnalyticsEvent(type, fields, forPlayerId?)` (cùng luật field như
+  `AnalyticsOutbox`).
+- Carrier: document dạng receipt, id `ReceiptIds.Compute("adapter", playerId, operation, batchId)` (cùng batch id = cùng carrier, chèn
+  chỉ khi chưa có: idempotent), `actorType = System`, `resultCode = OK`, không result, không aggregate, `outboxPending = true`, entry id
+  `<receiptId>:<n>`. `playerId` phải là player id (`^[A-Za-z0-9_-]{1,64}$`, khác → `ArgumentException` ở constructor của batch; review
+  r1 m7). Luật (vi phạm → `InvalidOperationException` trước mọi ghi): `operation` dạng `<module>.<name>` và không phải command
+  đã đăng ký; 1..16 entry; kind đã đăng ký với relay; kích thước ≤ `ReceiptMaxBytes` (mục 22); `forPlayerId` chỉ là player của batch.
+- Purge và hết hạn xử lý carrier như receipt của `playerId` (slice 019). Chọn: command trước; ngoài command mà cần bền thì
+  `AdapterOutbox`; `IAnalyticsEmitter.TryEmit` vẫn best effort (analytics guide, consumer guide §21.4).
+- Luật kiến trúc: adapter outbox không phải receipt writer của command (không aggregate, namespace id riêng).
+
+### Details lỗi `subject` / `retry` (semantic với client — FR-080, FR-081)
+
+- Core `ErrorDetails`: `subject=target` = lỗi nói về player mà request nhắm tới (không phải session đang gọi); `retry=new_request` =
+  attempt **này** không commit gì và gửi lại cùng request id không bao giờ thành công (một attempt trước cùng id vẫn có thể đã commit:
+  client làm mới state trước khi báo thất bại; review r1 m3).
+- `GameServerException.RetryWithNewRequestId = true` → `ExceptionMiddleware` gộp `retry=new_request` vào details của exception (không
+  có thì không thêm). `GameServerException.AboutTarget = true` (review r1 m1) → gộp `subject=target` cùng cách; một
+  `CommandOutcome.Reject` mã non-200 đặt thẳng `subject=target` trong details. Framework không đặt `subject=target` ở đâu: mọi lỗi về
+  player kia của take-over (`LINK_HOLDER_*`, `LINK_NOT_CONFLICTED`) là mã nghiệp vụ HTTP 200, không tới luật session của SDK. Response
+  của command (`CommandResponse`) không đổi. SDK cũ bỏ qua key lạ (hành vi như trước).
+
+### Breaking (slice 028 — so với `v0.8.0` + 025..027)
+
+- 028/BC-3: `OutboxDelivery.PlayerId` là player của entry khi entry nêu player (consumer outbox tự viết đọc nó là "player mà entry
+  nói tới"); command không có counterparty không đổi.
+- 028/BC-5: `OutboxEntry`, `AccountLoginWrite` thêm member (hình record), constructor `CommandDescriptor` thêm tham số tuỳ chọn: biên
+  dịch lại (tương thích source). `ICommandContext` thêm member mặc định; store tự viết không đổi. `LoginCompletion` (identity adapters):
+  constructor thêm tham số `DefaultDisplayNames` (DI dựng: không đổi gì; tự `new` thì lỗi compile — lấy từ DI hoặc truyền vào),
+  `CompleteAsync` thêm tham số tuỳ chọn cuối `bool verifyMapping = false` (binary: biên dịch lại) (review r1 m4).
+- 028/BC-7: record analytics của entry có `playerId` riêng không có `actorId` (mục 27).

@@ -501,9 +501,23 @@ cùng thuật toán; vector chung: `p_vector` → `ca2578f0-99bc-8e7a-9bb4-6d8ae
 
 **Ngoài phạm vi (FR-057), nêu một lần ở đây:**
 
-- Chuyển claim hay quyền lợi sang tài khoản khác: cần chứng minh hai tài khoản là một người (identity take-over, **slice K**). Support
-  hiện chỉ có: xác nhận chủ (`granted_to`, GM xem `extref_claims` theo `playerId`), hoàn tiền trong store console, cấp bù bằng công cụ
-  GM có audit nếu chính sách cho phép.
+- Chuyển claim hay quyền lợi sang tài khoản khác: xem "FG-041: quy trình support" bên dưới (slice 028 đóng FG-041, thay ghi chú
+  "slice K" của `v0.8.0`).
 - Subscription (chỉ verify one-time product, `purchases.products`).
 - Server-side acknowledge / consume (client làm, mục "Lỗi").
 - Mode `Required` (từ chối purchase không có token).
+
+### FG-041: quy trình support, không chuyển trong framework (slice 028 — decision D-L **[DEFAULT]**)
+
+Slice 028 (chuyển liên kết danh tính) **không** chuyển purchase: take-over chỉ chuyển identity, purchase và claim `extref` ở lại tài
+khoản cũ (bị xoá theo policy `RequestDeletion`). FG-041 đóng dưới dạng quy trình support:
+
+1. Người chơi báo mất quà sau khi đổi tài khoản; support xác nhận chủ của purchase: `iap.purchase` gửi lại trả `ALREADY_GRANTED` +
+   `granted_to = other_player`, GM xem `extref_claims` theo `playerId` (PCR gm).
+2. Nếu chính sách cho phép: cấp bù cho tài khoản mới bằng GM `economy.adjust` (có audit, lý do ghi purchase token / order id); hoàn
+   tiền thì làm trong store console.
+3. Claim cũ giữ nguyên (purchase không bao giờ được cấp hai lần qua `iap.purchase`).
+
+Khối xây dựng có sẵn nếu owner muốn một slice `iap.transfer` sau này: command counterparty (PCR platform §28), `ReassignClaimAsync`
+(chuyển claim `extref` giữa hai player trong một transaction), audit / outbox theo player của entry (`AddAudit(..., targetPlayerId)`,
+`forPlayerId`).

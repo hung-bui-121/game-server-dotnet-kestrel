@@ -5,6 +5,8 @@
   <ItemGroup>
     <ProjectReference Include="..\SampleGame\SampleGame.csproj" />
     <ProjectReference Include="..\..\..\src\GameServer.Platform.Web\GameServer.Platform.Web.csproj" />
+    <!-- ILinkConflictSummaryProvider (slice 028 FR-090). -->
+    <ProjectReference Include="..\..\..\src\GameServer.Modules.Identity.Adapters\GameServer.Modules.Identity.Adapters.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Google.Protobuf" />

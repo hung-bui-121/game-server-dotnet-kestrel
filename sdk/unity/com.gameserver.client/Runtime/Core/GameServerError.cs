@@ -107,9 +107,25 @@ namespace GameServer.Client
 
         /// <summary>
         /// HTTP 401, not retryable. The provider rejected the proof (expired or reused code, bad signature): not committed. Get a fresh
-        /// one before retrying.
+        /// one before retrying. Servers from slice 028 mark it <c>retry=new_request</c> (<see cref="GameServerError.RetryWithNewRequest"/>).
         /// </summary>
         public const string IdentityProofInvalid = "IDENTITY_PROOF_INVALID";
+
+        /// <summary>
+        /// Business code (HTTP 200) of <c>GetLinkConflictAsync</c> / <c>TakeOverLinkAsync</c> (slice 028), not committed: the conflict
+        /// ticket no longer matches (details <c>state</c>: <c>changed</c>, <c>expired</c>, <c>unlinked</c> or <c>self</c>). Link again
+        /// for a new ticket (<c>self</c>: the identity is already this player's).
+        /// </summary>
+        public const string LinkNotConflicted = "LINK_NOT_CONFLICTED";
+
+        /// <summary>Business code (HTTP 200, slice 028), not committed: the account holding the identity is banned and cannot be taken over.</summary>
+        public const string LinkHolderSuspended = "LINK_HOLDER_SUSPENDED";
+
+        /// <summary>
+        /// Business code (HTTP 200, slice 028), not committed: the account holding the identity is being purged; the identity becomes free
+        /// once the purge ends, so link again later.
+        /// </summary>
+        public const string LinkHolderPurging = "LINK_HOLDER_PURGING";
 
         /// <summary>HTTP 503, retryable. The sign-in provider could not be reached; nothing was written: not committed.</summary>
         public const string ProviderUnavailable = "PROVIDER_UNAVAILABLE";
@@ -239,6 +255,12 @@ namespace GameServer.Client
     /// <summary>An error answered by the server (<c>ErrorEnvelope</c>) or produced by the SDK.</summary>
     public sealed class GameServerError
     {
+        // Server constants GameServer.Errors.ErrorDetails (slice 028 FR-080, FR-081).
+        private const string SubjectDetail = "subject";
+        private const string SubjectTargetValue = "target";
+        private const string RetryDetail = "retry";
+        private const string RetryNewRequestValue = "new_request";
+
         public GameServerError(
             string code,
             int codeNumber,
@@ -275,6 +297,23 @@ namespace GameServer.Client
 
         /// <summary>Safe structured details, e.g. <c>until</c> for ACCOUNT_SUSPENDED.</summary>
         public IReadOnlyDictionary<string, string> Details { get; }
+
+        /// <summary>
+        /// True when the server marked the error <c>retry=new_request</c> (slice 028): this attempt committed nothing and a resend of the
+        /// same request id can never succeed (for example a rejected one-time provider proof). The SDK never resends it with the same id
+        /// and removes its pending entry; retry only with a new request id and new input (a fresh proof). When
+        /// <see cref="EarlierAttemptMayHaveCommitted"/> is also true, an earlier attempt of the call may have committed: refresh the state
+        /// (snapshot, profile) before reporting a failure. Old servers never set it.
+        /// </summary>
+        public bool RetryWithNewRequest =>
+            Details.TryGetValue(RetryDetail, out var retry) && string.Equals(retry, RetryNewRequestValue, StringComparison.Ordinal);
+
+        /// <summary>
+        /// Details <c>subject=target</c> (slice 028): the error is about another player the request targets, not this session's account,
+        /// so the SDK keeps the session and raises no account or session event for it.
+        /// </summary>
+        internal bool IsAboutTarget =>
+            Details.TryGetValue(SubjectDetail, out var subject) && string.Equals(subject, SubjectTargetValue, StringComparison.Ordinal);
 
         /// <summary>
         /// True when an earlier attempt of the same SDK call (same request id, same bytes) got no answer or an answer that does not

@@ -37,8 +37,8 @@ moves to A in one atomic command, B's sessions end and B is put on the deletion 
 1. **Given** G held by B, **When** A calls `identity.link` with G, **Then** 409 `IDENTITY_CONFLICT` with details `provider` and
    `conflict_ticket` (opaque, ≤ 1024 characters) (FR-020, FR-021).
 2. **Given** that ticket, **When** A calls the query `identity.link_conflict`, **Then** OK with `pending_deletion_until_utc_ms` (0 when B
-   is not pending deletion), the game summary bytes from `ILinkConflictSummaryProvider` (empty without a provider) and a fresh ticket;
-   no receipt; no credential sent (FR-030..FR-034).
+   is not pending deletion), the game summary bytes from `ILinkConflictSummaryProvider` (empty without a provider) and the ticket re-bound
+   to B's current epoch with the same expiry (review r1 M1); no receipt; no credential sent (FR-030..FR-034).
 3. **Given** a ticket, **When** A calls the command `identity.take_over_link`, **Then** in one transaction: claim `identities/G` names A
    (`reassignedAtUtc` set, attributes kept), A's `Identities` gains G, B's `Identities` loses G, B's `SessionEpoch` + 1, B `Deleted` with
    `purgeAfter = now + GraceDays` (an earlier pending date kept), two `identity_link` analytics events (A `receiver`, B `giver`, each under
@@ -60,7 +60,9 @@ moves to A in one atomic command, B's sessions end and B is put on the deletion 
    `LINK_NOT_CONFLICTED` `state=expired` resp. `changed`; claim held by someone other than the ticket's holder → `changed`.
 3. A already has another identity of the same provider → `PROVIDER_ALREADY_LINKED`.
 4. B's profile missing or B's purge started → `LINK_HOLDER_PURGING`.
-5. B's session epoch differs from the ticket's (B logged in, was taken over, ...) → `LINK_NOT_CONFLICTED` `state=changed`.
+5. B's session epoch differs from the ticket's (B logged in, was taken over, ...) → `LINK_NOT_CONFLICTED` `state=changed`. This is a
+   stale-view guard, not a veto for B: A reads the summary again with the same ticket (re-bound to B's current epoch, original expiry
+   kept) and may take over within the ticket's lifetime (review r2 m2).
 6. B has an active ban of any scope → `LINK_HOLDER_SUSPENDED`.
 7. A's own profile `Deleted` (a concurrent deletion request committed first) → `ACCOUNT_DELETED` (the caller's state).
 8. A game rule (`ILinkTakeOverRule`) answers a game code → that code.
@@ -219,8 +221,9 @@ Every refusal writes nothing and has no receipt; none of them is a core `ACCOUNT
 ### Conflict ticket (FG-047 f, k — decision D-C)
 
 - **FR-020** Internal `LinkConflictTickets` (identity adapters): seals `{callerId, mappingKey, provider, holderId, holderSessionEpoch,
-  expiresAtUtc}` with the shared Data Protection key ring, purpose `gameserver.identity.link-conflict.v1`; `expiresAtUtc = clock.UtcNow +
-  Identity:LinkConflict:TicketSeconds` (default 300, range 60..1800, options validation) **[DEFAULT]**; opening returns null for a
+  expiresAtUtc}` with the shared Data Protection key ring, purpose `gameserver.identity.link-conflict.v2` (v1 until review r1 M1);
+  `expiresAtUtc = clock.UtcNow + Identity:LinkConflict:TicketSeconds` set **once**, when `identity.link` seals the ticket (default 300,
+  range 60..1800, options validation) **[DEFAULT]**; opening returns null for a
   forged / edited / unreadable payload or one sealed for another caller or mapping key; expiry is checked by the caller with its clock.
 - **FR-021** `identity.link`: when the runner answers 409 `IDENTITY_CONFLICT`, the link endpoint reads the claim (`IdentityMappings`) and the
   holder's profile (fresh) and rethrows with details `provider` + `conflict_ticket` (`holderSessionEpoch` = 0 when the profile is
@@ -237,8 +240,9 @@ Every refusal writes nothing and has no receipt; none of them is a core `ACCOUNT
   `unlinked`; claim is the caller's → `self`; claim holder ≠ ticket holder → `changed`; holder profile missing or purge started →
   `LINK_HOLDER_PURGING`; holder active ban (any scope) → `LINK_HOLDER_SUSPENDED`; else OK. Business codes are HTTP 200 in
   `QueryResponse` (020). The holder's id, name and ban never reach the client.
-- **FR-032** OK carries a fresh ticket (same caller, key, holder; the holder's **current** epoch; new expiry): the take-over then refuses
-  only changes after what the player saw.
+- **FR-032** OK carries a re-bound ticket (same caller, key, holder; the holder's **current** epoch; the **same** `expiresAtUtc` as the
+  ticket sent — review r1 M1): the take-over then refuses only changes after what the player saw, and the proof of the credential lasts
+  at most `TicketSeconds` after its verification however often the summary is read.
 - **FR-033** Game hook `ILinkConflictSummaryProvider { IReadOnlyList<string> Reads { get; } IMessage? Summarize(LinkConflictHolder
   holder); }` (identity module), optional, registered with `services.AddSingleton<ILinkConflictSummaryProvider, T>()`.
   `LinkConflictHolder`: `PendingDeletionUntilUtc`, `Get<TState>(aggregateId)` over the declared `Reads` loaded in one bundle read (any
@@ -357,7 +361,7 @@ Cross-slice ids `028/BC-n` (round note `docs/releases/v0.8.1.md`).
 | 028/BC-2 | `IDENTITY_PROOF_INVALID` of `identity.link` / provider login carries details `retry=new_request`; the new SDK drops the pending entry of such a command (FR-081, FR-082) | clients with the new SDK that resent a link under the same id after restart | request a new credential and a new request id (the documented contract) |
 | 028/BC-3 | `OutboxDelivery.PlayerId` is the entry's player when the entry names one (FR-013) | custom `IOutboxConsumer`s of a game that receive entries of counterparty commands | none for commands without a counterparty; read `delivery.PlayerId` as "the player this entry is about" |
 | 028/BC-4 | `identity.link` 409 details gain `conflict_ticket` (FR-021) | clients that treat the details map as closed (none known) | ignore unknown keys |
-| 028/BC-5 | `OutboxEntry` and `AccountLoginWrite` gain members (record shape); `CommandDescriptor` constructor gains an optional parameter (binary) | code compiled against `v0.8.0` that constructs them without recompiling | recompile; source compatible |
+| 028/BC-5 | `OutboxEntry` and `AccountLoginWrite` gain members (record shape); `CommandDescriptor` constructor gains an optional parameter (binary); `LoginCompletion` constructor gains a `DefaultDisplayNames` parameter and `LoginCompletion.CompleteAsync` a last optional `bool verifyMapping = false` (review r1 m4) | code compiled against `v0.8.0` that constructs them or calls `CompleteAsync` without recompiling; code that constructs `LoginCompletion` by hand (DI builds it) | recompile (source compatible except a hand-built `LoginCompletion`: resolve it from DI or pass `DefaultDisplayNames`) |
 | 028/BC-6 (zh-pvp) | The framework owns the take-over: game routes `/api/v1/account/cloud-summary`, `/api/v1/account/link-take-over` and game codes 50130-50132 are replaced by `/api/v1/identity/link-conflict`, `/api/v1/identity/link-take-over` and identity codes 14007-14009; analytics `audit_account` of the take-over becomes framework `identity_link` | zh-pvp server and client, BI | checklist below; databases are reset at the bump |
 
 Additive (no break): `ICounterpartyResolver<T>`, `CommandDescriptor.CounterpartyTouches`, `CommandRegistration.WithCounterparty` /
@@ -436,8 +440,9 @@ Client:
 - [DEFAULT] The receipt stores no counterparty id / aggregates (FR-006).
 - [DEFAULT] D-B: claim reassign only inside a command; no `ClaimStore.ReassignAsync` (FR-010, FR-011); reassign counts toward
   `MaxClaimMarkers`.
-- [DEFAULT] D-C: conflict ticket TTL 300 s, sealed with the shared Data Protection key ring, expiry inside the payload (FR-020); the take-over
-  takes the ticket and **no credential** (FR-041).
+- [DEFAULT] D-C: conflict ticket TTL 300 s from the link's verification, never extended by the summary (review r1 M1), sealed with the
+  shared Data Protection key ring, expiry inside the payload (FR-020, FR-032); the take-over takes the ticket and **no credential**
+  (FR-041).
 - [DEFAULT] D-D: summary content comes from an optional game provider returning a game protobuf message in `bytes summary` (≤ 4 KiB)
   (FR-033).
 - [DEFAULT] D-E: former holder policy `RequestDeletion` (zh-pvp behaviour) with `Keep` as the alternative; both raise the epoch; game hook

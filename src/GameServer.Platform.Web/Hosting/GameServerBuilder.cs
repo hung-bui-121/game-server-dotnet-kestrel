@@ -197,6 +197,7 @@ public static class GameServerBuilderExtensions
         services.TryAddSingleton<IPlayerStatusSource, ProfileDocumentStatusSource>();
         services.TryAddSingleton<IHiddenStateMembers, WireMapperHiddenMembers>();
         services.AddSingleton<IOutboxRelay, OutboxRelay>();
+        services.AddSingleton<AdapterOutbox>();
         AddAnalytics(services);
         services.AddSingleton<OutboxSweeper>();
         services.AddHostedService(sp => sp.GetRequiredService<OutboxSweeper>());
@@ -239,6 +240,7 @@ public static class GameServerBuilderExtensions
         // 027 review r1 M2: filters resolved on first use (they may take a declared catalog), shared by sections and queries.
         services.TryAddSingleton(sp => new ClientStateFilters(() => sp.GetServices<IClientStateFilter>()));
         services.AddSingleton(sp => new AggregateWireMapperRegistry(sp.GetServices<IAggregateWireMapper>(), sp.GetRequiredService<ClientStateFilters>()));
+        services.AddSingleton<OtherPlayerStates>();
         services.AddSingleton<SectionWriter>();
 
         // FG-026: the route and section catalog, built on first use from registrations only (export mode, the endpoint check).

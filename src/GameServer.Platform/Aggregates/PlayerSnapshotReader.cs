@@ -42,6 +42,19 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
     }
 
     /// <summary>
+    /// Reads the listed aggregates of a player in one bundle read, in the given order (duplicates once); like <see cref="ReadOneAsync"/>
+    /// it ignores <see cref="PlayerAggregateDescriptor.ClientVisible"/>, so server use only (slice 028: the identity module hands a holder's
+    /// states to the game's link conflict summary, which builds its own message). An unknown id throws before any read; a broken
+    /// aggregate throws its typed read failure.
+    /// </summary>
+    public async Task<IReadOnlyList<LoadedAggregate>> ReadManyAsync(string playerId, IReadOnlyList<string> aggregateIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(aggregateIds);
+        var set = ReadSet([.. aggregateIds.Distinct(StringComparer.Ordinal).Select(registry.GetAggregate)], playerId);
+        return set.Load(serializer, await set.ReadAsync(store, clock.UtcNow, cancellationToken));
+    }
+
+    /// <summary>
     /// Like <see cref="ReadOneAsync"/> for a client-visible aggregate only (slice 020, FR-051): a server-only or unknown aggregate
     /// throws <see cref="InvalidOperationException"/> before any read (a caller bug, INTERNAL). The query context reads other players
     /// through it.

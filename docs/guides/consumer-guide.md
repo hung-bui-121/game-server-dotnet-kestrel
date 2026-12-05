@@ -2711,6 +2711,8 @@ registered with `JobDescriptor` by a test module): a run cancelled mid-pass leav
   `actorId` when another actor than the player ran the command (a GM staff id, or a consumer-built system actor). Do not put either in the fields: a field
   with that name is dropped from such a record (one Error log per event type). Best-effort events (`IAnalyticsEmitter.TryEmit`)
   have neither key and keep fields with these names.
+- An event recorded for another player (`forPlayerId`, the counterparty of a command, §21.5) has that player as `userID` and **no**
+  `actorId` (slice 028): the id of the player who ran the command never appears in the other player's record.
 - An event type may leave empty fields out:
 
 ```csharp
@@ -3042,3 +3044,183 @@ carries an entry for a target whose `SplitFrom` was removed is never rewritten w
 **Old clients.** A client built before the split reads the moved fields from the source section and does not know the new section.
 There is no section alias: raise the minimum client version (`gm.ops_gate_min_client_version`, PCR platform §15) when the new
 server ships, so only clients that read `guide` connect.
+
+## 21. Google account conflict, take-over and default names (slice 028, v0.8.1)
+
+A player on a guest account links Google Play Games, but that Google account already belongs to another account of the game (an
+old install, a second device). The framework answers with a ticket, shows the game what the other account holds, and moves the Google
+account on the player's confirmation. Nothing is merged. Contract: PCR identity "Chuyển liên kết"; platform pieces: PCR platform §28.
+
+### 21.1 The flow
+
+1. `LinkProviderAsync(credential)` throws `IDENTITY_CONFLICT` (409) with details `provider` and `conflict_ticket` (valid
+   `Identity:LinkConflict:TicketSeconds`, default 300 s, bound to this player and to the other account's current session epoch).
+   The ticket is the proof that the Google code was verified: its expiry is set here and **never extended**.
+2. `GetLinkConflictAsync(ticket)` → the other account's summary (the game's message), `pending_deletion_until_utc_ms` and the ticket
+   re-bound to what the summary showed (the other account's current epoch), with the **same expiry**. Reading the summary again does
+   not buy time: once the ticket expires (`LINK_NOT_CONFLICTED` `state=expired`), link again with a new Google code.
+3. The player chooses within that time:
+   - **USE LOCAL** (keep this device's progress): `TakeOverLinkAsync(conflict.ConflictTicket)` moves the Google account to this player in one
+     transaction. The other account loses it, all its sessions end, and with the default policy it is put on the deletion path
+     (`Identity:LinkTakeOver:FormerHolder` = `RequestDeletion`, purged after `Identity:Deletion:GraceDays`; `Keep` only takes the
+     identity and the sessions).
+   - **USE CLOUD** (continue the other account): log in with a **new** Google code and `switchAccount: true`
+     (`LoginWithProviderAsync(code, switchAccount: true)`); this device's guest account stays as it is.
+4. Codes of steps 2 and 3, all business codes (HTTP 200) with nothing written: `LINK_NOT_CONFLICTED` (details `state`: `changed` —
+   the other account logged in, was taken over or changed since the ticket; `expired`; `unlinked` — nobody holds it any more, link
+   again; `self` — it is already this player's), `LINK_HOLDER_SUSPENDED` (the other account is banned), `LINK_HOLDER_PURGING` (the
+   other account is being erased; the identity becomes free when the purge ends). The take-over also answers
+   `PROVIDER_ALREADY_LINKED` and, when this player asked for its own deletion, `ACCOUNT_DELETED`.
+   Recovery for `changed`: from the take-over, read the summary again with the same ticket (it shows the new state and re-binds the
+   ticket to it; a login of the other account is not a veto, only a guard against acting on what the player did not see); from the
+   summary, link again with a new code. The ticket's expiry is never extended, so `expired` always means "link again".
+
+### 21.2 Server hooks
+
+Both optional. The summary, from the sample (`samples/SampleGame/SampleGame.Adapters/SampleLinkConflictSummary.cs`):
+
+```csharp
+public sealed class SampleLinkConflictSummary : ILinkConflictSummaryProvider
+{
+    public const string Gold = "gold";
+
+    public const string Gem = "gem";
+
+    public IReadOnlyList<string> Reads { get; } = [SampleGameAggregates.Progression, EconomyAggregates.Wallet];
+
+    public IMessage? Summarize(LinkConflictHolder holder)
+    {
+        ArgumentNullException.ThrowIfNull(holder);
+        var progression = holder.Get<ProgressionState>(SampleGameAggregates.Progression);
+        var wallet = holder.Get<WalletState>(EconomyAggregates.Wallet);
+        return new Wire.SampleLinkSummary
+        {
+            Level = progression.Level,
+            Stage = progression.Stage,
+            Gold = wallet.BalanceOf(Gold),
+            Gem = wallet.BalanceOf(Gem),
+        };
+    }
+}
+
+// SampleGameModule.ConfigureServices
+services.AddSingleton<ILinkConflictSummaryProvider, SampleLinkConflictSummary>();
+```
+
+- `Reads` are loaded in one read, also for an account pending deletion. A client-visible aggregate arrives as another player's query
+  sees it (hidden members and client-filtered values removed); a server-only aggregate you list arrives whole, so list one only when
+  the player may see what you take from it. A missing document reads as the default state.
+- Keep the message small (≤ 4096 bytes) and pure; never put the other account's player id, display name or ban in it. A throwing or
+  oversized summary answers 500 `INTERNAL`; an unknown id in `Reads` fails startup.
+- A veto: `ILinkTakeOverRule { ErrorCode? Check(LinkTakeOverFacts facts) }` (both profiles, provider, time; pure), registered with
+  `services.AddSingleton<ILinkTakeOverRule, T>()`. Return null to allow, or a business code (HTTP 200) of your module's
+  `ErrorCodeSet`; a non-200 code is a bug (500 `INTERNAL`).
+
+### 21.3 Client calls and the retry contract
+
+```csharp
+try
+{
+    var linked = await client.LinkProviderAsync(credential);
+    // OK, or PROVIDER_ALREADY_LINKED as before.
+}
+catch (GameServerException ex) when (LinkConflicts.TicketOf(ex.Error) is { } ticket)
+{
+    var conflict = await client.GetLinkConflictAsync(ticket);
+    if (!conflict.IsOk)
+    {
+        // LINK_NOT_CONFLICTED (conflict.Details["state"]), LINK_HOLDER_SUSPENDED, LINK_HOLDER_PURGING: tell the player, link again later.
+        return;
+    }
+
+    var summary = SampleLinkSummary.Parser.ParseFrom(conflict.Value!.Summary);
+    if (await AskUseLocalOrCloudAsync(summary) == Choice.UseLocal)
+    {
+        var moved = await client.TakeOverLinkAsync(conflict.Value.ConflictTicket);
+        // moved.IsOk: this account now logs in with Google; moved.Result.AlreadyLinked on a resend.
+    }
+    else
+    {
+        await client.LoginWithProviderAsync(await GetNewGoogleCodeAsync(), switchAccount: true);
+    }
+}
+```
+
+- `GetLinkConflictAsync` is a read: send it again freely. `TakeOverLinkAsync` is a command: after an unknown outcome (no answer,
+  `COMMIT_UNKNOWN_RETRY`) resend it with the **same request id** (the SDK does while retrying; with the pending-command store, after a
+  restart, `ResendPendingAsync`) — a committed take-over replays. A new request id after a move answers `already_linked = true`.
+- The holder's state (`LINK_HOLDER_SUSPENDED`, `LINK_HOLDER_PURGING`, `LINK_NOT_CONFLICTED`) comes back as a business code (HTTP 200):
+  it never touches this session. Your own server code that refuses a request because of **another** player with an error envelope
+  (non-200, e.g. a ban code) marks it about that player: `throw new GameServerException(code) { AboutTarget = true }`, or put
+  `[ErrorDetails.Subject] = ErrorDetails.SubjectTarget` in a non-200 `CommandOutcome.Reject` details. Such an error carries
+  `subject=target`: the SDK keeps this session and raises no `AccountBlocked` (review r1 m1).
+- `IDENTITY_PROOF_INVALID` from a link or a provider login carries `retry=new_request` (`GameServerError.RetryWithNewRequest`): Google
+  codes are single-use, so the SDK never resends it and drops its pending entry. It means **this attempt** committed nothing; when
+  `error.EarlierAttemptMayHaveCommitted` is true an earlier attempt (lost answer, `COMMIT_UNKNOWN_RETRY`) may have linked already: refresh
+  the state (snapshot / profile `identities`) before telling the player it failed, then get a new code and call again with a new
+  request id if it is still needed (review r1 m3).
+- The other account, still logged in somewhere, gets `ACCOUNT_DELETED` (default policy) or `SESSION_REPLACED` (policy `Keep`) on its
+  next request; a racing Google login of it answers `CONCURRENT_UPDATE` with `reason=identity_moved` (or `ACCOUNT_DELETED`) and the next
+  Google login enters this player.
+
+### 21.4 Durable analytics outside a command
+
+Record events in a command when you can (`context.AddAnalyticsEvent`, committed with the receipt). Code that writes in its own
+transaction (a store adapter, a job) and needs the event exactly when its writes commit uses `AdapterOutbox`:
+
+```csharp
+var batch = new AdapterOutboxBatch(playerId, "mygame.season_close", batchId: seasonId);
+batch.AddAnalyticsEvent(SeasonClosed, new { season = seasonId, rank });
+await store.RunTransactionAsync(
+    async tx =>
+    {
+        // ... the adapter's own reads and writes ...
+        await adapterOutbox.StageAsync(tx, batch);
+        return true;
+    },
+    new TransactionRunOptions(TimeSpan.FromSeconds(10)));
+await adapterOutbox.RelayAsync(batch, cancellationToken); // best effort; the sweeper delivers what is left
+```
+
+The same `batchId` stages nothing twice (a retried job is safe). `operation` is `<module>.<name>` and not a command; 1..16 entries.
+`IAnalyticsEmitter.TryEmit` stays best effort. Analytics guide "Analytics bền ngoài command".
+
+### 21.5 A command that changes another player
+
+The take-over is a counterparty command: it reads and writes one aggregate of a second player in the same transaction, moves a claim
+between the two and records an event for each. Write and unit-test your own with `docs/guides/module-authoring.md` §3.2
+(a command that changes another player). In short: `counterpartyTouches` in the descriptor (counts in the 4 touches), `.WithCounterparty<TResolver>()`,
+`GetCounterparty` / `SetCounterparty`, `ReassignClaimAsync`, `AddAnalyticsEvent(..., forPlayerId: other)`. The other player is not
+checked by guards (ban, deletion) nor leased: check its state in the handler. `GetCounterparty` returns the other player's state
+**unfiltered** (hidden members and values a client state filter removes included): never return it, or part of it, to the actor in the
+result, nor put it in the actor's analytics or outbox; to show the actor something of it, filter it the way `OtherPlayerStates` (another
+player's query) does (review r1 m5).
+
+### 21.6 Default display name
+
+New accounts (and old ones with an empty name, at their next login) get the game's starting name. From the sample
+(`samples/SampleGame/SampleGame/SampleDefaultDisplayName.cs`):
+
+```csharp
+public sealed class SampleDefaultDisplayName : IDefaultDisplayName
+{
+    public const string Prefix = "HERO_";
+
+    private const uint DigitSpace = 1_000_000;
+
+    public string For(string playerId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(playerId);
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(playerId));
+        var number = BitConverter.ToUInt32(hash, 0) % DigitSpace;
+        return Prefix + number.ToString("D6", CultureInfo.InvariantCulture);
+    }
+}
+
+// SampleGameModule.ConfigureServices
+services.AddSingleton<IDefaultDisplayName, SampleDefaultDisplayName>();
+```
+
+Pure and fast (it runs inside the login's write). The result must pass the display-name rules and your `IDisplayNamePolicy`; if not,
+the name stays empty, the login succeeds and one Error line per process plus `identity_default_display_name_rejected_total` tell you.
+Account initializers still never write `profile`: this is the place for a starting name. Without a registration logins are unchanged.

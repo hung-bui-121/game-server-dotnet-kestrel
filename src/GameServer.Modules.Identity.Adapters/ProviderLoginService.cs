@@ -48,11 +48,11 @@ public sealed class ProviderLoginService(
         {
             limits.Failed(clientIp);
             metrics.Login("bad_credentials");
-            throw;
+            throw ProofFailures.RetryWithNewRequestId(ex);
         }
 
         var key = new DocumentKey(IdentityCollections.Identities, identity.MappingKey);
-        var mapped = PlayerOf(await store.GetAsync(key, cancellationToken));
+        var mapped = IdentityMappings.From(await store.GetAsync(key, cancellationToken))?.PlayerId;
         if (mapped is not null)
         {
             await EnsureAccessibleAsync(mapped, cancellationToken);
@@ -72,10 +72,8 @@ public sealed class ProviderLoginService(
         }
 
         var playerId = mapped ?? await CreateMappingAsync(key, identity, cancellationToken);
-        return await completion.CompleteAsync(playerId, identity.MappingKey, cancellationToken, correlationId);
+        return await completion.CompleteAsync(playerId, identity.MappingKey, cancellationToken, correlationId, verifyMapping: true);
     }
-
-    private static string? PlayerOf(StoredDocument? mapping) => mapping?.Content["playerId"]?.GetValue<string>();
 
     /// <summary>
     /// Account checks of the mapped player (fresh read). A missing profile is not refused here: a first login whose

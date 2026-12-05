@@ -77,8 +77,16 @@ public sealed class LoginCompletion(
     IClock clock,
     IdentityMetrics metrics,
     LoginAnalytics analytics,
+    DefaultDisplayNames defaultNames,
     ILogger<LoginCompletion> logger)
 {
+    /// <summary>Details value of a login whose identity moved to another account (slice 028 FR-051).</summary>
+    public const string IdentityMovedReason = "identity_moved";
+
+    private const string ReasonDetail = "reason";
+    private const string IdentityMovedResult = "identity_moved";
+    private const int IdentityMovedRetryAfterMs = 200;
+
     /// <summary>
     /// Test seam: awaited after the caller read the identity mapping and before the profile is read and written, so a test
     /// can complete an account purge in between (US2-5). Null in production.
@@ -95,7 +103,16 @@ public sealed class LoginCompletion(
     /// <param name="correlationId">
     /// Correlation id of the login request, stored in the creation receipt of a new account (FG-015); null stores none.
     /// </param>
-    public async Task<LoginResult> CompleteAsync(string playerId, string mappingKey, CancellationToken cancellationToken, string? correlationId = null)
+    /// <param name="verifyMapping">
+    /// Slice 028 FR-050: the profile write also checks that the mapping still names the player (a provider identity can be taken over
+    /// between the mapping read and the write); a moved mapping answers <c>CONCURRENT_UPDATE</c> with <c>reason=identity_moved</c>.
+    /// </param>
+    public async Task<LoginResult> CompleteAsync(
+        string playerId,
+        string mappingKey,
+        CancellationToken cancellationToken,
+        string? correlationId = null,
+        bool verifyMapping = false)
     {
         if (AfterMappingRead is { } pause)
         {
@@ -112,7 +129,7 @@ public sealed class LoginCompletion(
         }
 
         // Single session + takeover: the new epoch invalidates every older session (IDN-08, IDN-10).
-        var written = await WriteEpochAsync(playerId, mappingKey, correlationId, cancellationToken);
+        var written = await WriteEpochAsync(playerId, mappingKey, correlationId, verifyMapping, cancellationToken);
         var updated = written.Profile;
         profiles.Set(playerId, updated);
         if (AfterProfileWritten is { } committed)
@@ -134,8 +151,11 @@ public sealed class LoginCompletion(
         string playerId,
         string mappingKey,
         string? correlationId,
+        bool verifyMapping,
         CancellationToken cancellationToken)
     {
+        // The game's default name is asked at most once per login, only when an attempt finds the name empty (slice 028 FR-071).
+        var defaultName = new Lazy<string?>(() => defaultNames.For(playerId), LazyThreadSafetyMode.None);
         try
         {
             return await accounts.WriteLoginAsync(
@@ -153,10 +173,14 @@ public sealed class LoginCompletion(
                         {
                             SessionEpoch = p.SessionEpoch + 1,
                             Identities = p.Identities.Contains(mappingKey, StringComparer.Ordinal) ? p.Identities : [.. p.Identities, mappingKey],
+                            DisplayName = p.DisplayName.Length == 0 ? defaultName.Value ?? string.Empty : p.DisplayName,
                         };
                     },
                     new DocumentKey(IdentityCollections.Identities, mappingKey),
-                    correlationId ?? string.Empty),
+                    correlationId ?? string.Empty)
+                {
+                    VerifyAnchorOnUpdate = verifyMapping,
+                },
                 cancellationToken);
         }
         catch (AggregateAnchorMissingException)
@@ -164,6 +188,16 @@ public sealed class LoginCompletion(
             // The mapping was removed (account purged) between the mapping read and this transaction (research R9).
             metrics.Login(CoreErrorCodes.AccountDeleted.Name);
             throw new GameServerException(CoreErrorCodes.AccountDeleted, $"Login refused for {playerId}: the account is purged.");
+        }
+        catch (AggregateAnchorMovedException)
+        {
+            // The identity was taken over by another account after the mapping read (slice 028 FR-051): a retry logs into its holder.
+            metrics.Login(IdentityMovedResult);
+            throw new GameServerException(CoreErrorCodes.ConcurrentUpdate, $"Login of {playerId} lost its identity mapping to another account.")
+            {
+                RetryAfterMs = IdentityMovedRetryAfterMs,
+                Details = new Dictionary<string, string> { [ReasonDetail] = IdentityMovedReason },
+            };
         }
     }
 }

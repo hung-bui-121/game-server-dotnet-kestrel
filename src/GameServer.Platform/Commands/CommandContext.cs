@@ -17,7 +17,7 @@ namespace GameServer.Platform.Commands;
 /// <see cref="ICommandContext"/> of one transaction attempt. Buffers state changes, claim markers and
 /// outbox entries; the runner writes them only if the handler succeeds.
 /// </summary>
-internal sealed class CommandContext : ICommandContext
+internal sealed partial class CommandContext : ICommandContext
 {
     /// <summary>
     /// <see cref="Exception.Data"/> key set on an exception of a transaction call this context made on behalf of the handler or
@@ -45,6 +45,7 @@ internal sealed class CommandContext : ICommandContext
     /// The command's bound when <paramref name="descriptor"/> is the effective scope of a scoped command (slice 024 FR-007): the DAT-09 and
     /// DAT-11 messages then name the scope and the bound. Null (or the descriptor itself) keeps the messages of an unscoped command.
     /// </param>
+    /// <param name="counterparty">The counterparty of this execution as loaded for the attempt (slice 028); null = none.</param>
     public CommandContext(
         ActorContext actor,
         DateTimeOffset now,
@@ -54,8 +55,10 @@ internal sealed class CommandContext : ICommandContext
         ITransactionContext transaction,
         string receiptId,
         IReadOnlySet<string>? collections = null,
-        CommandDescriptor? bound = null)
+        CommandDescriptor? bound = null,
+        CounterpartyView? counterparty = null)
     {
+        _counterparty = counterparty;
         Actor = actor;
         Now = now;
         Config = config;
@@ -127,48 +130,16 @@ internal sealed class CommandContext : ICommandContext
     /// </summary>
     internal async ValueTask<ClaimOwner> ClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes)
     {
-        if (collection == ReceiptDocument.Collection || collection.StartsWith("pa_", StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException($"Claim markers cannot live in collection '{collection}'.");
-        }
-
-        // Module bugs fail here, before the transaction read, so they are never mistaken for the store's failure (T082 round 2, m1).
-        if (_collections is not null && !_collections.Contains(collection))
-        {
-            throw new InvalidOperationException(
-                $"Claim markers cannot live in collection '{collection}': no module declares it (DAT-07). Fix: declare it in ModuleDescriptor.Collections.");
-        }
-
-        if (string.IsNullOrEmpty(claimKey))
-        {
-            throw new InvalidOperationException($"Claim key in collection '{collection}' is empty. Fix: pass a non-empty claim key.");
-        }
-
-        var key = new DocumentKey(collection, claimKey);
+        var key = ClaimKeyFor(collection, claimKey);
         if (_claims.ContainsKey(key))
         {
             // Reserved earlier by this command, for this actor's player.
             return ClaimOwner.ThisPlayer;
         }
 
-        if (_claims.Count >= _descriptor.MaxClaimMarkers)
-        {
-            throw new InvalidOperationException(
-                $"Command '{_descriptor.Operation}' exceeded MaxClaimMarkers = {_descriptor.MaxClaimMarkers} (DAT-04).");
-        }
-
-        IReadOnlyList<StoredDocument?> existing;
-        try
-        {
-            existing = await _transaction.GetManyAsync([key]);
-        }
-        catch (Exception ex)
-        {
-            ex.Data[StoreFailureKey] = true;
-            throw;
-        }
-
-        if (existing[0] is { } marker)
+        EnsureOneOperation(key);
+        EnsureMarkerBudget();
+        if (await ReadMarkerAsync(key) is { } marker)
         {
             return OwnerOf(marker);
         }
@@ -220,6 +191,55 @@ internal sealed class CommandContext : ICommandContext
         }
 
         return string.Equals(owner, Actor.PlayerId, StringComparison.Ordinal) ? ClaimOwner.ThisPlayer : ClaimOwner.OtherPlayer;
+    }
+
+    /// <summary>
+    /// The key of a claim marker, after the collection rules (no receipt or <c>pa_*</c> collection, a declared collection, a non-empty key).
+    /// Module bugs fail here, before the transaction read, so they are never mistaken for the store's failure (T082 round 2, m1).
+    /// </summary>
+    private DocumentKey ClaimKeyFor(string collection, string claimKey)
+    {
+        if (collection == ReceiptDocument.Collection || collection.StartsWith("pa_", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Claim markers cannot live in collection '{collection}'.");
+        }
+
+        if (_collections is not null && !_collections.Contains(collection))
+        {
+            throw new InvalidOperationException(
+                $"Claim markers cannot live in collection '{collection}': no module declares it (DAT-07). Fix: declare it in ModuleDescriptor.Collections.");
+        }
+
+        if (string.IsNullOrEmpty(claimKey))
+        {
+            throw new InvalidOperationException($"Claim key in collection '{collection}' is empty. Fix: pass a non-empty claim key.");
+        }
+
+        return new DocumentKey(collection, claimKey);
+    }
+
+    /// <summary>Inserted and reassigned markers share <see cref="CommandDescriptor.MaxClaimMarkers"/> (DAT-04, slice 028 FR-010).</summary>
+    private void EnsureMarkerBudget()
+    {
+        if (_claims.Count + (_reassigned?.Count ?? 0) >= _descriptor.MaxClaimMarkers)
+        {
+            throw new InvalidOperationException(
+                $"Command '{_descriptor.Operation}' exceeded MaxClaimMarkers = {_descriptor.MaxClaimMarkers} (DAT-04).");
+        }
+    }
+
+    /// <summary>The marker under <paramref name="key"/> read in the transaction; a store failure is marked as such.</summary>
+    private async ValueTask<StoredDocument?> ReadMarkerAsync(DocumentKey key)
+    {
+        try
+        {
+            return (await _transaction.GetManyAsync([key]))[0];
+        }
+        catch (Exception ex)
+        {
+            ex.Data[StoreFailureKey] = true;
+            throw;
+        }
     }
 
     /// <summary>True for an exception of a transaction call made through a context (<see cref="StoreFailureKey"/>).</summary>

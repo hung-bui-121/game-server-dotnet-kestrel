@@ -78,6 +78,9 @@ public sealed class TestKitArchitectureTests
         "GameServer.Platform.Commands.AggregateWritePlanner",
         "GameServer.Platform.Commands.PlannedWrite",
         "GameServer.Platform.Commands.SkippedWriteBack",
+
+        // Slice 028 (FR-016): the double gives the runner's context the counterparty view the runner builds.
+        "GameServer.Platform.Commands.CounterpartyView",
     ];
 
     private static readonly string[] AllowedInternalMembers =
@@ -169,6 +172,22 @@ public sealed class TestKitArchitectureTests
                 "internals (InternalsVisibleTo for the command-context " +
                 "double, FR-025, the config check, FR-018, TestGameConfigStatus, FG-023, and the initializer double, FR-017); anything " +
                 "else needs a review and a new entry here");
+    }
+
+    [Fact]
+    public void The_kit_uses_only_the_login_seams_of_the_identity_internals()
+    {
+        // Slice 028 FR-084: IdentityTestSeams sets and clears LoginCompletion's two test seams; nothing else of the identity internals.
+        var used = InternalsUsedByKit(typeof(GameServer.Modules.Identity.LoginCompletion).Assembly);
+
+        used.ShouldBe(
+            [
+                "GameServer.Modules.Identity.LoginCompletion::get_AfterMappingRead",
+                "GameServer.Modules.Identity.LoginCompletion::get_AfterProfileWritten",
+                "GameServer.Modules.Identity.LoginCompletion::set_AfterMappingRead",
+                "GameServer.Modules.Identity.LoginCompletion::set_AfterProfileWritten",
+            ],
+            "GameServer.TestKit may use only the login seams of the identity module's internals (IdentityTestSeams); anything else needs a review");
     }
 
     [Fact]
