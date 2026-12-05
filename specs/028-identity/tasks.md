@@ -10,19 +10,28 @@ round gate list (`docs/releases/v0.8.1.md`).
 
 ## Phase 0 — Baseline, re-verification and pins (before any production change)
 
-- [ ] T001 Re-verify research on the 027 head: every file:line of `research.md` R2–R11 and of spec FR-003..FR-085 (025–027 moved runner,
+- [x] T001 Re-verify research on the 027 head: every file:line of `research.md` R2–R11 and of spec FR-003..FR-085 (025–027 moved runner,
   context, outbox and analytics lines; 025 changed the analytics envelope — record its final actor / operation fields for FR-015).
   Done when: `research.md` gains a section "R12 — Re-verification on <sha>" listing every moved reference with its new line, and any
   decision that 025–027 already made obsolete is flagged (expected: none). Effort S.
-- [ ] T002 Baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File at the 027 head. Done when:
+  — Worktree ../gs-028, branch 028-identity (026 @ a52cad3 + improve-r3 f3a70ba). research.md R12 lists every moved reference; no decision
+  obsolete. 025 final envelope recorded (userID = delivery player, operation, actorId when actor ≠ player).
+- [x] T002 Baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File at the 027 head. Done when:
   numbers written under this task. Effort S.
-- [ ] T003 Golden pins of logins (SC-001, FR-051, FR-073), `tests/GameServer.Platform.Web.Tests/LoginGoldenTests.cs` with the 024 harness
+  — --no-incremental Release build 0 warnings / 0 errors. Full suite 4250 tests: in-memory 4088 passed / 162 skipped / 0 failed; File 4088 / 162 / 0.
+- [x] T003 Golden pins of logins (SC-001, FR-051, FR-073), `tests/GameServer.Platform.Web.Tests/LoginGoldenTests.cs` with the 024 harness
   (`tests/GameServer.Platform.Tests/Infrastructure/RecordingStore.cs`, `GoldenFiles.cs`): fixed clock / ids; (a) guest first login, (b) guest
   returning login, (c) provider returning login — ordered read keys of every transaction and the stored `pa_profile` JSON. Fixtures
   generated **before** any 028 change with `UPDATE_GOLDEN=1`. Done when: green on unmodified code; a one-byte fixture change fails the
   test (checked once, reverted). Effort M.
-- [ ] T004 Confirm the 024 golden `CommandReceiptGoldenTests` (and IAP goldens in `tests/SampleGame.Tests/IapReceiptGoldenTests.cs`) are
+  — tests/GameServer.Platform.Web.Tests/LoginGoldenTests.cs + TransactionRecording.cs (decorates the host's ITransactionalDocumentStore;
+  the 024 GoldenFiles helper is linked as source). Six fixtures
+  Fixtures/login-golden-{guest-first,guest-returning,provider-returning}.{keys.txt,profile.json} generated on unmodified code; player id →
+  {player}, receipt id → {receipt}; reads of the Data Protection key ring (its own transaction) are left out. Green in-memory and File; a
+  one-byte change (rev 2 → 3) failed the case, reverted.
+- [x] T004 Confirm the 024 golden `CommandReceiptGoldenTests` (and IAP goldens in `tests/SampleGame.Tests/IapReceiptGoldenTests.cs`) are
   green at the 027 head; they are the FR-009 guard of phases 1–2. Done when: run recorded under the task. Effort S.
+  — CommandReceiptGoldenTests 1/1 and IapReceiptGoldenTests green at the head (and inside the T002 full runs).
 
 Checkpoint 0: commit `test(identity): login golden pins before 028 (T001-T004)`.
 

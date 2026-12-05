@@ -1,0 +1,2 @@
+pa_profile/{player}
+identities/guest:golden-local-0028

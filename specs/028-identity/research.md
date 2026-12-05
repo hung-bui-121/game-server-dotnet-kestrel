@@ -251,3 +251,37 @@ slice if the owner wants one.
   and the take-over; adapter outbox carrier visible to `QueryPendingOutboxAsync` (receipts index).
 - Error code band of identity: 14000-14006 used (`ProfileCommands.cs:20-46`) → 14007-14009 (`ErrorCodeBandTests`).
 - Identity module descriptor version `0.9.0` (`IdentityModule.cs:52`) → `0.10.0` (informational).
+
+## R12 — Re-verification on `f3a70ba` (branch `028-identity` = 026 @ `a52cad3` + `improve-r3`, 2026-12-06)
+
+Every reference of R2–R11 and of spec FR-003..FR-085 re-read on the 027 + 026 head. Moved references (new line), everything else is
+where the research says (± 2 lines):
+
+| Reference (research) | Now | Note |
+| --- | --- | --- |
+| `CommandRunner.cs:72-82` player, lease, receipt id | `:72-83` | unchanged order |
+| `CommandRunner.cs:85-112` scope once per execution | `:85-112` | the counterparty resolves beside it (FR-003) |
+| `CommandRunner.cs:228-229` keys of the player's aggregates | `:231-236` | 026: `AggregateReadSet.Create(splits, …, Touches)` + receipt key last; counterparty keys go between them (FR-004) |
+| `CommandRunner.cs:342-348` load + context | `:342-366` | 026: `set.Load`, probes dictionary, context takes the bound (024) |
+| `CommandRunner.cs:366-412` commit / staging | `:375-459` | 026: `AggregateWritePlanner.Changes` + `WithWriteBacks` (FG-030) between the rules and the staging; staging `:432-457` (writes, claims, receipt) |
+| `CommandRunner.cs:490` `SchemaVersions` | `:520` (`BuildReceipt`) | loaded set only (counterparty excluded, FR-004) |
+| `CommandRunner.cs:241-247` non-200 rejection | `:248-254` | |
+| `CommandRunner.cs:260-264` ambiguous commit | `:267-271` | |
+| `CommandContext.cs:94-105` DAT-09 | `:94-105` | |
+| `CommandContext.cs:118-186` claims | `:117-196` | `ClaimAsync` `:128`; `MaxClaimMarkers` check `:154` |
+| `CommandContext.cs:188-192` `AddOutbox` | `:198-202` | |
+| `CommandContext.cs:228-243` DAT-11 | `:238-253` | 026 added `Presence` `:111-115` |
+| `AnalyticsOutboxConsumer.cs:37-43` envelope | `:37-47` | **025 final envelope:** `AnalyticsEnvelope(type, eventId, userID = delivery.PlayerId, time, receiptId, fields, operation = delivery.Operation, actorId = delivery.ActorId unless equal to delivery.PlayerId)` (`:46`). FR-015 adds "no actorId when the entry names its own player". |
+| `OutboxRelay.cs:12-35` projection | `:12-35` | `playerId` `:28`, `actorId` `:29`; delivery built `:243` |
+| `Audit.cs:125-134` `AddAudit` | `Audit.cs:28-36` | file is Core `Commands/Audit.cs` (37 lines) |
+| `AccountWriter.cs:215-242` returning login | `:220-243` | read `:225` |
+| `LoginCompletion.cs:86`, `:93`, `:98-131`, `:141-157` | `:86`, `:93`, `:97-131`, `:133-168` | |
+| `ProviderLoginService.cs:223-228`, `:247` | `:54-60`, `:78` | the file shrank (132 lines) since the research count; same logic |
+| `IdentityModule.cs:52`, `:105-106`, `:332-346` | `:52`, `:105-106`, `:332-346` | |
+| SDK `GameServerClient.cs:595-624` `Notify` | `:596-624` | |
+| SDK `GameServerClient.PendingCommands.cs:177-186` | `:179-186` | `IsFinalAnswer` |
+| `ExceptionMiddleware.cs:59` | `:59` | |
+
+Decisions made obsolete by 025–027: none. Two facts the implementation takes into account: (1) 026 split targets / write-back live in the
+runner's write planner, so the counterparty's writes reuse `AggregateReadSet` + `AggregateWritePlanner.Changes` (the carry rule of a split
+source holds for them) without `WithWriteBacks` (FR-006); (2) 024's `CommandScope` and the counterparty are exclusive (FR-001).
