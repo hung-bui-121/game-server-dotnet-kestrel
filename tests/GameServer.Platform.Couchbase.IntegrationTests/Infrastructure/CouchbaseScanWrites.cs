@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Couchbase.KeyValue;
 using Couchbase.KeyValue.RangeScan;
@@ -10,16 +11,21 @@ namespace GameServer.Platform.Couchbase.IntegrationTests.Infrastructure;
 /// EE 7.6.13: 184, 191, 197, then 200 of 200 keys in the scans right after the acks). A scan consistent with the writes' mutation
 /// tokens is no way out either: with the 100 000 tokens of the V-CB11 burst its <c>RangeScanCreate</c> never answered (15 min timeout,
 /// disk queue long drained; SDK 3.10). So these helpers write without durability, then poll a plain scan of the written keys until it
-/// shows the change.
+/// shows the change, with growing delays and a bounded wait (025 review r1 m5).
 /// </summary>
 internal static class CouchbaseScanWrites
 {
-    /// <summary>Longest wait for a change to reach the scan snapshot (the local test server persists a few hundred items/s).</summary>
-    public static readonly TimeSpan VisibleTimeout = TimeSpan.FromMinutes(15);
+    /// <summary>Longest wait of a case for a change to reach the scan snapshot (a few keys persist within seconds).</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(2);
 
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
+    /// <summary>Longest wait after the V-CB11 burst of 100 000 inserts (the local test server persists a few hundred items/s).</summary>
+    public static readonly TimeSpan BurstTimeout = TimeSpan.FromMinutes(15);
 
-    public static async Task InsertVisibleAsync(CouchbaseFixture fixture, string collectionName, IEnumerable<string> keys, int inFlight = 100, TimeSpan? expiry = null)
+    private static readonly TimeSpan FirstPollDelay = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan LongestPollDelay = TimeSpan.FromSeconds(5);
+
+    public static async Task InsertVisibleAsync(
+        CouchbaseFixture fixture, string collectionName, IEnumerable<string> keys, int inFlight = 100, TimeSpan? expiry = null, TimeSpan? timeout = null)
     {
         var collection = await fixture.CollectionAsync(collectionName);
         var options = new InsertOptions().Expiry(expiry ?? TimeSpan.FromHours(1));
@@ -33,7 +39,8 @@ internal static class CouchbaseScanWrites
         var prefix = CommonPrefix(written);
         await PollAsync(
             async () => await CountWrittenAsync(collection, prefix, written) == written.Count,
-            $"{written.Count} inserted key(s) under '{prefix}'");
+            $"{written.Count} inserted key(s) under '{prefix}'",
+            timeout);
     }
 
     /// <summary>Removes <paramref name="key"/>, then polls a scan of it until the removal is visible.</summary>
@@ -44,17 +51,24 @@ internal static class CouchbaseScanWrites
         await PollAsync(async () => !await ScanContainsAsync(collection, key), $"the removal of '{key}'");
     }
 
-    private static async Task PollAsync(Func<Task<bool>> visible, string what)
+    /// <summary>
+    /// Polls <paramref name="visible"/> until true: delays double from 100 ms up to 5 s; throws <see cref="TimeoutException"/> naming
+    /// <paramref name="what"/> after <paramref name="timeout"/> (default <see cref="DefaultTimeout"/>).
+    /// </summary>
+    public static async Task PollAsync(Func<Task<bool>> visible, string what, TimeSpan? timeout = null)
     {
-        var deadline = DateTime.UtcNow + VisibleTimeout;
+        var limit = timeout ?? DefaultTimeout;
+        var delay = FirstPollDelay;
+        var watch = Stopwatch.StartNew();
         while (!await visible())
         {
-            if (DateTime.UtcNow > deadline)
+            if (watch.Elapsed > limit)
             {
-                throw new TimeoutException($"A key scan did not show {what} after {VisibleTimeout}.");
+                throw new TimeoutException($"A key scan did not show {what} after {limit}.");
             }
 
-            await Task.Delay(PollInterval);
+            await Task.Delay(delay);
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, LongestPollDelay.Ticks));
         }
     }
 

@@ -43,8 +43,8 @@ public sealed class CouchbaseKeyScanTests(CouchbaseFixture fixture) : IClassFixt
         return keys;
     }
 
-    private Task InsertAsync(IEnumerable<string> keys, TimeSpan expiry, int parallel = 100) =>
-        CouchbaseScanWrites.InsertVisibleAsync(fixture, Collection, keys, parallel, expiry);
+    private Task InsertAsync(IEnumerable<string> keys, TimeSpan expiry, int parallel = 100, TimeSpan? timeout = null) =>
+        CouchbaseScanWrites.InsertVisibleAsync(fixture, Collection, keys, parallel, expiry, timeout);
 
     [Fact]
     public async Task A_scan_of_an_unknown_collection_throws_collection_not_provisioned()
@@ -71,6 +71,10 @@ public sealed class CouchbaseKeyScanTests(CouchbaseFixture fixture) : IClassFixt
             await Task.Delay(250);
         }
 
+        // The scan reads the on-disk snapshot: the expiry reaches it once persisted (025 review r1 m6), within the bounded wait.
+        await CouchbaseScanWrites.PollAsync(
+            async () => !(await ScanAsync(scans, Collection, prefix)).Contains(prefix + "expired"),
+            $"the expiry of '{prefix}expired'");
         (await ScanAsync(scans, Collection, prefix)).ShouldBe([prefix + "kept"]);
     }
 
@@ -100,7 +104,7 @@ public sealed class CouchbaseKeyScanTests(CouchbaseFixture fixture) : IClassFixt
         const int Count = 100_000;
         var prefix = NewPrefix();
         var insertWatch = Stopwatch.StartNew();
-        await InsertAsync(Enumerable.Range(0, Count).Select(i => prefix + i.ToString(CultureInfo.InvariantCulture)), TimeSpan.FromHours(1), parallel: 500);
+        await InsertAsync(Enumerable.Range(0, Count).Select(i => prefix + i.ToString(CultureInfo.InvariantCulture)), TimeSpan.FromHours(1), parallel: 500, CouchbaseScanWrites.BurstTimeout);
         insertWatch.Stop();
 
         var lines = new List<string>();
