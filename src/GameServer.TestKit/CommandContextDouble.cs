@@ -464,6 +464,10 @@ public sealed partial class CommandContextDouble : ICommandContext
         var input = WriteInput(probes: true);
         var changes = AggregateWritePlanner.Changes(input);
         var (writes, sizes) = MeasureWrites(changes, (loaded, size) => violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, loaded.Descriptor, size)));
+
+        // Slice 028 FR-006: the counterparty's writes have the same size rule; they are never in the receipt.
+        var (_, counterpartySizes) = MeasureWrites(
+            CounterpartyChanges(), (loaded, size) => violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, loaded.Descriptor, size)));
         violations.Add(CommitRules.CheckAudit(Descriptor, Outbox));
 
         // The runner adds the dev_command record of a Dev command after the audit check and before the receipt (slice 021 FR-006):
@@ -496,7 +500,7 @@ public sealed partial class CommandContextDouble : ICommandContext
             }
         }
 
-        return Previewed(violations, outbox, resultBytes?.Length, receiptBytes, sizes, outputLimitsChecked: resultBytes is not null, writeBacks);
+        return Previewed(violations, outbox, resultBytes?.Length, receiptBytes, [.. sizes, .. counterpartySizes], outputLimitsChecked: resultBytes is not null, writeBacks);
     }
 
     /// <summary>
@@ -582,7 +586,9 @@ public sealed partial class CommandContextDouble : ICommandContext
         // The runner loads Touches ∪ Reads of the effective descriptor in that order (the bound's order for a scope), with its read set.
         var loaded = LoadAggregates(playerId);
         _loaded = loaded;
-        var inner = new CommandContext(_actor, _now, _config, loaded, Descriptor, new DetachedTransaction(_seededClaims), ReceiptId, bound: _descriptor);
+        var counterparty = _initializer is null ? CreateCounterpartyView(playerId) : null;
+        var inner = new CommandContext(
+            _actor, _now, _config, loaded, Descriptor, new DetachedTransaction(_seededClaims), ReceiptId, bound: _descriptor, counterparty: counterparty);
         if (_initializer is not null)
         {
             _view = new InitializerContext(inner, _initializer.Registration, new Dictionary<string, string>(StringComparer.Ordinal));

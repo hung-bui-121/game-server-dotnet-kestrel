@@ -133,6 +133,61 @@ public interface ICommandContext
     void AddOutbox(string kind, object payload);
 
     /// <summary>
+    /// <see cref="AddOutbox(string, object)"/> for the player the entry is about (slice 028, FG-047 d): the actor's player, or the
+    /// <see cref="CounterpartyPlayerId"/>. The delivery then names that player (<c>OutboxDelivery.PlayerId</c>; the analytics
+    /// <c>userID</c>, the GM audit <c>playerId</c>), and an analytics record of the counterparty carries no <c>actorId</c>. Any other id is a
+    /// module bug (<see cref="InvalidOperationException"/> → <c>INTERNAL</c>). The default member forwards the actor's own player and throws
+    /// <see cref="NotSupportedException"/> for any other.
+    /// </summary>
+    void AddOutbox(string kind, object payload, string forPlayerId)
+    {
+        if (!string.Equals(forPlayerId, Actor.PlayerId, StringComparison.Ordinal))
+        {
+            throw new NotSupportedException("This command context cannot add an outbox entry for another player.");
+        }
+
+        AddOutbox(kind, payload);
+    }
+
+    /// <summary>
+    /// The counterparty of this execution (slice 028): the player the registration's <see cref="ICounterpartyResolver{TRequest}"/> named, or
+    /// null (no resolver, or it answered null). The default member answers null.
+    /// </summary>
+    string? CounterpartyPlayerId => null;
+
+    /// <summary>
+    /// A fresh copy of the counterparty's aggregate <paramref name="aggregateId"/> (declared in
+    /// <see cref="CommandDescriptor.CounterpartyTouches"/>), or null when the document does not exist: another player's data is never
+    /// created. An undeclared id or a run without a counterparty throws <see cref="InvalidOperationException"/>. The default member throws
+    /// <see cref="NotSupportedException"/>.
+    /// </summary>
+    TState? GetCounterparty<TState>(string aggregateId)
+        where TState : class =>
+        throw new NotSupportedException("This command context has no counterparty.");
+
+    /// <summary>
+    /// Replaces the state of the counterparty's aggregate <paramref name="aggregateId"/>, committed with the actor's writes in the same
+    /// transaction (the same size and revision rules). The document must exist (<see cref="GetCounterparty{TState}"/> not null); an undeclared
+    /// id, a missing document or a run without a counterparty throws <see cref="InvalidOperationException"/>. The default member throws
+    /// <see cref="NotSupportedException"/>.
+    /// </summary>
+    void SetCounterparty<TState>(string aggregateId, TState state)
+        where TState : class =>
+        throw new NotSupportedException("This command context has no counterparty.");
+
+    /// <summary>
+    /// Moves an existing claim marker from <paramref name="expectedOwnerPlayerId"/> to <paramref name="newOwnerPlayerId"/> (slice 028,
+    /// FG-047 b), both the actor's player or the <see cref="CounterpartyPlayerId"/>, distinct. Reads the marker in the transaction:
+    /// <see cref="ClaimReassignment.Reassigned"/> stages its replace (<c>playerId</c> = new owner, <c>receiptId</c> = this command's receipt,
+    /// <c>reassignedAtUtc</c> = <see cref="Now"/>, every other field kept), <see cref="ClaimReassignment.Missing"/> and
+    /// <see cref="ClaimReassignment.OtherOwner"/> stage nothing. Same collection rules as <see cref="TryClaimAsync(string, string)"/>; counts
+    /// toward <see cref="CommandDescriptor.MaxClaimMarkers"/>; one claim operation per key per command. A third owner id is a module bug
+    /// (<see cref="InvalidOperationException"/>). The default member throws <see cref="NotSupportedException"/>.
+    /// </summary>
+    ValueTask<ClaimReassignment> ReassignClaimAsync(string collection, string claimKey, string expectedOwnerPlayerId, string newOwnerPlayerId) =>
+        throw new NotSupportedException("This command context cannot reassign claim markers.");
+
+    /// <summary>
     /// Deterministic id for <paramref name="purpose"/>: identical across transaction attempts and request retries of this
     /// command (derived from the receipt), different for every other command.
     /// </summary>

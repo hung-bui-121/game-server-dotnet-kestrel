@@ -162,7 +162,7 @@ public sealed partial class CommandContextDouble
             _config.ConfigVersion,
             Descriptor.Touches.Concat(Descriptor.Reads).Distinct(StringComparer.Ordinal).Select(id => _aggregates[id]),
             writes,
-            inner.Claims.Keys,
+            inner.ReceiptClaimKeys,
             outbox ?? inner.Outbox,
             _actor.CorrelationId,
             _now));

@@ -37,7 +37,7 @@ Checkpoint 0: commit `test(identity): login golden pins before 028 (T001-T004)`.
 
 ## Phase 1 — Counterparty commands, claim reassign, per-entry outbox player (US4; FR-001..FR-016)
 
-- [ ] T010 Core types (FR-001, FR-002, FR-005, FR-010, FR-014): `CommandDescriptor` optional `counterpartyTouches` + property;
+- [x] T010 Core types (FR-001, FR-002, FR-005, FR-010, FR-014): `CommandDescriptor` optional `counterpartyTouches` + property;
   new `src/GameServer.Core/Commands/Counterparty.cs` (`ICounterpartyResolver<in TRequest>`, `ClaimReassignment` enum);
   `CommandRegistration.CounterpartyResolverType`, virtual `ResolveCounterparty`, `WithCounterparty<T>()`, `WithHandler` keeps it;
   `ICommandContext` default members `CounterpartyPlayerId`, `GetCounterparty`, `SetCounterparty`, `ReassignClaimAsync`,
@@ -45,24 +45,36 @@ Checkpoint 0: commit `test(identity): login golden pins before 028 (T001-T004)`.
   targetPlayerId)`. Done when: `tests/GameServer.Platform.Tests/Commands/CounterpartyRegistrationTests.cs` — `WithCounterparty` keeps
   descriptor / handler, `WithHandler` keeps the type, default members throw `NotSupportedException` (or forward for the actor's own id),
   the 2- and 3-argument registration constructors give null; Core references nothing new (architecture tests green). Effort M.
-- [ ] T011 Startup rules (FR-001, FR-002): `ModuleRegistry.ValidateCommands` + new `Registry/ModuleRegistryCounterparty.cs`: 0..2 distinct
+  — done (checkpoint 1). Deviation: the registration and default-member tests live in
+  tests/GameServer.Platform.Tests/Registry/CounterpartyValidationTests.cs beside the T011 lines, not a separate
+  CounterpartyRegistrationTests.cs. AnalyticsEvents.Build stays internal (Core already grants GameServer.Platform InternalsVisibleTo) for
+  T020.
+- [x] T011 Startup rules (FR-001, FR-002): `ModuleRegistry.ValidateCommands` + new `Registry/ModuleRegistryCounterparty.cs`: 0..2 distinct
   known ids, total touches ≤ 4, counterparty touches ⇔ resolver, not scoped + counterparty, no 026 split target, resolver type implements
   `ICounterpartyResolver<RequestType>`, constructor via `ConstructorDependencies`. Done when: `CounterpartyValidationTests` — one line each
   (module, command, type, `Fix:`) for the 8 faults; a valid registration → none; `ReplaceHandler` keeps the type. Effort M. Depends T010.
-- [ ] T012 `OutboxEntry.PlayerId` + delivery (FR-013, FR-015): optional property (JSON `playerId`, `WhenWritingNull`), `ReceiptDocument`
+  — done: ModuleRegistry.Validate calls CounterpartyFaults after the scope-resolver faults; 9 one-line fault tests (count, total, unknown,
+  split target, touches without resolver, resolver without touches, scoped + counterparty, wrong type, store dependency), valid
+  registration none, ReplaceHandler keeps the resolver.
+- [x] T012 `OutboxEntry.PlayerId` + delivery (FR-013, FR-015): optional property (JSON `playerId`, `WhenWritingNull`), `ReceiptDocument`
   round trip, `OutboxRelay` builds `OutboxDelivery.PlayerId = entry ?? receipt`; analytics consumer uses it and omits 025's actor field for
   an overridden entry; projection consumer stores it. Done when: T004 goldens green **unchanged**; tests in
   `tests/GameServer.Platform.Tests/Outbox/OutboxEntryPlayerTests.cs` — receipt JSON without override byte-identical, with override has
   `playerId` on that entry only, delivery player per entry, analytics envelope `userID` = override and no actor field, gm_audit projection
   `playerId` = override. Effort M. Depends T010.
-- [ ] T013 Runner + context (FR-003..FR-008, FR-010, FR-014): `CommandRunner` resolves the counterparty once per execution beside the scope
+  — done: OutboxDelivery.NamesOwnPlayer; AnalyticsOutboxConsumer drops actorId when the entry names its player; T003/T004 goldens
+  unchanged; 5 OutboxEntryPlayerTests.
+- [x] T013 Runner + context (FR-003..FR-008, FR-010, FR-014): `CommandRunner` resolves the counterparty once per execution beside the scope
   (`ResolveCounterparty`, one Error line + `ReportedFailure.Mark(INTERNAL)` on actor id / invalid id / non-`GameServerException`), appends
   counterparty keys after the actor's and before the receipt, separate loaded dictionary, stages counterparty writes after the actor's;
   `CommandContext` gets the counterparty view (DAT-09/11 wording, null for a missing document, no create), `ReassignClaimAsync` (owners in
   {actor, counterparty}, counts toward `MaxClaimMarkers`, staged replace keeping fields + `reassignedAtUtc` + new `receiptId`, one
   operation per key), `AddOutbox(..., forPlayerId)` validation. Done when: build green; T003/T004 goldens green unchanged; full Platform and
   Platform.Web suites green. Effort L. Depends T011, T012.
-- [ ] T014 Runner tests, `tests/GameServer.Platform.Tests/Commands/CounterpartyRunnerTests.cs` (in-memory; File via the env switch):
+  — done: CommandRunnerCounterparty.cs and CommandContextCounterparty.cs (partials keep CommandRunner/CommandContext readable); staging
+  order actor writes, counterparty writes, claim inserts, reassign replaces, receipt; receipt ClaimKeys = inserts then reassigned keys;
+  Platform 1103 and Platform.Web 1242 green on both stores.
+- [x] T014 Runner tests, `tests/GameServer.Platform.Tests/Commands/CounterpartyRunnerTests.cs` (in-memory; File via the env switch):
   one transaction read contains actor keys + counterparty keys + receipt in that order; counterparty write committed with actor write and
   receipt (all or nothing on a forced failure after staging); missing counterparty document → `GetCounterparty` null, `SetCounterparty`
   → 500 and nothing committed; Set outside `CounterpartyTouches` → 500; resolver runs once across `StaleRead` rounds and attempts, never on
@@ -71,11 +83,16 @@ Checkpoint 0: commit `test(identity): login golden pins before 028 (T001-T004)`.
   / `OtherOwner`, third owner → 500, reassign + insert same key → 500, `MaxClaimMarkers` counted; `AddAnalyticsEvent(forPlayerId: other)`
   → 500; counterparty concurrently written by its own command → one re-run, final state has both changes. New golden
   `Fixtures/receipt-golden-counterparty.json` + keys (FR-009). Effort L. Depends T013.
-- [ ] T015 Kit double (FR-016): `CommandContextDouble.WithCounterparty`, `SeedCounterparty`, `WrittenCounterparty`, `ReassignedClaims`,
+  — done: 19 runner tests (incl. MaxClaimMarkers counted for a reassign, failure after staging commits nothing, concurrent counterparty
+  deposit re-runs with resolver called once); golden receipt-golden-counterparty.json + keys; CommandReceiptGoldenTests unchanged.
+- [x] T015 Kit double (FR-016): `CommandContextDouble.WithCounterparty`, `SeedCounterparty`, `WrittenCounterparty`, `ReassignedClaims`,
   `Outbox[i].PlayerId`; `CheckCommit` / `PreviewCommit` include counterparty sizes; same exception texts as the runner (shared helper).
   Done when: `tests/GameServer.Platform.Web.Tests/CommandContextDoubleCounterpartyTests.cs` mirrors T014's context rules and a parity test
   runs one handler on the double and on the host with equal writes, claims and receipt size; public allow-list updated. Effort M.
   Depends T013.
+  — done: the double drives the real CommandContext so texts are the runner's by construction; 5 tests in
+  CommandContextDoubleCounterpartyTests incl. host parity (receipt bytes equal, counterparty state equal, marker moved). Allow-list:
+  CounterpartyView added to TestKitArchitectureTests.
 
 Checkpoint 1: commit `feat(platform): counterparty commands, claim reassign, per-entry outbox player (028 T010-T015)`; Platform,
 Platform.Web, SampleGame, Architecture green on in-memory and File.

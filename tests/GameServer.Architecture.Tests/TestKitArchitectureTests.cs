@@ -78,6 +78,9 @@ public sealed class TestKitArchitectureTests
         "GameServer.Platform.Commands.AggregateWritePlanner",
         "GameServer.Platform.Commands.PlannedWrite",
         "GameServer.Platform.Commands.SkippedWriteBack",
+
+        // Slice 028 (FR-016): the double gives the runner's context the counterparty view the runner builds.
+        "GameServer.Platform.Commands.CounterpartyView",
     ];
 
     private static readonly string[] AllowedInternalMembers =

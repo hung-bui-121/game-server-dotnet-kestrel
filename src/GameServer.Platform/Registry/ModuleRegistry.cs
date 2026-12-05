@@ -331,6 +331,7 @@ public sealed partial class ModuleRegistry
                 }
 
                 errors.AddRange(ScopeResolverFaults(owner, command));
+                errors.AddRange(CounterpartyFaults(owner, command, aggregates));
 
                 if (d.MaxClaimMarkers is < 0 or > CommandDescriptor.MaxClaimMarkersLimit)
                 {

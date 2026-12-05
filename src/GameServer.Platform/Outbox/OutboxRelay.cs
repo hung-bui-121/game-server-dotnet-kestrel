@@ -240,7 +240,8 @@ public sealed class OutboxRelay : IOutboxRelay
 
         try
         {
-            var delivery = new OutboxDelivery(entry, receipt.ReceiptId, receipt.PlayerId, receipt.ActorId, receipt.Operation, receipt.CommittedAtUtc);
+            // Slice 028 FR-013: an entry about the command's counterparty is delivered for that player.
+            var delivery = new OutboxDelivery(entry, receipt.ReceiptId, entry.PlayerId ?? receipt.PlayerId, receipt.ActorId, receipt.Operation, receipt.CommittedAtUtc);
             await consumer.HandleAsync(delivery, cancellationToken);
             return true;
         }

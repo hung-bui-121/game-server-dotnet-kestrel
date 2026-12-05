@@ -35,4 +35,27 @@ public static class AuditExtensions
             before,
             after,
             context.Actor.CorrelationId));
+
+    /// <summary>
+    /// <see cref="AddAudit(ICommandContext, string, string, string, object?, object?)"/> of a mutation of <paramref name="targetPlayerId"/>
+    /// (slice 028, FG-047 d): the actor's player or the command's counterparty; <see cref="AuditEntry.TargetPlayerId"/> and the projected
+    /// <c>playerId</c> are that player (so its purge anonymizes the row), the actor stays in <see cref="AuditEntry.ActorId"/>. Any other id
+    /// throws <see cref="InvalidOperationException"/> (a module bug: <c>INTERNAL</c>).
+    /// </summary>
+    public static void AddAudit(
+        this ICommandContext context,
+        string permission,
+        string action,
+        string reason,
+        object? before,
+        object? after,
+        string targetPlayerId)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrEmpty(targetPlayerId);
+        context.AddOutbox(
+            OutboxKind,
+            new AuditEntry(context.Actor.ActorId, permission, action, targetPlayerId, reason, before, after, context.Actor.CorrelationId),
+            targetPlayerId);
+    }
 }
