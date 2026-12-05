@@ -294,26 +294,43 @@ Checkpoint 6: commit `feat(hosting): aggregate census and bulk upgrade host mode
 
 ## Phase 7 — Docs (FR-080)
 
-- [ ] T070 PCR `docs/pcr/platform.md`: §6 rewritten (split contract FR-011 table, carry and prune, write-back and its never-changes-the-outcome
+- [x] T070 PCR `docs/pcr/platform.md`: §6 rewritten (split contract FR-011 table, carry and prune, write-back and its never-changes-the-outcome
   rule, metrics, census / upgrade, removal rule FR-067, deploy rule for splits); §4 (split sections at rev 0, FG-031 note), §5 (carry in the
   source budget), §13 metric table (rename + 4 counters), §17 host modes (next to provisioning `:873`), §22 settings, 019 envelope table
   (`:2073`, `splits`); remove the stale `aggregate_upgrades_total` (`:155`). Done when: every FR of groups "Split", "Write-back",
   "Census" has a sentence; grep of the old metric in `docs/pcr` is empty. Effort M. Depends on phase 6.
-- [ ] T071 Consumer guide `docs/guides/consumer-guide.md`: new section "Evolving an aggregate (slice 026, v0.8.1)" at the next free number
+  — Done (phase 7 commit). §6 rewritten (write-back + never-changes-outcome, split declaration and startup rules, FR-011 table,
+  carry/prune/BC-3/BC-4, Presence, metric table, census/upgrade with the snapshot/completeness rule, removal rule FR-067, deploy rule incl.
+  write-back and splits); §4 split sections + FG-031 note and write-back exception; §5 carry in the budget; §13 sentence; §17 new "Census và
+  nâng hàng loạt" table; §22 settings table; envelope table `splits` row. Old metric name remains only in the two BC-1 rename notes (kept on
+  purpose). PCR header version line not touched (conflict risk with improve-r3 edits).
+- [x] T071 Consumer guide `docs/guides/consumer-guide.md`: new section "Evolving an aggregate (slice 026, v0.8.1)" at the next free number
   after 025's — bump a version (upgrader, write-back, census, upgrader removal), split recipe (source upgrader drops, `SplitFrom`, kit
   `AggregateEvolutionCheck.Split` "lands once" test, deploy, census, `--upgrade-aggregates <source>`, removal), old clients and the minimum
   client version; §5 kit (`SeedDocument`, `Presence`); §11 bump checklist (metric rename, write-back). Example compiled verbatim as a test
   (`tests/SampleGame.Tests/GuideAggregateSplitTests.cs`, 023 T046 / 024 T060 pattern). `docs/guides/module-authoring.md` §2 (aggregate:
   split, presence). Done when: the guide example test is green; both files name `SplitFrom`, the removal rule and BC-2. Effort M. Depends on
   T052.
-- [ ] T072 HTML and ops guides: `docs/html/01-gioi-thieu.html:625` and `02-them-command.html:1053` — replace "ghi lại ở lần commit kế tiếp"
+  — Done. Consumer guide §19 (19.1 bump a version: write-back, census, upgrade, timing rule; 19.2 split recipe, compiled example, rollout,
+  removal rule, old clients via `gm.ops_gate_min_client_version`), §5.1 paragraph (`SeedDocument`, `Presence`, `WithAggregateSettings`), §11
+  item 5 slice 026 paragraph (BC-1..BC-4), §13.3 code table `split_failed`. `tests/SampleGame.Tests/GuideAggregateSplitTests.cs` (2 tests
+  green; guide blocks verified identical to the test by script). module-authoring §2 (write-back, `SplitFrom`, removal rule, `Presence`).
+- [x] T072 HTML and ops guides: `docs/html/01-gioi-thieu.html:625` and `02-them-command.html:1053` — replace "ghi lại ở lần commit kế tiếp"
   with the accurate rule (write-back on touch by default; otherwise at the next write that changes it; bulk upgrade); `02-them-command.html:513`,
   `:583` (load step: split source; Save step: write-back / carry); `docs/html/03-deploy.html` and
   `docs/guides/environments-and-local-run.md` §6 (the two host modes next to `--provision`, exit codes, rate setting). Done when: grep
   "commit kế tiếp" in `docs/html` returns no inaccurate sentence; each page names the two switches where `--provision` is listed. Effort S.
   Depends on T070.
-- [ ] T073 Doc sweep: grep `CreateDefault`, "state mặc định", "aggregate_upgrades", "upgrader", "SeedFrom" in `README.md`, `templates/`,
+  — Done. 01:625 and 02:1053 sentences replaced (write-back on touch by default, else at the next changing write, bulk upgrade,
+  `SplitFrom`); 02:513 / :583 load step (AggregateReadSet, split state) and Save step (write-back, carry/prune); 03 §5.5 paragraph + list
+  for both switches (identity, lines, exit codes, timing rule); environments guide §6 exit-code column + new §6.2. grep "commit kế tiếp" in
+  docs/html: 0.
+- [x] T073 Doc sweep: grep `CreateDefault`, "state mặc định", "aggregate_upgrades", "upgrader", "SeedFrom" in `README.md`, `templates/`,
   `docs/**/*.md`, `docs/html/*.html`; each hit handled or justified here. Done when: list recorded. Effort S. Depends on T072.
+  — Done. Hits: `aggregate_upgrades` → only BC-1 rename notes (PCR §6, §13; guide §11); `SeedFrom` → none outside specs/releases; `state mặc
+  định` PCR §4:122 → split note added; `CreateDefault`/`upgrader` in guide §13.3 code table → `split_failed` and damaged `splits` added; PCR
+  §25 compact row (no bump, no write-back: accurate), html 01:678, 02:662, module-authoring:319 → unrelated, unchanged. README.md,
+  templates/: no hit.
 
 Checkpoint 7: commit `docs: aggregate split, write-back, census and bulk upgrade (026)`.
 

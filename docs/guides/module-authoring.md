@@ -26,7 +26,17 @@ public static PlayerAggregateDescriptor<MyState> Descriptor { get; } =
 ```
 
 - Id `[a-z][a-z0-9_]{1,31}`, lưu ở collection `pa_mything`, key = `playerId`.
-- Tăng `schemaVersion` thì thêm một `IAggregateUpgrader` cho mỗi bước (`DelegateAggregateUpgrader`).
+- Tăng `schemaVersion` thì thêm một `IAggregateUpgrader` cho mỗi bước (`DelegateAggregateUpgrader`). Slice 026: command chạm
+  document cũ ghi lại nó ở version code dù handler không đổi state (write-back, `GameServer:Aggregates:WriteBackUpgrades`, mặc định
+  bật, không bao giờ đổi kết quả command); `--aggregate-census` / `--upgrade-aggregates` đếm và nâng phần còn lại (consumer guide §19,
+  PCR platform mục 6).
+- Tách một phần sang aggregate mới (slice 026, FG-062): source bump version với upgrader bỏ phần đó; target khai
+  `SplitFrom = new AggregateSplit("source", sourceSchemaVersion: n, initialState: s => …)` (`initialState` thuần, nhận state source
+  tại version n, null = mặc định). Khi target chưa có document, mọi reader và command thấy state split ở rev 0; command của target
+  không cần chạm/đọc source. Không chuỗi split, không split `profile`. Gỡ `SplitFrom` chỉ khi census không còn source ở version ≤ n
+  và không còn entry `splits` (luật gỡ, consumer guide §19.2).
+- `ICommandContext.Presence(id)` → `AggregatePresence(Exists, Rev, FromSplit)` cho aggregate trong Touches/Reads (trạng thái trước
+  các `Set` của lần chạy); context không hỗ trợ ném `NotSupportedException`.
 - Client-visible thì adapter phải đăng ký wire mapper **kèm kiểu message** (mục 5.2):
   `services.AddAggregateWireMapper<MyState, Wire.MyState>("mything", s => new Wire.MyState { ... })`.
 - Document lưu là `{schemaVersion, rev, updatedAtUtc, state}` (slice 019: không còn game/env/player/aggregate id, không
