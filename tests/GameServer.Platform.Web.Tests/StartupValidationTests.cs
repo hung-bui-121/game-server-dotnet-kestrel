@@ -523,7 +523,8 @@ public sealed class StartupValidationTests
         }
     }
 
-    private sealed class WalletSplitModule : IGameModule
+    /// <summary>Also run by <see cref="AggregateMaintenanceHostTests"/> in the store host modes (r3 close verify m2).</summary>
+    internal sealed class WalletSplitModule : IGameModule
     {
         public ModuleDescriptor Describe() => new()
         {
