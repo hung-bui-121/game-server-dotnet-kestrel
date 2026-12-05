@@ -17,11 +17,11 @@ public sealed class AnalyticsOutboxConsumerTests
 
     private readonly ConcurrentQueue<string> _logs = new();
 
-    private static OutboxDelivery Delivery(string playerId = "p_buyer", JsonNode? payload = null) => new(
+    private static OutboxDelivery Delivery(string playerId = "p_buyer", JsonNode? payload = null, string? actorId = null) => new(
         new OutboxEntry(ReceiptId + ":2", AnalyticsOutbox.Kind, payload ?? Payload()),
         ReceiptId,
         playerId,
-        playerId,
+        actorId ?? playerId,
         "iap.purchase",
         CommittedAt);
 
@@ -52,7 +52,25 @@ public sealed class AnalyticsOutboxConsumerTests
         record["eventId"]!.GetValue<string>().ShouldBe(AnalyticsEventIds.ForOutboxEntry(ReceiptId + ":2", CommittedAt));
         record["transactionID"]!.GetValue<string>().ShouldBe("google:GPA.1");
         record["isTest"]!.GetValue<bool>().ShouldBeTrue();
+        record["operation"]!.GetValue<string>().ShouldBe("iap.purchase");
+        record.ContainsKey("actorId").ShouldBeFalse("the player ran its own command");
         Consumer(kit).Kind.ShouldBe("analytics");
+    }
+
+    /// <summary>Slice 025 FR-030: the receipt's actor is written only when it is not the player (a GM, the system).</summary>
+    [Theory]
+    [InlineData("staff-7")]
+    [InlineData("system:identity.account-purge")]
+    public async Task Another_actor_is_written_after_the_operation(string actorId)
+    {
+        var memory = new InMemoryAnalyticsSink();
+        await using var kit = await PipelineKit.StartAsync(new AnalyticsOptions(), memory);
+
+        await Consumer(kit).HandleAsync(Delivery(actorId: actorId), CancellationToken.None);
+
+        var record = memory.Records.ShouldHaveSingleItem();
+        record["actorId"]!.GetValue<string>().ShouldBe(actorId);
+        record.Select(p => p.Key).SkipWhile(k => k != "receiptId").Take(3).ShouldBe(["receiptId", "operation", "actorId"]);
     }
 
     [Fact]

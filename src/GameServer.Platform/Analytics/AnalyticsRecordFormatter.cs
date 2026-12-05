@@ -27,9 +27,13 @@ public static class AnalyticsEventIds
 }
 
 /// <summary>
-/// Formats an envelope as one compact UTF-8 JSON line (R6, data-model §3): envelope keys first in a fixed order, then the
-/// type fields in payload order; null type fields are left out; a type field named like an envelope key is ignored (one
-/// error log per event type). <c>gameId</c>/<c>environmentId</c> come from <see cref="GameServerOptions"/> only (FR-033).
+/// Formats an envelope as one compact UTF-8 JSON line (R6, data-model §3): envelope keys first in a fixed order (<c>event</c>,
+/// <c>schemaVersion</c>, <c>eventId</c>, <c>gameId</c>, <c>environmentId</c>, <c>userID</c>, the time field, its UTC twin,
+/// <c>timeZone</c>, <c>utcOffset</c>, then for outbox events <c>receiptId</c>, <c>operation</c> and — when another actor than the
+/// player ran the command — <c>actorId</c>, slice 025), then the type fields in payload order; null type fields are left out; a
+/// type field named like an envelope key the record writes is ignored (one error log per event type): <c>operation</c> and
+/// <c>actorId</c> count as envelope keys only on a record whose envelope writes them. <c>gameId</c>/<c>environmentId</c> come
+/// from <see cref="GameServerOptions"/> only (FR-033).
 /// </summary>
 public sealed class AnalyticsRecordFormatter(GameServerOptions options, AnalyticsTimeZone zone, ILogger<AnalyticsRecordFormatter> logger)
 {
@@ -70,6 +74,16 @@ public sealed class AnalyticsRecordFormatter(GameServerOptions options, Analytic
             if (envelope.ReceiptId is { } receiptId)
             {
                 writer.WriteString("receiptId", receiptId);
+            }
+
+            if (envelope.Operation is { } operation)
+            {
+                writer.WriteString("operation", operation);
+            }
+
+            if (envelope.ActorId is { } actorId)
+            {
+                writer.WriteString("actorId", actorId);
             }
 
             WriteFields(writer, envelope, timeUtcField);
@@ -126,7 +140,9 @@ public sealed class AnalyticsRecordFormatter(GameServerOptions options, Analytic
     {
         var collides = name is "event" or "schemaVersion" or "eventId" or "gameId" or "environmentId" or "userID" or "timeZone" or "utcOffset" or "receiptId"
             || name == envelope.Type.TimeField
-            || name == timeUtcField;
+            || name == timeUtcField
+            || (name == "operation" && envelope.Operation is not null)
+            || (name == "actorId" && envelope.ActorId is not null);
         if (collides && _collisionsLogged.TryAdd(envelope.Type.Name, 0))
         {
             logger.LogError(

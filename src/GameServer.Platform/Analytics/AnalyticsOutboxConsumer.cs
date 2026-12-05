@@ -9,7 +9,8 @@ namespace GameServer.Platform.Analytics;
 /// <summary>
 /// Consumer of outbox kind <c>analytics</c> (R4, FR-003, FR-013, FR-014). Inactive analytics acknowledges without writing.
 /// Otherwise the envelope comes from the receipt (<c>userID</c> = receipt player, time = commit time, <c>receiptId</c>,
-/// event id = digest of entry id and commit time) and the call returns only after every sink wrote the record; any
+/// event id = digest of entry id and commit time, <c>operation</c>, and <c>actorId</c> when the actor is not the player — slice
+/// 025, FG-064 a) and the call returns only after every sink wrote the record; any
 /// failure throws, so the relay records an attempt and the sweeper retries (backoff, dead letter).
 /// The pipeline is resolved on the first delivery, not when the relay is built: building the relay (startup report,
 /// duplicate-kind check FR-040) never reads the validated analytics options.
@@ -40,7 +41,9 @@ public sealed class AnalyticsOutboxConsumer(Lazy<AnalyticsPipeline> lazyPipeline
             delivery.PlayerId,
             AggregateDocumentSerializer.ParseTime(delivery.CommittedAtUtc),
             delivery.ReceiptId,
-            fields);
+            fields,
+            delivery.Operation,
+            string.Equals(delivery.ActorId, delivery.PlayerId, StringComparison.Ordinal) ? null : delivery.ActorId);
         return pipeline.DeliverAsync(envelope, cancellationToken);
     }
 

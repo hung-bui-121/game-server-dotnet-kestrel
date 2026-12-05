@@ -27,7 +27,7 @@ public sealed class IapAnalyticsTests
     private static readonly string[] PaymentKeys =
     [
         "event", "schemaVersion", "eventId", "gameId", "environmentId", "userID", "chargeTime", "chargeTimeUtc", "timeZone", "utcOffset",
-        "receiptId", "transactionID", "store", "productId", "orderId", "isTest",
+        "receiptId", "operation", "transactionID", "store", "productId", "orderId", "isTest",
     ];
 
     private static JsonObject Receipt(TestHost host, string receiptId) => host.Store.Peek(ReceiptDocument.KeyFor(receiptId)).ShouldNotBeNull();

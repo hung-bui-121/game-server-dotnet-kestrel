@@ -64,8 +64,6 @@ internal sealed class LegacyLedgerOutboxConsumer(IOutboxConsumer analytics, ILog
 
         var type = EconomyAnalytics.Ledger;
         var fields = EconomyAnalytics.Fields(
-            entry.PlayerId,
-            entry.ActorId,
             new LedgerSource(entry.SourceType, Digest(entry.ExternalReference), entry.OrderId),
             entry.Resource,
             entry.Delta,

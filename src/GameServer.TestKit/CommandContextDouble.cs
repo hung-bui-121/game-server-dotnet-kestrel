@@ -541,7 +541,7 @@ public sealed partial class CommandContextDouble : ICommandContext
             bound: _descriptor);
         scratch.AddAnalyticsEvent(
             DevCommandAnalytics.DevCommand,
-            DevCommandAnalytics.Fields(Descriptor.Operation, _actor.ActorType, _actor.ActorId, _actor.PlayerId ?? string.Empty));
+            DevCommandAnalytics.Fields(_actor.ActorType));
         return scratch.Outbox[0] with { EntryId = $"{ReceiptId}:{Outbox.Count}" };
     }
 

@@ -386,8 +386,7 @@ public sealed class CommandRunner(
         if (descriptor.Profile == SecurityProfile.Dev)
         {
             // FR-006 (FG-039): every committed Dev command leaves an audit record, committed with it (at least once).
-            var actor = invocation.Actor;
-            context.AddAnalyticsEvent(DevCommandAnalytics.DevCommand, DevCommandAnalytics.Fields(descriptor.Operation, actor.ActorType, actor.ActorId, playerId));
+            context.AddAnalyticsEvent(DevCommandAnalytics.DevCommand, DevCommandAnalytics.Fields(invocation.Actor.ActorType));
         }
 
         var resultCode = outcome.Error ?? CoreErrorCodes.Ok;

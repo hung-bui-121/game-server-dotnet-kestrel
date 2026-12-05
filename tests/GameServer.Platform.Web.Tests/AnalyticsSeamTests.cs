@@ -58,8 +58,9 @@ public sealed class AnalyticsSeamTests
 
         var custom = host.Analytics.OfEvent("test_event").ShouldHaveSingleItem();
         custom.Select(p => p.Key).ShouldBe(
-            ["event", "schemaVersion", "eventId", "gameId", "environmentId", "userID", "eventTime", "eventTimeUtc", "timeZone", "utcOffset", "receiptId", "level", "label"]);
+            ["event", "schemaVersion", "eventId", "gameId", "environmentId", "userID", "eventTime", "eventTimeUtc", "timeZone", "utcOffset", "receiptId", "operation", "level", "label"]);
         custom["receiptId"]!.GetValue<string>().ShouldBe(command.ReceiptId);
+        custom["operation"]!.GetValue<string>().ShouldBe(SeamHandler.Operation);
         custom["userID"]!.GetValue<string>().ShouldBe(player.PlayerId);
         custom["level"]!.GetValue<int>().ShouldBe(3);
 

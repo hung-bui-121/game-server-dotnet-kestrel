@@ -68,9 +68,11 @@ public sealed class AnalyticsLineParityTests
             var context = $"line {i} ({pinned["event"]}, receipt {pinned["receiptId"]})";
             foreach (var key in AddedByEnvelope)
             {
-                if (!pinned.ContainsKey(key) && line[key] is { } added)
+                if (!pinned.ContainsKey(key))
                 {
-                    added.GetValue<string>().ShouldBe(actual[i].Operation, $"{context}: the added '{key}' is the command's operation");
+                    // Since 025 every outbox line names its command (T032): the key must be there, with the receipt's operation.
+                    line[key].ShouldNotBeNull($"{context}: the envelope writes '{key}'").GetValue<string>()
+                        .ShouldBe(actual[i].Operation, $"{context}: the added '{key}' is the command's operation");
                     line.Remove(key);
                 }
             }

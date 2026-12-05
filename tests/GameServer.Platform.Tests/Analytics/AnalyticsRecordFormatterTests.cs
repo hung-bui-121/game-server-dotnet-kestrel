@@ -42,12 +42,14 @@ public sealed class AnalyticsRecordFormatterTests
             "p_01JB7Q2M8XKZ4N6P0R3S5T7V9W",
             Utc("2026-10-30T14:05:09.123Z"),
             "q8Zr0bKk3Gm1v7yQx2TfLw5sNc9HdA4e",
-            fields);
+            fields,
+            "iap.purchase");
 
         var record = Formatter().Format(envelope);
 
+        // Slice 025: an outbox event names its command right after receiptId; a player's own command has no actorId.
         Text(record).ShouldBe(
-            """{"event":"payment","schemaVersion":1,"eventId":"5b1f0c9e2a7d4c8e9f0a1b2c3d4e5f60","gameId":"sample","environmentId":"live","userID":"p_01JB7Q2M8XKZ4N6P0R3S5T7V9W","chargeTime":"2026-10-30T21:05:09.123+07:00","chargeTimeUtc":"2026-10-30T14:05:09.123Z","timeZone":"Asia/Ho_Chi_Minh","utcOffset":"+07:00","receiptId":"q8Zr0bKk3Gm1v7yQx2TfLw5sNc9HdA4e","transactionID":"google:GPA.3391-5521-0937-41862","store":"google","productId":"gems_100","orderId":"GPA.3391-5521-0937-41862","isTest":false,"storePurchaseTimeUtc":"2026-10-30T14:05:01.000Z"}""");
+            """{"event":"payment","schemaVersion":1,"eventId":"5b1f0c9e2a7d4c8e9f0a1b2c3d4e5f60","gameId":"sample","environmentId":"live","userID":"p_01JB7Q2M8XKZ4N6P0R3S5T7V9W","chargeTime":"2026-10-30T21:05:09.123+07:00","chargeTimeUtc":"2026-10-30T14:05:09.123Z","timeZone":"Asia/Ho_Chi_Minh","utcOffset":"+07:00","receiptId":"q8Zr0bKk3Gm1v7yQx2TfLw5sNc9HdA4e","operation":"iap.purchase","transactionID":"google:GPA.3391-5521-0937-41862","store":"google","productId":"gems_100","orderId":"GPA.3391-5521-0937-41862","isTest":false,"storePurchaseTimeUtc":"2026-10-30T14:05:01.000Z"}""");
         record.Event.ShouldBe("payment");
         record.EventId.ShouldBe("5b1f0c9e2a7d4c8e9f0a1b2c3d4e5f60");
         record.Json.Span[^1].ShouldBe((byte)'}');
@@ -102,6 +104,48 @@ public sealed class AnalyticsRecordFormatterTests
         line.ShouldNotContain("forged");
         line.ShouldEndWith("\"ok\":1}");
         _errors.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public void The_actor_follows_the_operation_when_another_actor_ran_the_command()
+    {
+        var line = Text(Formatter().Format(new AnalyticsEnvelope(Payment, "e", "p", Utc("2026-10-30T14:05:09.123Z"), "r", new JsonObject { ["ok"] = 1 }, "economy.adjust", "staff-1")));
+
+        line.ShouldEndWith("\"receiptId\":\"r\",\"operation\":\"economy.adjust\",\"actorId\":\"staff-1\",\"ok\":1}");
+    }
+
+    [Fact]
+    public void An_envelope_without_operation_writes_neither_key()
+    {
+        var line = Text(Formatter().Format(new AnalyticsEnvelope(Payment, "e", "p", Utc("2026-10-30T14:05:09.123Z"), "r", new JsonObject { ["ok"] = 1 })));
+
+        line.ShouldEndWith("\"receiptId\":\"r\",\"ok\":1}");
+        line.ShouldNotContain("operation");
+        line.ShouldNotContain("actorId");
+    }
+
+    [Fact]
+    public void Operation_and_actor_fields_collide_only_on_a_record_whose_envelope_writes_them()
+    {
+        var formatter = Formatter();
+        var fields = new JsonObject { ["operation"] = "forged", ["actorId"] = "game-actor", ["ok"] = 1 };
+
+        // Outbox record of a player command: the envelope writes operation (the field is ignored, one Error), not actorId (kept).
+        var outbox = JsonNode.Parse(Text(formatter.Format(new AnalyticsEnvelope(Payment, "e", "p", Utc("2026-10-30T14:05:09.123Z"), "r", fields, "shop.buy"))))!;
+        outbox["operation"]!.GetValue<string>().ShouldBe("shop.buy");
+        outbox["actorId"]!.GetValue<string>().ShouldBe("game-actor");
+        _errors.Count.ShouldBe(1);
+
+        // Emitted record (no receipt, no operation): both fields are the event's own.
+        var emitted = JsonNode.Parse(Text(formatter.Format(new AnalyticsEnvelope(Login, "e", "p", Utc("2026-10-30T14:05:09.123Z"), null, fields))))!;
+        emitted["operation"]!.GetValue<string>().ShouldBe("forged");
+        emitted["actorId"]!.GetValue<string>().ShouldBe("game-actor");
+
+        // Outbox record run by a GM: the envelope's actor wins.
+        var gm = JsonNode.Parse(Text(formatter.Format(new AnalyticsEnvelope(Login, "e", "p", Utc("2026-10-30T14:05:09.123Z"), "r", fields, "shop.buy", "staff-1"))))!;
+        gm["actorId"]!.GetValue<string>().ShouldBe("staff-1");
+        gm.ToJsonString().ShouldNotContain("game-actor");
+        _errors.Count.ShouldBe(2, "one Error per event type");
     }
 
     [Fact]

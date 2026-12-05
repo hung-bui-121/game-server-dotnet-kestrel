@@ -388,6 +388,11 @@ public abstract class AccountPurgeTests
         payments[1]["userID"]!.GetValue<string>().ShouldBe(anonymousId);
         payments[1]["eventId"]!.GetValue<string>().ShouldBe(expectedEventId);
         payments[1]["receiptId"]!.GetValue<string>().ShouldBe(pending.ReceiptId);
+
+        // Slice 025 FR-035: the purge rewrote the receipt's actor to the anonymous id too, so actor = player and no actorId is written.
+        payments[1]["operation"]!.GetValue<string>().ShouldBe("iap.purchase");
+        payments[1].ContainsKey("actorId").ShouldBeFalse();
+        host.Analytics.Lines.ShouldAllBe(l => !l.Contains("\"actorId\"", StringComparison.Ordinal));
         foreach (var collection in host.Services.GetRequiredService<ModuleRegistry>().RequiredCollections().Where(c => c != PlatformCollections.AccountDeletions))
         {
             host.Store.All(collection).ShouldAllBe(d => !d.Content.ToJsonString().Contains(player.PlayerId, StringComparison.Ordinal));

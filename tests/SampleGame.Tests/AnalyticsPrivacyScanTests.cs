@@ -22,11 +22,11 @@ public sealed class AnalyticsPrivacyScanTests
     private static readonly string[] ResumeKeys = [.. Envelope, "activeTime", "activeTimeUtc", "timeZone", "utcOffset", "source", "isNewUser"];
 
     private static readonly string[] PaymentKeys =
-        [.. Envelope, "chargeTime", "chargeTimeUtc", "timeZone", "utcOffset", "receiptId", "transactionID", "store", "productId", "orderId", "isTest"];
+        [.. Envelope, "chargeTime", "chargeTimeUtc", "timeZone", "utcOffset", "receiptId", "operation", "transactionID", "store", "productId", "orderId", "isTest"];
 
     /// <summary>The economy ledger record (slice 019 FR-008); a purchase's external reference is its transaction id, never the token.</summary>
     private static readonly string[] LedgerKeys =
-        [.. Envelope, "changeTime", "changeTimeUtc", "timeZone", "utcOffset", "receiptId", "sourceType", "resource", "delta", "balanceAfter", "externalReference", "orderId"];
+        [.. Envelope, "changeTime", "changeTimeUtc", "timeZone", "utcOffset", "receiptId", "operation", "sourceType", "resource", "delta", "balanceAfter", "externalReference", "orderId"];
 
     private static ProviderCredential Pgs(string id) => new() { PlayGames = new GameServer.Modules.Identity.Protocol.V1.PlayGamesCredential { ServerAuthCode = FakeIdentityAdapter.Prefix + id } };
 

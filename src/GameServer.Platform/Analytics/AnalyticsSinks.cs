@@ -48,13 +48,18 @@ public interface IAnalyticsEmitter
 /// <param name="OccurredAtUtc">Instant of the event; formatted in UTC and in the deployment zone.</param>
 /// <param name="ReceiptId">Receipt of the command, outbox events only.</param>
 /// <param name="Fields">A <see cref="System.Text.Json.Nodes.JsonObject"/> or any object serializing to a JSON object.</param>
+/// <param name="Operation">The command's operation (slice 025, FG-064 a), outbox events only: written as <c>operation</c>.</param>
+/// <param name="ActorId">The actor that ran the command when it is not the player (GM, system), outbox events only: written as
+/// <c>actorId</c>; null for a player's own command.</param>
 public sealed record AnalyticsEnvelope(
     AnalyticsEventType Type,
     string EventId,
     string UserId,
     DateTimeOffset OccurredAtUtc,
     string? ReceiptId,
-    object Fields);
+    object Fields,
+    string? Operation = null,
+    string? ActorId = null);
 
 /// <summary>Pipeline counters for health and the GM detail (per host).</summary>
 public sealed record AnalyticsStatus(long SinkErrors, long Dropped, int QueueLength, DateTimeOffset? LastErrorAtUtc, string? LastError);

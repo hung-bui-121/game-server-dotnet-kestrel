@@ -138,8 +138,7 @@ public static class EconomyOperations
             context.Set(EconomyAggregates.Inventory, inventory with { Items = With(inventory.Items, resource, next) });
         }
 
-        var actor = context.Actor;
-        context.AddAnalyticsEvent(EconomyAnalytics.Ledger, EconomyAnalytics.Fields(actor.PlayerId, actor.ActorId, source, resource, delta, next));
+        context.AddAnalyticsEvent(EconomyAnalytics.Ledger, EconomyAnalytics.Fields(source, resource, delta, next));
         return null;
     }
 

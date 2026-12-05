@@ -151,18 +151,20 @@ in-memory and File.
 
 ## Phase 3 — Envelope operation and actor (US3, FG-064 a, FR-030..FR-037)
 
-- [ ] T030 Envelope, consumer, formatter (FR-030..FR-033): `src/GameServer.Platform/Analytics/AnalyticsSinks.cs:51-57` adds
+- [x] T030 Envelope, consumer, formatter (FR-030..FR-033): `src/GameServer.Platform/Analytics/AnalyticsSinks.cs:51-57` adds
   `string? Operation = null, string? ActorId = null` (param docs); `AnalyticsOutboxConsumer.cs:37-43` sets both (actor only when ≠
   player, ordinal); `AnalyticsRecordFormatter.cs:70-75` writes `operation` then `actorId` after `receiptId`; `IsEnvelopeName`
   (`:125-139`) treats `operation` / `actorId` as envelope names only when the envelope writes them for this record (the "logged once per
   type" set unchanged). Class doc (`:29-33`) lists the new keys. Done when: build green. Effort S.
-- [ ] T031 Remove the duplicates (FR-034): `src/GameServer.Modules.Economy/EconomyAnalytics.cs:21-43` (`Fields(source, resource, delta,
+  — As written; `IsEnvelopeName` adds `operation` / `actorId` only when the record's envelope writes them.
+- [x] T031 Remove the duplicates (FR-034): `src/GameServer.Modules.Economy/EconomyAnalytics.cs:21-43` (`Fields(source, resource, delta,
   balanceAfter)`, `LedgerFields` without `ActorId`; class doc), callers `EconomyOperations.cs:142`,
   `src/GameServer.Modules.Economy.Adapters/LedgerAnalytics.cs:66-72`; `src/GameServer.Core/Analytics/DevCommandAnalytics.cs:17-37`
   (`Fields(ActorType)`, `DevCommandFields(ActorType)`; class doc), callers `src/GameServer.Platform/Commands/CommandRunner.cs:390`,
   `src/GameServer.TestKit/CommandContextDouble.cs:544`. Done when: build green; grep `DevCommandFields(` / `EconomyAnalytics.Fields(` show
   only the new signatures. Effort S. Depends on T030.
-- [ ] T032 Tests (FR-035, FR-036, SC-003):
+  — As written; `CommandRunner` and the kit pass `invocation.Actor.ActorType`. Grep shows only the new signatures.
+- [x] T032 Tests (FR-035, FR-036, SC-003):
   1. `tests/GameServer.Platform.Tests/Analytics/AnalyticsRecordFormatterTests.cs`: `Payment_reproduces_the_data_model_example_byte_for_byte`
      (`:28`) gains `"operation":"iap.purchase"` after `receiptId`; new cases: actor written after operation; no operation → no key
      (login shape unchanged, `:57`); a field `operation` on an outbox record → ignored + one Error; the same field on an emitted record
@@ -176,6 +178,12 @@ in-memory and File.
      `LegacyLedgerOutboxTests`, `GmAdjustTests`, …) — read the line instead where the test is about the record;
   6. receipt goldens (T003) unchanged; `ReceiptParityTests` host vs kit still equal.
   Done when: green on in-memory and File. Effort M. Depends on T031.
+  — 1: payment bytes gain `"operation":"iap.purchase"`; new formatter cases (actor after operation, no operation → neither key,
+  per-record collision incl. emitted record keeps both fields). 2: consumer Theory (GM, `system:` actor) + player case. 3: parity test
+  requires `operation` = the command's operation on each line, nothing else differs. 4: purge late-payment case: `anon_…`, no `actorId`.
+  5: no payload reader needed a change (they read the receipt's own `actorId` or the line, where the envelope now writes it);
+  documented key sets gained `operation`: `AnalyticsSeamTests`, `AnalyticsPrivacyScanTests`, `IapAnalyticsTests`. 6: goldens unchanged.
+  Platform, Platform.Web, Gm, SampleGame green on in-memory and File.
 
 Checkpoint 3: commit `feat(analytics): operation and actor in the envelope of command events (025, FG-064 a)`.
 
