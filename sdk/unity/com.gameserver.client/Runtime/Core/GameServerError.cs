@@ -299,9 +299,11 @@ namespace GameServer.Client
         public IReadOnlyDictionary<string, string> Details { get; }
 
         /// <summary>
-        /// True when the server marked the error <c>retry=new_request</c> (slice 028): nothing was committed for this request id and a
-        /// resend of it can never succeed (for example a rejected one-time provider proof). The SDK never resends it with the same id and
-        /// removes its pending entry; retry only with a new request id and new input (a fresh proof). Old servers never set it.
+        /// True when the server marked the error <c>retry=new_request</c> (slice 028): this attempt committed nothing and a resend of the
+        /// same request id can never succeed (for example a rejected one-time provider proof). The SDK never resends it with the same id
+        /// and removes its pending entry; retry only with a new request id and new input (a fresh proof). When
+        /// <see cref="EarlierAttemptMayHaveCommitted"/> is also true, an earlier attempt of the call may have committed: refresh the state
+        /// (snapshot, profile) before reporting a failure. Old servers never set it.
         /// </summary>
         public bool RetryWithNewRequest =>
             Details.TryGetValue(RetryDetail, out var retry) && string.Equals(retry, RetryNewRequestValue, StringComparison.Ordinal);

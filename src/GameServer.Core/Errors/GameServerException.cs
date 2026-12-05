@@ -24,8 +24,9 @@ public sealed class GameServerException : Exception
     public IReadOnlyDictionary<string, string>? Details { get; init; }
 
     /// <summary>
-    /// Nothing was committed and the same request id can never succeed (for example a rejected one-time provider proof): the error
-    /// envelope gains <c>retry=new_request</c> (<see cref="ErrorDetails.Retry"/>), merged with <see cref="Details"/> (slice 028 FR-081).
+    /// This attempt committed nothing and the same request id can never succeed (for example a rejected one-time provider proof; an
+    /// earlier attempt of that id may have committed): the error envelope gains <c>retry=new_request</c> (<see cref="ErrorDetails.Retry"/>),
+    /// merged with <see cref="Details"/> (slice 028 FR-081, review r1 m3).
     /// </summary>
     public bool RetryWithNewRequestId { get; init; }
 

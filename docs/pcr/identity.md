@@ -352,4 +352,5 @@ liệu; không gửi lại credential ở bước take-over. Hướng dẫn cho 
 ### Bằng chứng provider bị từ chối (FR-081, FR-082)
 
 `IDENTITY_PROOF_INVALID` của `identity.link` và login provider mang details `retry=new_request` **[DEFAULT]**: bằng chứng dùng một lần
-nên gửi lại cùng request id không bao giờ thành công. SDK không gửi lại và bỏ entry pending (PCR unity-sdk).
+nên gửi lại cùng request id không bao giờ thành công. Nghĩa là attempt **này** không commit gì; một attempt trước cùng id (mất response)
+có thể đã link — client làm mới state trước khi báo thất bại (review r1 m3). SDK không gửi lại và bỏ entry pending (PCR unity-sdk).

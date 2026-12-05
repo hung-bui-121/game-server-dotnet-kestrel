@@ -2615,7 +2615,8 @@ caller" với "player thứ ba"). Cùng luật collection như `ClaimAsync`, hai
 ### Details lỗi `subject` / `retry` (semantic với client — FR-080, FR-081)
 
 - Core `ErrorDetails`: `subject=target` = lỗi nói về player mà request nhắm tới (không phải session đang gọi); `retry=new_request` =
-  không gì commit và gửi lại cùng request id không bao giờ thành công.
+  attempt **này** không commit gì và gửi lại cùng request id không bao giờ thành công (một attempt trước cùng id vẫn có thể đã commit:
+  client làm mới state trước khi báo thất bại; review r1 m3).
 - `GameServerException.RetryWithNewRequestId = true` → `ExceptionMiddleware` gộp `retry=new_request` vào details của exception (không
   có thì không thêm). `GameServerException.AboutTarget = true` (review r1 m1) → gộp `subject=target` cùng cách; một
   `CommandOutcome.Reject` mã non-200 đặt thẳng `subject=target` trong details. Framework không đặt `subject=target` ở đâu: mọi lỗi về

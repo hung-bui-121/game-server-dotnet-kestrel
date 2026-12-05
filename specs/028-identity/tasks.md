@@ -390,7 +390,7 @@ T040/T044/T045. Inside phase 4: T040 → T041 → {T042, T043, T045} → T044 �
 | 025 envelope puts A's id (actor) in B's analytics record | med | FR-015 + T012 assertion; T001 reads 025's final envelope |
 | Conflict ticket replay / theft | med | bound to caller id + key + holder epoch, 5 min TTL, authenticated encryption; take-over still needs A's bearer session |
 | Summary needs B's data while B is pending deletion (query pipeline refuses unavailable players) | med | dedicated reader (FR-033/034) with the declared-endpoint fallback `[VERIFY]` at T045 |
-| SDK behaviour change on `retry=new_request` drops a pending command that a replay could still answer | low | only after a same-id resend reached the mapper (no receipt at the replay check); documented in PCR unity-sdk |
+| SDK behaviour change on `retry=new_request` drops a pending command that a replay could still answer | low | the mapper verifies the proof before the replay check, so an earlier committed attempt is possible: `EarlierAttemptMayHaveCommitted` stays true and the docs tell games to refresh state before reporting failure (review r1 m3); documented in PCR unity-sdk |
 | Default display name repairs old accounts at login and changes snapshots unexpectedly | low | opt-in registration; zh-pvp upgrade item 7 covers `persona.init`'s legacy-name rule |
 | Adapter outbox misused as a receipt writer | low | architecture rule T022, carrier has no aggregates and an id namespace of its own |
 | Flaky race tests on the full parallel run | med | commit gates instead of delays, 20-run loop in T046, File run separate |

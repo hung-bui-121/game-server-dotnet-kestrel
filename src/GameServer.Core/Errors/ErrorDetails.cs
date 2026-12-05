@@ -19,8 +19,9 @@ public static class ErrorDetails
     public const string Retry = "retry";
 
     /// <summary>
-    /// <see cref="Retry"/> value: nothing was committed and a resend with the same request id cannot succeed, so the client drops the
-    /// pending request and retries only with a new request id (and new input).
+    /// <see cref="Retry"/> value: this attempt committed nothing and a resend with the same request id cannot succeed, so the client drops
+    /// the pending request and retries only with a new request id (and new input). An earlier attempt of the same request id may still
+    /// have committed (review r1 m3): a client that saw such an attempt refreshes its state before reporting a failure.
     /// </summary>
     public const string RetryNewRequest = "new_request";
 }

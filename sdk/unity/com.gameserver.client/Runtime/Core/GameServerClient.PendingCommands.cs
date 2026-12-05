@@ -176,7 +176,9 @@ namespace GameServer.Client
         /// resend (T082 round 2, m3). No answer is final after an earlier attempt of the call that may have committed (no response,
         /// <c>COMMIT_UNKNOWN_RETRY</c>, ...): the entry stays so the resend with the same request id replays it (review r1 C1).
         /// Except <c>retry=new_request</c> (<see cref="GameServerError.RetryWithNewRequest"/>, slice 028 FR-082): final even after such an
-        /// attempt, since a same-id attempt that reached the server's check found no receipt and a resend can never succeed.
+        /// attempt — this attempt committed nothing and a resend of the same id can never succeed; whether the earlier attempt committed
+        /// stays unknown (<see cref="GameServerError.EarlierAttemptMayHaveCommitted"/> remains true), so the game refreshes its state
+        /// before reporting a failure.
         /// </summary>
         private static bool IsFinalAnswer(GameServerError error) =>
             error.CodeNumber >= 0

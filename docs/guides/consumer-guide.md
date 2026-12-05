@@ -3152,7 +3152,10 @@ catch (GameServerException ex) when (LinkConflicts.TicketOf(ex.Error) is { } tic
   `[ErrorDetails.Subject] = ErrorDetails.SubjectTarget` in a non-200 `CommandOutcome.Reject` details. Such an error carries
   `subject=target`: the SDK keeps this session and raises no `AccountBlocked` (review r1 m1).
 - `IDENTITY_PROOF_INVALID` from a link or a provider login carries `retry=new_request` (`GameServerError.RetryWithNewRequest`): Google
-  codes are single-use, so the SDK never resends it and drops its pending entry. Get a new code and call again (a new request id).
+  codes are single-use, so the SDK never resends it and drops its pending entry. It means **this attempt** committed nothing; when
+  `error.EarlierAttemptMayHaveCommitted` is true an earlier attempt (lost answer, `COMMIT_UNKNOWN_RETRY`) may have linked already: refresh
+  the state (snapshot / profile `identities`) before telling the player it failed, then get a new code and call again with a new
+  request id if it is still needed (review r1 m3).
 - The other account, still logged in somewhere, gets `ACCOUNT_DELETED` (default policy) or `SESSION_REPLACED` (policy `Keep`) on its
   next request; a racing Google login of it answers `CONCURRENT_UPDATE` with `reason=identity_moved` (or `ACCOUNT_DELETED`) and the next
   Google login enters this player.
