@@ -429,7 +429,7 @@ dotnet run --project samples/SampleHost --launch-profile dev-couchbase -- --prov
 | --- | --- |
 | 0 | mọi thứ đã có (tạo lần này hoặc trước đó) |
 | 1 | cấu hình sai (deployment identity, setting Couchbase, quy tắc registry, secret trong file, switch viết sai) hoặc store không phải Couchbase (`[provision] --provision needs GameServer:Store=Couchbase; …`) |
-| 2 | provisioning lỗi hoặc quá `Couchbase:ProvisioningTimeoutSeconds` (hoặc Ctrl+C); sửa nguyên nhân rồi chạy lại |
+| 2 | provisioning lỗi hoặc quá `Couchbase:ProvisioningTimeoutSeconds` (hoặc Ctrl+C / SIGTERM); sửa nguyên nhân rồi chạy lại |
 
 Thời gian: build index của một scope mới khi cluster đang tải có thể vượt 600 s mặc định (đo dưới tải của cả bộ test: 23–88 s mỗi
 index; `gameserver-dev` thiếu 12 mục: 98 s). Gặp exit 2 vì timeout thì **chạy lại** (an toàn, tiếp tục), hoặc tăng
@@ -448,12 +448,16 @@ báo cáo provisioning là nguồn đúng. Flavor `Dev` (Development) vẫn tự
 
 ## 6. Exit code của host
 
-| Code | Chạy bình thường | `--provision` | `--check-config` (slice 021) |
-| --- | --- | --- | --- |
-| 0 | dừng êm sau khi phục vụ | mọi thứ đã có | config sạch: một dòng `Config check: OK (<label>, <n> files, <r> rules, <c> catalogs)` trên stdout |
-| 1 | cấu hình sai hoặc bị từ chối trước traffic: lỗi validation (cả giá trị sai kiểu), file store bị khoá / hỏng / sai format / không đọc-ghi được (I/O, quyền), scope Couchbase thiếu collection, switch `--provision` viết sai | cấu hình sai, secret trong file, switch viết sai hoặc store không phải Couchbase | config lỗi (mọi lỗi một lần), deployment identity sai, switch viết sai hoặc ghép với switch khác |
-| 2 | — | provisioning lỗi hoặc timeout | — |
-| khác | lỗi runtime không xử lý (mặc định .NET) | lỗi không xử lý | lỗi không xử lý |
+| Code | Chạy bình thường | `--provision` | `--check-config` (slice 021) | `--aggregate-census` / `--upgrade-aggregates` (slice 026) |
+| --- | --- | --- | --- | --- |
+| 0 | dừng êm sau khi phục vụ | mọi thứ đã có | config sạch: một dòng `Config check: OK (<label>, <n> files, <r> rules, <c> catalogs)` trên stdout | census xong; upgrade: lượt không ghi gì và không document nào `unreadable`, `conflict` hay `skipped` (`upgrade: complete`) |
+| 1 | cấu hình sai hoặc bị từ chối trước traffic: lỗi validation (cả giá trị sai kiểu), file store bị khoá / hỏng / sai format / không đọc-ghi được (I/O, quyền), scope Couchbase thiếu collection, switch `--provision` viết sai | cấu hình sai, secret trong file, switch viết sai hoặc store không phải Couchbase | config lỗi (mọi lỗi một lần), deployment identity sai, switch viết sai hoặc ghép với switch khác | cấu hình sai, switch viết sai/ghép, id không đăng ký |
+| 2 | — | provisioning lỗi hoặc timeout | — | — |
+| 3 | — | — | — | upgrade: lượt đã ghi document, chưa chứng minh xong — chạy lại (vòng `until exit 0` tiếp tục) (review r1 m2) |
+| 4 | — | — | — | upgrade: lượt không ghi gì nhưng còn document `unreadable`, `conflict` hay `skipped` — sửa nguyên nhân hoặc chờ rồi chạy lại |
+| 5 | — | — | — | store lỗi giữa lượt (`… stopped, the store failed: …`) — sửa nguyên nhân rồi chạy lại |
+| 6 | — | — | — | bị dừng bằng Ctrl+C hoặc SIGTERM (Kubernetes Job) giữa hai document (`… interrupted (Ctrl+C or SIGTERM) …`) — chạy lại |
+| khác | lỗi runtime không xử lý (mặc định .NET) | lỗi không xử lý | lỗi không xử lý | lỗi không xử lý |
 
 ### 6.1 Kiểm config không phục vụ: `--check-config [<path>]` (slice 021, FG-037)
 
@@ -482,6 +486,47 @@ Code 1 in ra stderr `Game server startup validation failed:` rồi mỗi lỗi m
 Trong test, dưới `LocalFlavorFactory<Program>` của kit: A startup failure throws GameServerStartupException from
 StartServer()/CreateClient() with the report as Violations (the real host prints it and exits 1). Không có gì in ra stderr; dispose
 factory sau một lần start lỗi không ném và vẫn xoá thư mục gốc của nó (slice 015 T071 G3).
+
+### 6.2 Census và nâng aggregate hàng loạt: `--aggregate-census`, `--upgrade-aggregates` (slice 026, FG-030, FG-062)
+
+Chạy chính binary của host, cùng flavor và cấu hình với server (store, `Couchbase:*`, identity runtime: census cần đọc, upgrade cần
+đọc và ghi), như một process riêng:
+
+```bash
+dotnet SampleHost.dll --aggregate-census                   # mọi aggregate đã đăng ký, thứ tự ordinal
+dotnet SampleHost.dll --aggregate-census progress,guide    # chỉ các id này
+dotnet SampleHost.dll --upgrade-aggregates progress        # bắt buộc có id
+```
+
+- Chạy: validation như `--provision` (luật registry không config game, khai báo, nguồn secret, `IStartupCheck`), mở store, rồi mỗi
+  aggregate một lượt quét key `pa_<id>` (slice 025 `ScanKeysAsync`, `GameServer:Aggregates:Maintenance:PageSize` key mỗi lần đọc,
+  mặc định 500). Không map endpoint, không hosted service, job hay cổng.
+- Census (chỉ đọc): `census progress: 1200 documents; schemaVersion 1=40, 2=1160; carrying guide=40; unreadable 0` (`none` khi rỗng;
+  `carrying` = document source còn mang entry `splits` cho target; `unreadable` = envelope hỏng), rồi một dòng nhắc luật thời điểm.
+  Tối đa `GameServer:Aggregates:Maintenance:MaxCensusDocumentsPerSecond` document đọc mỗi giây (mặc định 1000, 1..10000; mỗi trang chờ
+  tới lượt rồi mới đọc — traffic thật dùng chung store, review r1 m6).
+- Upgrade: mỗi document cũ hơn code hoặc còn entry `splits` một transaction — ghi ở version code, lưu target chưa có document với state
+  split, bỏ entry; không receipt, outbox hay analytics. Tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` document mỗi
+  giây (mặc định 100, 1..10000). Một trang giữ Couchbase range scan dừng `PageSize / rate` giây, dừng quá lâu (đo: 330 s) scan hết hạn
+  và lượt dừng exit 5 (PCR platform §17); host kiểm lúc khởi động `PageSize / MaxDocumentsPerSecond` và
+  `PageSize / MaxCensusDocumentsPerSecond` ≤ 30 s, vượt → một dòng `[deployment] … Fix: …` (review r1 m1). Xung đột với traffic thật đọc lại, tối đa 3 vòng (`conflict`); player đang bị xoá, hoặc không có
+  `profile` khi phải lưu target, bị bỏ qua (`skipped`); document hỏng, upgrader ném hoặc document **mới hơn** code là `unreadable`.
+  Dòng: `upgrade progress: scanned 1200; written 40; materialized guide=38; current 1160; unreadable 0; conflict 0; skipped 0`. Id là
+  split target → thêm một dòng: target chưa lưu chỉ đến từ source (`--upgrade-aggregates <source>`).
+- **Khi nào là xong.** Lượt quét là một pass không thứ tự trên dữ liệu store đã ghi xuống đĩa (Couchbase range scan đọc snapshot trên
+  đĩa của mỗi vbucket): document ghi ngay trước hoặc trong lượt có thể không có trong lượt đó, và instance còn chạy code cũ vẫn ghi
+  document cũ. Vì vậy upgrade chỉ in `upgrade: complete: …` sau một lượt **không ghi gì**; còn ghi thì in `upgrade: not complete: …` —
+  chạy lại. Lượt xác nhận (và census dùng làm cổng gỡ upgrader hay `SplitFrom`, consumer guide §20) bắt đầu sau khi **mọi** instance
+  chạy code mới **và** store đã ghi xuống đĩa mọi thay đổi trước đó: Couchbase — hàng đợi ghi đĩa (disk write queue) của bucket về 0 trên
+  UI/REST, hoặc chờ vài phút sau khi instance code cũ cuối cùng dừng; local File/in-memory ghi ngay.
+- Chạy lại luôn an toàn (idempotent, mỗi document quyết định theo chính transaction của nó); Ctrl+C hoặc SIGTERM dừng giữa hai
+  document, exit 6. Exit code ở bảng mục 6: script chạy lại khi exit 3 (lượt còn ghi), dừng ở 0 (xong) hoặc mã khác (đọc dòng lỗi).
+- Tín hiệu thứ hai (Ctrl+C hoặc SIGTERM lần nữa) **không** ép thoát: process vẫn chờ transaction của document đang chạy kết thúc. Grace
+  period của Kubernetes (`terminationGracePeriodSeconds`) phải dài hơn một transaction expiration (`GameServer:Transactions:ExpirationSeconds`,
+  mặc định 10 s) cộng thời gian dispose host; ngắn hơn thì SIGKILL cắt giữa transaction (Couchbase dọn transaction dở, lượt sau làm lại
+  document đó) và không có dòng `interrupted` hay exit 6 (026 review r2 m3).
+- Switch viết sai (`--aggregate-census=…`, `-…`, `/…`), hai lần, ghép với nhau hoặc với `--provision` / `--export-wire-contract` /
+  `--check-config`, `--upgrade-aggregates` không có id → exit 1 một dòng `[aggregates] …`.
 
 ## 7. Analytics (slice 012)
 

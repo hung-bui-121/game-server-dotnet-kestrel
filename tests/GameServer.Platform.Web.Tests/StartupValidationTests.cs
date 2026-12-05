@@ -163,6 +163,17 @@ public sealed class StartupValidationTests
         ex.Message.ShouldContain("[aggregate unmapped] is client-visible but has no wire mapper");
     }
 
+    /// <summary>Slice 026 T012 (FR-003): a split declaration with an unregistered source stops the host with its line.</summary>
+    [Fact]
+    public async Task Split_from_an_unregistered_aggregate_fails()
+    {
+        var ex = await StartupFails(modules: b => b.AddModule<IdentityModule>().AddModule<CounterModule>().AddModule(new BadSplitModule()));
+
+        ex.Message.ShouldContain(
+            "[module bad-split] aggregate 'bad_target' split from 'nowhere' names a source that is not registered. " +
+            "Fix: register the source aggregate or correct SplitFrom.SourceAggregateId (FG-062).");
+    }
+
     /// <summary>Slice 019 FR-032: in the aggregated startup report with the other registration lines.</summary>
     [Fact]
     public async Task Compact_aggregate_with_a_required_member_fails()
@@ -444,6 +455,25 @@ public sealed class StartupValidationTests
         {
             Name = "nomapper",
             Aggregates = [new PlayerAggregateDescriptor<CounterState>("unmapped", 1, true, () => new CounterState())],
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+        }
+    }
+
+    private sealed class BadSplitModule : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "bad-split",
+            Aggregates =
+            [
+                new PlayerAggregateDescriptor<CounterState>("bad_target", 1, false, () => new CounterState())
+                {
+                    SplitFrom = new AggregateSplit("nowhere", 1, state => state),
+                },
+            ],
         };
 
         public void ConfigureServices(IServiceCollection services, ModuleContext context)

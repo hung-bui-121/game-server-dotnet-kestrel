@@ -68,6 +68,9 @@ public sealed class GameServerOptions
     /// <summary>Section <c>GameServer:Queries</c> (slice 020, FR-030).</summary>
     public QuerySettings Queries { get; set; } = new();
 
+    /// <summary>Section <c>GameServer:Aggregates</c> (slice 026): upgrade write-back, census and bulk upgrade.</summary>
+    public AggregateSettings Aggregates { get; set; } = new();
+
     public OutboxSettings Outbox { get; set; } = new();
 
     public LimitSettings Limits { get; set; } = new();
@@ -111,7 +114,7 @@ public sealed class GameServerOptions
     public bool AllowsDevProfile => AllowsDevelopmentTools || (IsStaging && Staging.AllowCheatModule);
 
     /// <summary>Bounds of the background work settings (data-model.md); checked at startup with the module registry.</summary>
-    public IEnumerable<string> ValidateBackgroundWork() => Jobs.Validate(Transactions).Concat(Purge.Validate());
+    public IEnumerable<string> ValidateBackgroundWork() => Transactions.Validate().Concat(Jobs.Validate(Transactions)).Concat(Purge.Validate());
 
     /// <summary>
     /// Slice 021 FR-003: the Staging cheat switch is refused wherever it would not apply but someone might believe it does
@@ -192,6 +195,23 @@ public sealed class TransactionSettings
 
     /// <summary>KV durable timeout of the commit step (PERF-02).</summary>
     public int KvDurableTimeoutSeconds { get; set; } = 5;
+
+    /// <summary>Largest accepted <see cref="ExpirationSeconds"/>: the torn-read window of split reads assumes it (026 review r3 m1).</summary>
+    public const int MaxExpirationSeconds = 60;
+
+    /// <summary>
+    /// <see cref="ExpirationSeconds"/> above <see cref="MaxExpirationSeconds"/> is refused: PERF-02 keeps transactions short, and the
+    /// window in which a read outside a transaction may see a commit half visible (026, split reads) is derived from it.
+    /// </summary>
+    public IEnumerable<string> Validate()
+    {
+        if (ExpirationSeconds > MaxExpirationSeconds)
+        {
+            yield return
+                $"[deployment] GameServer:Transactions:ExpirationSeconds is {ExpirationSeconds}; it must be at most {MaxExpirationSeconds} " +
+                "(PERF-02; split reads derive their torn-read window from it). Fix: set it to 60 or less (default 10).";
+        }
+    }
 }
 
 public sealed class CommandSettings

@@ -482,6 +482,16 @@ Then `Get`/`Set` outside the scope throw the runner's DAT-11/DAT-09 messages (th
 aggregate outside the scope is not loaded, and `Descriptor`, `CheckCommit`, `PreviewCommit` and `ReceiptBytes` follow the scope's
 Touches (receipt parity with the host: `CommandContextDoubleScopeTests`). An account initializer double has no scope.
 
+**An old document or a split (slice 026).** `Seed<TState>` seeds a current state. To test what a player stored at an older
+version or before a split sees, seed the stored envelope: `SeedDocument(aggregateId, schemaVersion, state, rev = 1, splits = null)`
+(a `JsonObject` state as the store holds it; `splits` for a source that carries entries). The double loads it like the host — the
+upgraders run, an absent split target reads its split state from its seeded source, a document the host cannot read throws the
+host's exception at the first call — and `PreviewCommit` plans the host's writes: the handler's changes, the write-backs (section
+19.1) and the carried entries, with the same receipt size. `SeedDocument` accepts an aggregate of Touches or Reads, the split source
+of one of them, or a split target of a Touches source; another id throws and names the allowed ones. `Presence(id)` answers like the
+host (`AggregatePresence(Exists, Rev, FromSplit)`; `Seed` = exists at rev 1); `WithAggregateSettings(...)` turns write-back off for
+a test. `AggregateEvolutionCheck.Split(...)` previews one stored source document split into its targets (section 20.2).
+
 ### 5.2 The game host on its real local flavor — `LocalFlavorFactory<Program>`
 
 `LocalFlavorFactory<TEntryPoint>` is a `WebApplicationFactory` that runs the host with its own `appsettings.Local.json`
@@ -1172,6 +1182,13 @@ client.Sections.SectionsReset += reset => readModel.Reload();   // reset.Removed
    `EconomyAnalytics.Fields` / `DevCommandAnalytics.Fields` use the shorter signatures and tests read `actorId` / `operation`
    from the line, not the receipt payload (BC-4); `RetainLocalDays` now cleans every instance of the game, so give each
    deployment its own analytics directory (BC-5). See §18.
+   Aggregate evolution (slice 026, release note `specs/026-aggregate-evolution/release-notes-draft.md`): rename dashboards on
+   `aggregate_upgrades_total` to `aggregate_upgrade_reads_total` (BC-1); a command that touches a document stored at an older
+   version now writes it at the code version even when the handler leaves it unchanged (rev + 1, a receipt entry, a section update
+   with the same payload) — tests that assert "no write" on old documents expect it, or set
+   `GameServer:Aggregates:WriteBackUpgrades=false` (BC-2); code that calls `AggregateDocumentSerializer.Load` directly on a split
+   target goes through the host readers or the kit (BC-3); raw readers of `pa_*` ignore the envelope field `splits` (BC-4). A game
+   workaround that moved data between aggregates by hand becomes a `SplitFrom` declaration (section 20.2).
    Economy resources (slice 027, release note `specs/027-economy/release-notes-draft.md`): a `clientVisible: false` resource is
    read through `BalanceOf` / `QuantityOf` / `EconomyOperations.Balance`, not `Balances[id]` / `Items[id]` (BC-1); write wallet and
    inventory only through `EconomyOperations` (BC-2); move a game-kept lifetime counter into `resources.json` with `"ledger": false`
@@ -1816,7 +1833,7 @@ One broken aggregate no longer takes down the snapshot or the login (FG-029). Tw
 | Code | Number | HTTP | Retryable | Cause |
 | --- | --- | --- | --- | --- |
 | `AGGREGATE_VERSION_AHEAD` | 24 | 503 | yes (`retry_after_ms = 1000`) | the stored `schemaVersion` is newer than the code's (a rolling deploy) |
-| `AGGREGATE_UNREADABLE` | 25 | 500 | no | an upgrader is missing or threw, an envelope field has the wrong type, the state is missing, `null`, not a JSON object or does not deserialize, or the wire mapper threw |
+| `AGGREGATE_UNREADABLE` | 25 | 500 | no | an upgrader is missing or threw, an envelope field has the wrong type, the state is missing, `null`, not a JSON object or does not deserialize, the `splits` field is damaged, the split state of an absent target cannot be built (`split_failed`, section 20.2), or the wire mapper threw |
 
 - The snapshot, the login, a command replay, the command response after a mapper failure and the GM player view answer 200
   **without** the broken section and list it in `unavailable_sections` (`{id, code, code_number}`, ordered by id). A section is
@@ -2849,3 +2866,167 @@ public void Earned_cash_is_counted_hidden_and_unledgered()
     context.Outbox.Count(e => e.Payload!["event"]!.GetValue<string>() == "ledger").ShouldBe(1); // CASH only
 }
 ```
+
+## 20. Evolving an aggregate (slice 026, v0.8.1)
+
+Change what a player aggregate stores without losing data: bump its version with an upgrader, or move part of it to a new aggregate
+with `SplitFrom`. Contract: PCR platform §6 (rules, metrics, removal rule) and §17 (host modes).
+
+### 20.1 Bump a version
+
+1. Raise `schemaVersion` in the descriptor and add an upgrader from the previous version
+   (`new DelegateAggregateUpgrader(fromVersion, state => …)`, a `JsonObject` in and out; every step from 1 needs one).
+2. Deploy the code on **every** instance before any instance serves the new version: an old instance answers
+   `AGGREGATE_VERSION_AHEAD` for a document a new one wrote. With write-back (below) a new instance writes the new version at the
+   first command that touches the document, so finish the rollout before opening traffic.
+3. Old documents are upgraded on every read (`aggregate_upgrade_reads_total`). **Write-back** (`GameServer:Aggregates:
+   WriteBackUpgrades`, default `true`): a command that touches an old document stores it at the new version in its own transaction
+   even when the handler leaves it unchanged (rev + 1, listed in the receipt, the section in `updates`); it is dropped, never
+   refused, when it would pass the aggregate budget or the receipt limit, so a command's answer never changes because of it.
+   `aggregate_upgrade_writes_total{writer}` counts the documents stored at the new version.
+4. Count what is left: `<host> --aggregate-census progress` prints
+   `census progress: 1200 documents; schemaVersion 1=40, 2=1160; carrying none; unreadable 0`. Rewrite the rest without waiting
+   for players: `<host> --upgrade-aggregates progress` (rate `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond`, default
+   100/s; safe next to live traffic; skips players being purged). The census is paced too (`MaxCensusDocumentsPerSecond`, default
+   1000/s). A page may keep the store's key scan paused `PageSize / rate` seconds; the host refuses to start when that passes 30 s for
+   either rate. Both run as separate processes on the deployment's flavor and configuration, like `--provision`
+   (docs/guides/environments-and-local-run.md §6.2), and stop cleanly on Ctrl+C or SIGTERM (a Kubernetes Job).
+5. Remove the upgrader from version v only when a census shows no document at v. **When the count is final**: the scan reads what
+   the store has persisted (Couchbase: the on-disk snapshot), so run the census, or the upgrade pass whose last line says
+   `upgrade: complete`, after every server runs the new code and the store has written its queue to disk (a few minutes after the
+   last old server stopped). The upgrade says `complete` only after a pass that wrote nothing; run it again until it does. Exit
+   codes: 0 complete (census: done); 3 the pass wrote documents, run it again (a loop `until exit 0` keeps going); 4 the pass wrote
+   nothing but left documents unreadable, in conflict or skipped (fix or wait, then run again); 5 the store failed; 6 interrupted
+   (Ctrl+C or SIGTERM); 1 invalid configuration or an unknown id. Every pass is safe to repeat.
+
+### 20.2 Split an aggregate
+
+Move `guideSeen` out of `progress` (v1) into a new aggregate `guide`: the source's upgrader drops the part, the target declares where
+its state comes from while it has no document of its own.
+
+```csharp
+// v1 of "progress" was { stage, guideSeen: [string] }; v2 moves guideSeen to the new aggregate "guide".
+public sealed record ProgressState
+{
+    public int Stage { get; init; }
+}
+
+public sealed record GuideState
+{
+    public List<string> Seen { get; init; } = [];
+}
+
+public sealed record MarkSeen(string Step);
+
+public sealed class GuideProgressModule : IGameModule
+{
+    public static readonly PlayerAggregateDescriptor<ProgressState> Progress = new(
+        "progress", 2, clientVisible: true, () => new ProgressState(), [new DelegateAggregateUpgrader(1, DropGuide)]);
+
+    public static readonly PlayerAggregateDescriptor<GuideState> Guide = new("guide", 1, clientVisible: true, () => new GuideState())
+    {
+        // Built from "progress" as stored at v1 (the last version holding guideSeen) while "guide" has no document of its own.
+        SplitFrom = new AggregateSplit("progress", sourceSchemaVersion: 1, initialState: GuideFromProgressV1),
+    };
+
+    public ModuleDescriptor Describe() => new()
+    {
+        Name = "guide_progress",
+        DependsOn = ["identity"],
+        Aggregates = [Progress, Guide],
+        Commands = [Command.Define<MarkSeen, GuideState>(MarkSeenHandler.Descriptor).HandledBy<MarkSeenHandler>()],
+    };
+
+    public void ConfigureServices(IServiceCollection services, ModuleContext context)
+    {
+    }
+
+    // The source's upgrader from SourceSchemaVersion drops the moved part.
+    private static JsonObject DropGuide(JsonObject v1)
+    {
+        v1.Remove("guideSeen");
+        return v1;
+    }
+
+    // Pure: the source state at v1 in, the target state at its InitialSchemaVersion (1) out; null = the target's default.
+    private static JsonObject? GuideFromProgressV1(JsonObject v1) =>
+        v1["guideSeen"] is JsonArray { Count: > 0 } seen ? new JsonObject { ["seen"] = seen.DeepClone() } : null;
+}
+
+// Touches "guide" only: no Touch or Read of "progress" is needed to see the moved data.
+public sealed class MarkSeenHandler : ICommandHandler<MarkSeen, GuideState>
+{
+    public static CommandDescriptor Descriptor { get; } = new("guide.mark_seen", ["guide"]);
+
+    public ValueTask<CommandOutcome<GuideState>> HandleAsync(MarkSeen request, ICommandContext context)
+    {
+        var guide = context.Get<GuideState>("guide");
+        var next = guide with { Seen = [.. guide.Seen, request.Step] };
+        context.Set("guide", next);
+        return ValueTask.FromResult(CommandOutcome<GuideState>.Ok(next));
+    }
+}
+```
+
+Test that every member of the old document lands exactly once, and what a handler sees for a player stored before the split:
+
+```csharp
+// 1. Every member of the old document lands exactly once: in the source at its new version or in a target.
+var old = new JsonObject { ["stage"] = 4, ["guideSeen"] = new JsonArray("intro", "shop") };
+var preview = AggregateEvolutionCheck.Split("progress", 1, old, new IdentityModule(), new GuideProgressModule());
+preview.Source.ToJsonString().ShouldBe("""{"stage":4}""");
+preview.Targets["guide"]!.ToJsonString().ShouldBe("""{"seen":["intro","shop"]}""");
+
+// 2. A player stored before the split: the handler sees the moved data; its first write stores "guide" (rev 0 → 1).
+var context = CommandContextDouble.Create("guide.mark_seen", new IdentityModule(), new GuideProgressModule())
+    .AsPlayer("p1")
+    .SeedDocument("progress", 1, old);
+var outcome = await new MarkSeenHandler().HandleAsync(new MarkSeen("battle"), context);
+outcome.Result!.Seen.ShouldBe(["intro", "shop", "battle"]);
+context.Presence("guide").ShouldBe(new AggregatePresence(Exists: false, Rev: 0, FromSplit: true));
+context.PreviewCommit(outcome, _ => [1]).Commits.ShouldBeTrue();
+```
+
+This example is compiled and run as written in `tests/SampleGame.Tests/GuideAggregateSplitTests.cs`. What the framework does:
+
+- **Every reader shows the target from the first login.** While `guide` has no document, snapshot, login, queries (own player and
+  others), the GM player view, a command's `Get` and a replay all show its split state at rev 0, read from `progress` in the same
+  store call; the section is a normal section and the first write of `guide` is a normal update (base rev 0 → 1). No client fallback,
+  no copy in the source section. A read never shows the default of a `guide` that has data, even while a commit storing it becomes
+  visible document by document on Couchbase: when `guide` is absent and `progress` (at v2) carries no entry for it, the read checks
+  the pair again in a read-only transaction, but only while a commit can still be half visible: `progress` written less than 5 minutes
+  before the read (its `updatedAtUtc`; the transaction expiration + Couchbase's 60 s lost-transaction cleanup + clock skew). So a
+  player whose `guide` is absent with its default state (new players, players who had nothing to move) pays one extra read-only
+  transaction per read only in the 5 minutes after a write of `progress`; later reads trust the default. A game without a split pays
+  nothing.
+- **Nothing is lost or read twice.** Once `progress` is written at v2 (it no longer holds `guideSeen`) while `guide` is still absent,
+  the moved state is **carried** in the `progress` document (envelope field `splits`) until `guide` is stored; a command touching
+  `progress` stores the absent targets by write-back and drops their entries. A stored `guide` never looks at `progress` again.
+  The entries count against the source's 64 KiB budget, so complete the split early (below).
+- **Rules at startup** (one line each, `… (FG-062)`): the source must be registered, bumped past `sourceSchemaVersion`, not the
+  target itself, not `profile`; no chains (a target is never a source). A source may have several targets.
+- **Commands need no change.** A command on the target touches only the target; a command on the source touches only the source.
+  `ICommandContext.Presence(id)` says whether the aggregate exists, its rev and whether its state came from the split.
+
+**Deploy rule for a split.** No instance of the code before the split may serve once any instance with the `SplitFrom` serves: ship
+the first release with the split by **recreate** (stop every old instance, then start the new ones) or **blue/green** (switch all
+traffic at once), not by a rolling deploy, and never roll back to the code before the split once the new one has served (roll
+forward). Why: a new instance stores `guide` (a command that touches only `guide`) while `progress` is still at v1; an old instance then
+changes `guideSeen` inside `progress` v1; every reader from then on reads the stored `guide` only, so that change is lost silently.
+`WriteBackUpgrades=false` does not help: storing `guide` there is the handler's write, not a write-back.
+
+The rollout: deploy the code (the deploy rule above, and the one of 20.1 for the source's new version); count with
+`--aggregate-census progress,guide` (`carrying guide=…` is the number of `progress` documents still carrying the part); complete
+the split with `<host> --upgrade-aggregates progress` — it stores every absent `guide` that has data, writes `progress` at v2 without
+entries and skips players being purged. `--upgrade-aggregates guide` upgrades only stored `guide` documents: absent ones are found
+only from their source, and the line printed says so. **Removal rule:** remove `SplitFrom` and the source's upgrader from v1 only
+when a census (timed as in 20.1) shows no `progress` document at v1 and `carrying none` for `guide`; removing them earlier reads every
+un-stored split state as the default — data lost by configuration, and nothing at startup can see it. A source document that still
+carries an entry for a target whose `SplitFrom` was removed is never rewritten without it: a command writing that source fails
+`AGGREGATE_UNREADABLE` (`split_failed` on the removed target, one log line, nothing committed), a write-back of it is skipped
+(`aggregate_upgrade_writes_skipped_total{reason="split_failed"}`) and the bulk upgrade counts it `skipped` (exit 4). Fix: declare the
+`SplitFrom` again, run `--upgrade-aggregates progress` until the census shows `carrying none`, then remove it.
+
+**Old clients.** A client built before the split reads the moved fields from the source section and does not know the new section.
+There is no section alias: raise the minimum client version (`gm.ops_gate_min_client_version`, PCR platform §15) when the new
+server ships, so only clients that read `guide` connect.

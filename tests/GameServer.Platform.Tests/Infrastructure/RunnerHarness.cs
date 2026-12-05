@@ -53,7 +53,7 @@ public sealed class RunnerHarness : IDisposable
         Relay = new OutboxRelay([], Registry, TransactionalStore, Clock, Options, Metrics, NullLogger<OutboxRelay>.Instance);
         Runner = CreateRunner();
         Sweeper = new OutboxSweeper(TransactionalStore, Relay, Clock, Options, Metrics, NullLogger<OutboxSweeper>.Instance);
-        Snapshots = new PlayerSnapshotReader(Registry, TransactionalStore, Serializer);
+        Snapshots = new PlayerSnapshotReader(Registry, TransactionalStore, Serializer, Clock);
     }
 
     public GameServerOptions Options { get; }

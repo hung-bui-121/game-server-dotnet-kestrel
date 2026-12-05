@@ -68,6 +68,16 @@ public sealed class TestKitArchitectureTests
 
         // Review r1 M1: the double removes hidden members as the runner does and runs the same startup rule.
         "GameServer.Platform.Aggregates.HiddenStateStripper",
+
+        // Slice 026 (FR-070, FR-071, FR-073: internal, not public): the double loads through the runner's read set and split plan and
+        // previews with the runner's write planner; CarriedSplit is a parameter of the LoadedAggregate constructor.
+        "GameServer.Platform.Aggregates.CarriedSplit",
+        "GameServer.Platform.Aggregates.AggregateReadSet",
+        "GameServer.Platform.Aggregates.AggregateSplits",
+        "GameServer.Platform.Commands.AggregateWriteInput",
+        "GameServer.Platform.Commands.AggregateWritePlanner",
+        "GameServer.Platform.Commands.PlannedWrite",
+        "GameServer.Platform.Commands.SkippedWriteBack",
     ];
 
     private static readonly string[] AllowedInternalMembers =
@@ -90,6 +100,10 @@ public sealed class TestKitArchitectureTests
         // QueryContextDouble (review r1 m2): the startup rules of one query and the server-only refusal of the runner's reader.
         "GameServer.Platform.Registry.ModuleRegistry::QueryFaults",
         "GameServer.Platform.Aggregates.PlayerSnapshotReader::ServerOnlyMessage",
+
+        // Slice 026: the split plan of the double and the split startup lines of AggregateEvolutionCheck.Split (FR-072).
+        "GameServer.Platform.Registry.ModuleRegistry::get_Splits",
+        "GameServer.Platform.Registry.ModuleRegistry::SplitErrors",
     ];
 
     /// <summary>
@@ -150,7 +164,8 @@ public sealed class TestKitArchitectureTests
             .ShouldBeEmpty(
                 "GameServer.TestKit may use only CommandContext, CommitRules, the LoadedAggregate constructor, the config declaration " +
                 "engine, ModuleRegistry.ValidateConfig, the GameConfigStatus constructor and publish methods, and the account initializer " +
-                "view, receipt builder and initializer list, and the state member tree with the compact storage check of GameServer.Platform's " +
+                "view, receipt builder and initializer list, the state member tree with the compact storage check, and the split read set, " +
+                "split plan and write planner of GameServer.Platform's " +
                 "internals (InternalsVisibleTo for the command-context " +
                 "double, FR-025, the config check, FR-018, TestGameConfigStatus, FG-023, and the initializer double, FR-017); anything " +
                 "else needs a review and a new entry here");

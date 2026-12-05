@@ -1,0 +1,8 @@
+ReadAvailableAsync(all): getMany pa_counter/p_golden,pa_golden_a/p_golden,pa_golden_r/p_golden,pa_probe/p_golden,pa_profile/p_golden
+ReadAvailableAsync(list): getMany pa_golden_r/p_golden,pa_golden_a/p_golden
+ReadAllAvailableAsync: getMany pa_counter/p_golden,pa_golden_a/p_golden,pa_golden_b/p_golden,pa_golden_r/p_golden,pa_probe/p_golden,pa_probe_hidden/p_golden,pa_profile/p_golden
+ReadAsync(all): getMany pa_counter/p_golden,pa_golden_a/p_golden,pa_golden_r/p_golden,pa_probe/p_golden,pa_profile/p_golden
+ReadAsync(list): getMany pa_golden_a/p_golden
+ReadAllAsync: getMany pa_counter/p_golden,pa_golden_a/p_golden,pa_golden_b/p_golden,pa_golden_r/p_golden,pa_probe/p_golden,pa_probe_hidden/p_golden,pa_profile/p_golden
+ReadOneAsync: get pa_golden_b/p_golden
+ReadClientVisibleAsync: get pa_golden_a/p_golden

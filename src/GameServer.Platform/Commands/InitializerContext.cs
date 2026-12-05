@@ -71,6 +71,17 @@ internal sealed class InitializerContext : ICommandContext
         _writers[aggregateId] = _registration.Name;
     }
 
+    public AggregatePresence Presence(string aggregateId)
+    {
+        if (!Declares(aggregateId))
+        {
+            throw new AccountCreationRuleException(
+                $"Command '{Operation}' accessed aggregate '{aggregateId}' which is not declared in Touches or Reads (DAT-11).");
+        }
+
+        return _inner.Presence(aggregateId);
+    }
+
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey) => TryClaimAsync(collection, claimKey, null);
 
     public async ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes) =>

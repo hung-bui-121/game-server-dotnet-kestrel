@@ -21,7 +21,7 @@ namespace GameServer.Platform.Web.Tests;
 /// Slice 011: the host switch, run modes and exit codes (contracts/operations-cli.md §1–§2, FR-029, FR-031, FR-038, D13).
 /// Provision mode runs against a fake <see cref="IStoreProvisioner"/>; the Couchbase provisioner has its own integration tests.
 /// </summary>
-public sealed class GameServerCommandLineTests
+public sealed partial class GameServerCommandLineTests
 {
     [Fact]
     public void The_provision_switch_selects_provision_mode_and_is_removed_from_the_host_arguments()

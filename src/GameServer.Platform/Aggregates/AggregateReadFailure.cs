@@ -18,6 +18,12 @@ public enum AggregateReadFailureReason
 
     /// <summary>The wire mapper threw for the loaded state (Platform.Web).</summary>
     MapperFailed,
+
+    /// <summary>
+    /// A split target without a document (slice 026, FG-062) whose state cannot be built from its source: the source document is unreadable,
+    /// a source upgrader or the split's <c>InitialState</c> threw, a target upgrader threw on the split state, or the carried entry is damaged.
+    /// </summary>
+    SplitFailed,
 }
 
 /// <summary>
@@ -50,12 +56,15 @@ public sealed record AggregateReadFailure(
     /// <summary><c>AGGREGATE_VERSION_AHEAD</c> for <see cref="AggregateReadFailureReason.VersionAhead"/>, else <c>AGGREGATE_UNREADABLE</c>.</summary>
     public ErrorCode Code => Reason == AggregateReadFailureReason.VersionAhead ? CoreErrorCodes.AggregateVersionAhead : CoreErrorCodes.AggregateUnreadable;
 
-    /// <summary><c>version_ahead</c> | <c>upgrade_failed</c> | <c>unreadable</c> | <c>mapper_failed</c> (log and metric name).</summary>
+    /// <summary>
+    /// <c>version_ahead</c> | <c>upgrade_failed</c> | <c>unreadable</c> | <c>mapper_failed</c> | <c>split_failed</c> (log and metric name).
+    /// </summary>
     public string ReasonName => Reason switch
     {
         AggregateReadFailureReason.VersionAhead => "version_ahead",
         AggregateReadFailureReason.UpgradeFailed => "upgrade_failed",
         AggregateReadFailureReason.Unreadable => "unreadable",
+        AggregateReadFailureReason.SplitFailed => "split_failed",
         _ => "mapper_failed",
     };
 

@@ -141,6 +141,7 @@ public sealed partial class ModuleRegistry
         ValidateAccountInitializers(errors);
         errors.AddRange(options.Commands.Validate());
         errors.AddRange(options.Queries.Validate());
+        errors.AddRange(options.Aggregates.Validate());
         ValidateErrorCodes(errors);
         ValidateOutbox(errors);
         ValidateDeletion(errors);
@@ -289,6 +290,8 @@ public sealed partial class ModuleRegistry
                 $"[deployment] required aggregate '{RequiredProfileAggregate}' is not registered. " +
                 "Fix: AddModule<IdentityModule>() (DAT-09).");
         }
+
+        ValidateSplits(errors);
     }
 
     private void ValidateCommands(GameServerOptions options, List<string> errors)
@@ -433,6 +436,7 @@ public sealed partial class ModuleRegistry
         _errors = null;
         _deletionPlan = null;
         _provisionedCollections = null;
+        _splits = null;
     }
 
     private Dictionary<string, PlayerAggregateDescriptor> BuildAggregates()

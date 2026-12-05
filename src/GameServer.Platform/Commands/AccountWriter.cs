@@ -238,7 +238,10 @@ internal sealed partial class AccountWriter : IAccountWriter
         }
 
         await tx.ReplaceAsync(stored, document);
-        return new Attempt<TProfile>(updated, current.Rev + 1, Created: false, size);
+        return new Attempt<TProfile>(updated, current.Rev + 1, Created: false, size)
+        {
+            ProfileUpgraded = current.StoredSchemaVersion < descriptor.SchemaVersion,
+        };
     }
 
     /// <summary>Runs the login's mutation on <paramref name="before"/>; the document is null when the state did not change.</summary>
@@ -271,6 +274,10 @@ internal sealed partial class AccountWriter : IAccountWriter
         if (attempt.ProfileBytes is { } size)
         {
             _metrics.AggregateWritten(descriptor.AggregateId, size, size >= descriptor.WarnBytes);
+            if (attempt.ProfileUpgraded)
+            {
+                _metrics.AggregateUpgradeWritten(descriptor.AggregateId, AggregateMetricLabels.Writer);
+            }
         }
 
         if (!attempt.Created)
@@ -280,7 +287,7 @@ internal sealed partial class AccountWriter : IAccountWriter
 
         foreach (var write in attempt.Writes)
         {
-            _metrics.AggregateWritten(write.Descriptor.AggregateId, write.SizeBytes, write.SizeBytes >= write.Descriptor.WarnBytes);
+            AggregateWritePlanner.Record(_metrics, write.Planned, AggregateMetricLabels.Writer);
         }
 
         if (attempt.Receipt is { } receipt)
@@ -358,6 +365,9 @@ internal sealed partial class AccountWriter : IAccountWriter
         public int ReceiptSize { get; init; }
 
         public IReadOnlyList<CreationWrite> Writes { get; init; } = [];
+
+        /// <summary>The written profile was stored at an older schema version (<c>aggregate_upgrade_writes_total</c>, slice 026 FR-045).</summary>
+        public bool ProfileUpgraded { get; init; }
     }
 
     /// <summary>

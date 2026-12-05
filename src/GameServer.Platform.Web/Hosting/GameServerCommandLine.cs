@@ -17,15 +17,28 @@ public enum HostMode
     /// secret, maps no endpoint, starts no hosted service and binds no port.
     /// </summary>
     CheckConfig,
+
+    /// <summary>
+    /// Count the stored documents of player aggregates by envelope and exit (<c>--aggregate-census [&lt;id&gt;[,&lt;id&gt;…]]</c>, slice 026
+    /// FR-060, FR-061): read-only, maps no endpoint, starts no hosted service and binds no port.
+    /// </summary>
+    AggregateCensus,
+
+    /// <summary>
+    /// Rewrite the old documents of the listed player aggregates at the code version and exit (<c>--upgrade-aggregates &lt;id&gt;[,&lt;id&gt;…]</c>,
+    /// slice 026 FR-060, FR-062..FR-065): maps no endpoint, starts no hosted service and binds no port.
+    /// </summary>
+    UpgradeAggregates,
 }
 
 /// <summary>The host's own switches, split from the arguments given to <c>WebApplication.CreateBuilder</c>.</summary>
 /// <param name="Mode">
 /// Serve, Provision when <see cref="ProvisionSwitch"/> was given, ExportWireContract for <see cref="ExportWireContractSwitch"/>,
-/// CheckConfig for <see cref="CheckConfigSwitch"/>.
+/// CheckConfig for <see cref="CheckConfigSwitch"/>, AggregateCensus for <see cref="AggregateCensusSwitch"/>, UpgradeAggregates for
+/// <see cref="UpgradeAggregatesSwitch"/>.
 /// </param>
 /// <param name="HostArgs">Every other argument, in order (ordinary command-line configuration).</param>
-public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
+public sealed partial record GameServerCommandLine(HostMode Mode, string[] HostArgs)
 {
     public const string ProvisionSwitch = "--provision";
 
@@ -72,7 +85,8 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
     /// (none, or the next argument starts with <c>-</c>), given twice, or combined with <c>--provision</c>. The check-config switch
     /// takes the next argument as its config root when one follows that neither starts with <c>-</c> nor contains <c>=</c> (a
     /// <c>key=value</c> stays configuration); it is refused when misspelled,
-    /// given twice or combined with another mode switch (slice 021 FR-013).
+    /// given twice or combined with another mode switch (slice 021 FR-013). The aggregate maintenance switches follow the same rules
+    /// (<see cref="AggregateSwitches"/>, slice 026 FR-060).
     /// </summary>
     public static GameServerCommandLine Parse(string[] args)
     {
@@ -84,6 +98,7 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
         string? exportPath = null;
         var checkSwitches = 0;
         string? checkPath = null;
+        var aggregates = new AggregateSwitches();
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
@@ -103,6 +118,10 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
                     refused.Add($"[export] {ExportWireContractSwitch} needs the output file as the next argument. Fix: " +
                         $"{ExportWireContractSwitch} <path> ({ExportContract}).");
                 }
+            }
+            else if (aggregates.TryTake(args, ref i, refused))
+            {
+                // --aggregate-census / --upgrade-aggregates and their ids.
             }
             else if (IsSwitch(arg, CheckConfigSwitch))
             {
@@ -130,6 +149,10 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
                     refused.Add($"[check-config] '{Redacted(arg)}' is not the config check switch. Fix: write {CheckConfigSwitch}, optionally followed " +
                         $"by the config folder as the next argument ({CheckConfigContract}).");
                 }
+                else
+                {
+                    AggregateSwitches.RefuseMisspelled(arg, refused);
+                }
 
                 hostArgs.Add(arg);
             }
@@ -156,9 +179,16 @@ public sealed record GameServerCommandLine(HostMode Mode, string[] HostArgs)
             refused.Add($"[check-config] {CheckConfigSwitch} cannot be combined with {other}. Fix: run the host once per mode ({CheckConfigContract}).");
         }
 
+        var otherModes = new[] { provision ? ProvisionSwitch : null, exportSwitches > 0 ? ExportWireContractSwitch : null, checkSwitches > 0 ? CheckConfigSwitch : null };
+        aggregates.Validate(otherModes.OfType<string>().ToArray(), refused);
         if (refused.Count > 0)
         {
             throw new GameServerStartupException(refused);
+        }
+
+        if (aggregates.Build(hostArgs) is { } maintenance)
+        {
+            return maintenance;
         }
 
         if (checkSwitches > 0)
@@ -222,4 +252,19 @@ public static class HostExitCodes
 
     /// <summary>Provisioning failed or timed out; a re-run continues (idempotent).</summary>
     public const int ProvisioningFailed = 2;
+
+    /// <summary>
+    /// Bulk upgrade (slice 026, review r1 m2): the pass wrote documents, so it does not prove the upgrade complete; run it again until a pass
+    /// exits 0 (a loop <c>until exit 0</c> keeps going).
+    /// </summary>
+    public const int UpgradeIncomplete = 3;
+
+    /// <summary>Bulk upgrade: the pass wrote nothing but left documents unreadable, in conflict or skipped; fix the cause or wait, then run again.</summary>
+    public const int UpgradeDocumentsFailed = 4;
+
+    /// <summary>Census or bulk upgrade: the store failed during the pass; fix the cause and run again (idempotent).</summary>
+    public const int MaintenanceStoreFailed = 5;
+
+    /// <summary>Census or bulk upgrade: interrupted by Ctrl+C or SIGTERM between documents; run again (idempotent).</summary>
+    public const int MaintenanceInterrupted = 6;
 }

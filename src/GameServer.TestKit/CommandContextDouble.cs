@@ -454,46 +454,65 @@ public sealed partial class CommandContextDouble : ICommandContext
             return CommitPreview.Rejected;
         }
 
-        // The runner's order: code, result size, aggregate sizes (Touches order), audit, receipt size.
+        // The runner's order: code, result size, aggregate sizes (Touches order), audit, receipt size. The documents come from the
+        // runner's planner (the handler's changes with the carry of split sources); the plan freezes the double like a context call.
         var violations = new List<string?>
         {
             CommitRules.CheckCode(registration, _registry, outcome.Error),
             resultBytes is { } bytes ? CommitRules.CheckResultSize(Descriptor.Operation, bytes.Length, _commands)?.Line : null,
         };
-        var (writes, sizes) = MeasureWrites((loaded, size) => violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, loaded.Descriptor, size)));
+        var input = WriteInput(probes: true);
+        var changes = AggregateWritePlanner.Changes(input);
+        var (writes, sizes) = MeasureWrites(changes, (loaded, size) => violations.Add(CommitRules.CheckAggregateSize(Descriptor.Operation, loaded.Descriptor, size)));
         violations.Add(CommitRules.CheckAudit(Descriptor, Outbox));
 
         // The runner adds the dev_command record of a Dev command after the audit check and before the receipt (slice 021 FR-006):
         // a copy holds it, so Outbox keeps what the handler added (021 review r1 m2, r2 m2).
         IReadOnlyList<OutboxEntry> outbox = Descriptor.Profile == SecurityProfile.Dev ? [.. Outbox, DevCommandEntry()] : [.. Outbox];
         int? receiptBytes = null;
+        int Receipt(IReadOnlyList<ReceiptAggregate> receiptWrites) =>
+            MeasureReceipt(Descriptor.Operation, BodyHashPlaceholder, outcome.Error ?? CoreErrorCodes.Ok, resultBytes!, receiptWrites, outbox);
         if (resultBytes is not null)
         {
-            receiptBytes = MeasureReceipt(Descriptor.Operation, BodyHashPlaceholder, outcome.Error ?? CoreErrorCodes.Ok, resultBytes, writes, outbox);
+            receiptBytes = Receipt(writes);
             violations.Add(CommitRules.CheckReceiptSize(Descriptor.Operation, receiptBytes.Value, _commands)?.Line);
         }
 
-        return Previewed(violations, outbox, resultBytes?.Length, receiptBytes, sizes, outputLimitsChecked: resultBytes is not null);
+        // FR-040, FR-041 (FR-071): the write-backs come after every rule and never change the outcome; without the encoder there is no
+        // receipt to measure, so none is dropped for the receipt limit.
+        IReadOnlyList<RecordedWrite> writeBacks = [];
+        if (violations.TrueForAll(v => v is null))
+        {
+            var (planned, _) = AggregateWritePlanner.WithWriteBacks(
+                input,
+                changes,
+                _aggregateSettings.WriteBackUpgrades,
+                all => resultBytes is null || CommitRules.CheckReceiptSize(Descriptor.Operation, Receipt(MeasureWrites(all, (_, _) => { }).Writes), _commands) is null);
+            if (!ReferenceEquals(planned, changes))
+            {
+                (writes, sizes) = MeasureWrites(planned, (_, _) => { });
+                receiptBytes = resultBytes is null ? null : Receipt(writes);
+                writeBacks = [.. planned.Where(p => p.WriteBack).Select(p => new RecordedWrite(p.Before.Descriptor.AggregateId, p.Before.State))];
+            }
+        }
+
+        return Previewed(violations, outbox, resultBytes?.Length, receiptBytes, sizes, outputLimitsChecked: resultBytes is not null, writeBacks);
     }
 
     /// <summary>
-    /// The aggregates the runner would write (Touches order) with their receipt revision and stored document size; calls
-    /// <paramref name="check"/> with each measured size.
+    /// The receipt revision and stored document size of each planned write (Touches order); calls <paramref name="check"/> with each
+    /// measured size.
     /// </summary>
-    private (List<ReceiptAggregate> Writes, List<AggregateSizePreview> Sizes) MeasureWrites(Action<LoadedAggregate, int> check)
+    private static (List<ReceiptAggregate> Writes, List<AggregateSizePreview> Sizes) MeasureWrites(IReadOnlyList<PlannedWrite> planned, Action<LoadedAggregate, int> check)
     {
         var writes = new List<ReceiptAggregate>();
         var sizes = new List<AggregateSizePreview>();
-        foreach (var aggregateId in Descriptor.Touches)
+        foreach (var write in planned)
         {
-            if (_inner is not null && _inner.TryGetNewState(aggregateId, out var json) && CommitRules.ChangesState(_loaded![aggregateId], json))
-            {
-                var loaded = _loaded[aggregateId];
-                var size = CommitRules.AggregateDocumentBytes(loaded, json, _now);
-                check(loaded, size);
-                sizes.Add(new AggregateSizePreview(aggregateId, size, loaded.Descriptor.WarnBytes, loaded.Descriptor.HardBytes));
-                writes.Add(new ReceiptAggregate(aggregateId, loaded.Rev + 1));
-            }
+            var descriptor = write.Before.Descriptor;
+            check(write.Before, write.SizeBytes);
+            sizes.Add(new AggregateSizePreview(descriptor.AggregateId, write.SizeBytes, descriptor.WarnBytes, descriptor.HardBytes));
+            writes.Add(new ReceiptAggregate(descriptor.AggregateId, write.NewRev));
         }
 
         return (writes, sizes);
@@ -506,14 +525,15 @@ public sealed partial class CommandContextDouble : ICommandContext
         int? resultBytes,
         int? receiptBytes,
         List<AggregateSizePreview> sizes,
-        bool outputLimitsChecked)
+        bool outputLimitsChecked,
+        IReadOnlyList<RecordedWrite>? writeBacks = null)
     {
         string[] lines = [.. violations.OfType<string>()];
         var commits = lines.Length == 0;
         return new CommitPreview(
             commits,
             lines,
-            commits ? [.. _writes] : [],
+            commits ? [.. _writes, .. writeBacks ?? []] : [],
             commits ? outbox : [],
             commits ? [.. _claims] : [],
             resultBytes,
@@ -559,14 +579,8 @@ public sealed partial class CommandContextDouble : ICommandContext
             _pendingScope = null;
         }
 
-        // The runner loads Touches ∪ Reads of the effective descriptor in that order (the bound's order for a scope).
-        var loaded = new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal);
-        foreach (var aggregateId in Descriptor.Touches.Concat(Descriptor.Reads).Distinct(StringComparer.Ordinal))
-        {
-            var aggregate = _aggregates[aggregateId];
-            loaded[aggregateId] = _seeds.TryGetValue(aggregateId, out var seeded) ? Existing(aggregate, playerId, seeded.State, seeded.Rev) : Missing(aggregate, playerId);
-        }
-
+        // The runner loads Touches ∪ Reads of the effective descriptor in that order (the bound's order for a scope), with its read set.
+        var loaded = LoadAggregates(playerId);
         _loaded = loaded;
         var inner = new CommandContext(_actor, _now, _config, loaded, Descriptor, new DetachedTransaction(_seededClaims), ReceiptId, bound: _descriptor);
         if (_initializer is not null)
@@ -575,31 +589,6 @@ public sealed partial class CommandContextDouble : ICommandContext
         }
 
         return inner;
-    }
-
-    /// <summary>Like the runner's load of a missing document: the descriptor's default state at rev 0.</summary>
-    private static LoadedAggregate Missing(PlayerAggregateDescriptor aggregate, string playerId)
-    {
-        var state = aggregate.CreateDefault();
-        return new LoadedAggregate(aggregate, playerId, null, 0, aggregate.SchemaVersion, false, state, AggregateDocumentSerializer.SerializeState(state, aggregate));
-    }
-
-    /// <summary>A stored document at the seeded revision holding the canonical JSON of the seeded state.</summary>
-    private LoadedAggregate Existing(PlayerAggregateDescriptor aggregate, string playerId, object seeded, long rev)
-    {
-        var json = AggregateDocumentSerializer.SerializeState(seeded, aggregate);
-        var document = new StoredDocument(
-            AggregateDocumentSerializer.KeyFor(aggregate, playerId),
-            new JsonObject
-            {
-                ["schemaVersion"] = aggregate.SchemaVersion,
-                ["rev"] = rev,
-                ["updatedAtUtc"] = AggregateDocumentSerializer.FormatTime(_now),
-                ["state"] = JsonNode.Parse(json),
-            },
-            handle: null);
-        var state = AggregateDocumentSerializer.DeserializeState(json, aggregate);
-        return new LoadedAggregate(aggregate, playerId, document, rev, aggregate.SchemaVersion, false, state, json);
     }
 
     /// <summary>The runner's scope rule (slice 024 FR-004): the effective descriptor, or the runner's line as an exception.</summary>

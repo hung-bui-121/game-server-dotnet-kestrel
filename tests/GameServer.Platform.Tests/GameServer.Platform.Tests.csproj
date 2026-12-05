@@ -14,4 +14,8 @@
     <ProjectReference Include="..\..\src\GameServer.Modules.Identity\GameServer.Modules.Identity.csproj" />
     <ProjectReference Include="..\..\modules\Sample.Counter\Sample.Counter\Sample.Counter.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Slice 026 split fixture, shared with Platform.Web.Tests (which links every tests/Shared file). -->
+    <Compile Include="../Shared/SplitProbeModule.cs" LinkBase="Shared" />
+  </ItemGroup>
 </Project>

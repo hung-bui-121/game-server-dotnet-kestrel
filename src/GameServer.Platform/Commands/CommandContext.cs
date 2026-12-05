@@ -104,6 +104,16 @@ internal sealed class CommandContext : ICommandContext
         _newStates[aggregateId] = AggregateDocumentSerializer.SerializeState(state, loaded.Descriptor);
     }
 
+    /// <summary>
+    /// Slice 026 FR-051, FR-052: from the aggregate as loaded for this attempt (a <see cref="Set{TState}"/> does not change it); a hidden
+    /// source or a probe is not declared, so it throws the DAT-11 line like <see cref="Get{TState}"/>.
+    /// </summary>
+    public AggregatePresence Presence(string aggregateId)
+    {
+        var loaded = GetLoaded<object>(aggregateId);
+        return new AggregatePresence(loaded.Exists, loaded.Rev, loaded.FromSplit);
+    }
+
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey) => TryClaimAsync(collection, claimKey, null);
 
     public async ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes) =>

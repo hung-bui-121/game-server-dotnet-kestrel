@@ -21,7 +21,7 @@ public sealed class PlayerSnapshotReaderTests : IDisposable
     public PlayerSnapshotReaderTests()
     {
         _store = new RecordingStore(_h.Store);
-        _reader = new PlayerSnapshotReader(_h.Registry, _store, _h.Serializer);
+        _reader = new PlayerSnapshotReader(_h.Registry, _store, _h.Serializer, _h.Clock);
         foreach (var id in new[] { ReadProbeAggregates.A, ReadProbeAggregates.B, ReadProbeAggregates.C })
         {
             Seed(id, broken: false);
