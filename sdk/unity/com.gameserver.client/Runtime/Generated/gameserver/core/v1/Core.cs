@@ -3763,6 +3763,9 @@ namespace GameServer.Protocol.Core.V1 {
     /// <summary>Field number for the "payload_json" field.</summary>
     public const int PayloadJsonFieldNumber = 3;
     private string payloadJson_ = "";
+    /// <summary>
+    /// Empty on the player receipt lookup since v0.8.1 (027/BC-14); the GM receipt view carries the payload.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string PayloadJson {

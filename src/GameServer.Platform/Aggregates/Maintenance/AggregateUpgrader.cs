@@ -62,6 +62,8 @@ internal sealed class AggregateUpgrader(
                     continue;
                 }
 
+                // r3 close review m2: Ctrl+C / SIGTERM stops the pass here, between two documents' transactions, also inside a page.
+                cancellationToken.ThrowIfCancellationRequested();
                 await pacer.WaitAsync(cancellationToken);
                 Add(result, aggregate, await UpgradeAsync(aggregate, document.Key.Key));
             }
@@ -98,6 +100,11 @@ internal sealed class AggregateUpgrader(
             else if (!write.Before.Exists)
             {
                 result.AddMaterialized(write.Before.Descriptor.AggregateId);
+            }
+            else
+            {
+                // A stored split target at an older version, rewritten in its source's transaction (r3 close review n1).
+                result.AddRewritten(write.Before.Descriptor.AggregateId);
             }
         }
 

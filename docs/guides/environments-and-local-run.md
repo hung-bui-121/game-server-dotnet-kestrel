@@ -511,7 +511,8 @@ dotnet SampleHost.dll --upgrade-aggregates progress        # bắt buộc có id
   và lượt dừng exit 5 (PCR platform §17); host kiểm lúc khởi động `PageSize / MaxDocumentsPerSecond` và
   `PageSize / MaxCensusDocumentsPerSecond` ≤ 30 s, vượt → một dòng `[deployment] … Fix: …` (review r1 m1). Xung đột với traffic thật đọc lại, tối đa 3 vòng (`conflict`); player đang bị xoá, hoặc không có
   `profile` khi phải lưu target, bị bỏ qua (`skipped`); document hỏng, upgrader ném hoặc document **mới hơn** code là `unreadable`.
-  Dòng: `upgrade progress: scanned 1200; written 40; materialized guide=38; current 1160; unreadable 0; conflict 0; skipped 0`. Id là
+  Dòng: `upgrade progress: scanned 1200; written 40; materialized guide=38; rewritten none; current 1160; unreadable 0; conflict 0; skipped 0`
+  (`rewritten`: target đã lưu ở version cũ được ghi lại trong transaction của source, r3 close review n1). Id là
   split target → thêm một dòng: target chưa lưu chỉ đến từ source (`--upgrade-aggregates <source>`).
 - **Khi nào là xong.** Lượt quét là một pass không thứ tự trên dữ liệu store đã ghi xuống đĩa (Couchbase range scan đọc snapshot trên
   đĩa của mỗi vbucket): document ghi ngay trước hoặc trong lượt có thể không có trong lượt đó, và instance còn chạy code cũ vẫn ghi

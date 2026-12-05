@@ -2762,7 +2762,15 @@ A value that is not a JSON boolean (`null` included) stops the host with `'{flag
 another case stops it with `'Retired' must be written 'retired'` (the catalog would read `"Retired"`, the config rules would not).
 Flipping `clientVisible` on live data needs no migration: from the next start the economy's client state filter drops the resource from
 every payload, wherever it is stored, and the key moves to its member at the next economy write of that aggregate, without a balance
-change or a ledger record. The other way round (hidden made visible) the client sees the balance only after that write. Accounts that hold no hidden resource store and send exactly the `v0.8.0` bytes.
+change or a ledger record. The other way round (hidden made visible) the client sees the balance only after that write. Accounts that
+hold no hidden resource store exactly the `v0.8.0` state bytes and send exactly the `v0.8.0` section bytes.
+
+`wallet` and `inventory` are at `schemaVersion: 2` since `v0.8.1` (027/BC-13, r3 close review M2): version 2 may hold the hidden
+members, which a `v0.8.0` server would read past and erase at its next write. The upgrader 1 → 2 changes nothing, so a `v0.8.0`
+document reads as is and write-back (§20.1) stores it at version 2 on the next command that touches it; a `v0.8.0` instance answers
+`AGGREGATE_VERSION_AHEAD` for a version 2 document instead of dropping the hidden balances. Roll out as in §20.1 step 2: every instance
+on `v0.8.1` before any serves, never back to `v0.8.0` once one has served. After a database reset every document is simply written at
+version 2.
 A replay returns the stored result bytes, so an `iap.purchase` / `iap.deliver_parked` result committed before the flip can still name
 the now hidden grant when its request is replayed, for up to `GameServer:Commands:ReplayWindowHours` (027 review r2 n1).
 `clientVisible: false` hides the balance; the resource row itself ships with GetConfig when `resources.json` is in the manifest's
@@ -3006,7 +3014,11 @@ This example is compiled and run as written in `tests/SampleGame.Tests/GuideAggr
   `progress` stores the absent targets by write-back and drops their entries. A stored `guide` never looks at `progress` again.
   The entries count against the source's 64 KiB budget, so complete the split early (below).
 - **Rules at startup** (one line each, `… (FG-062)`): the source must be registered, bumped past `sourceSchemaVersion`, not the
-  target itself, not `profile`; no chains (a target is never a source). A source may have several targets.
+  target itself, not `profile`; no chains (a target is never a source). A source may have several targets. A source with a client
+  state filter (the economy's `wallet` and `inventory`, or a game aggregate with `AddClientStateFilter`) is refused in every host mode:
+  `[aggregate {target}] is split from '{source}', which has a client state filter: …` — the split state is built from the source's
+  whole stored state, so it would copy what the filter keeps off the client (hidden balances) into a target no filter covers (r3 close
+  review M2).
 - **Commands need no change.** A command on the target touches only the target; a command on the source touches only the source.
   `ICommandContext.Presence(id)` says whether the aggregate exists, its rev and whether its state came from the split.
 

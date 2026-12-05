@@ -39,3 +39,34 @@ Order of implementation: 025 → 026 → 027 → 028 (sequential on `improve-r3`
 
 All four specs committed `60006b6` (planners, defaults listed in each spec). Spec 028 changes 025's actorId rule
 (no actorId when an outbox entry names its own player) — apply in 028. Spec 026 names `SplitFrom` (not SeedFrom).
+
+## r3 close review (2026-12-06, over `v0.8.0..improve-r3`: 025, 026, 027)
+
+Fixed on `improve-r3` (main worktree; `../gs-028` untouched, 028 merges `improve-r3` later):
+
+| Finding | Fix | Commit |
+| --- | --- | --- |
+| M1 player receipt leaks outbox payloads (hidden `ledger` resource/delta/balanceAfter while undelivered) | `OutboxEntryView.payload_json` left empty on `GET /api/v1/player/receipts/{id}`; field kept (no proto/SDK change); GM receipt view keeps payloads; 027/BC-14 | `4a8816b` |
+| M2 hidden members added at schema 1 (v0.8.0 pod erases them past VERSION_AHEAD) | `wallet` / `inventory` → `schemaVersion: 2`, identity upgraders 1→2; IAP receipt goldens `schemaVersions` 2; pins "identical except schemaVersion"; 027/BC-13 | `e551577` |
+| M2 split interaction | split from a source with a client state filter refused at startup, every host mode (`ClientStateFilters.CheckSplitSources`) | `5f12f9d` |
+| m1 planner on every command once a split exists | `MayWriteBack` per touched aggregate; `Changes` builds the written set only for a changed source | `72afa40` |
+| m2 SIGTERM unseen inside a page | token checked per document and at the top of `AggregateUpgradePacer.WaitAsync`; exit 6, no torn transaction | `a889c88` |
+| n1 rewritten stored targets uncounted | `upgrade` line field `rewritten {target}={n}`, counted as written | `abd1e4e` |
+| n2 receipt built 3× with a write-back | fit-check receipt committed as is | `42c38f8` |
+| n3 query reads source twice, n4 scan pause | not fixed: `docs/releases/v0.8.1.md` known limitations | — |
+
+Docs: PCR platform (receipt lookup, split rule, upgrade line), PCR economy (schema 2, BC-13/14), consumer guide §19.1 / §20.2,
+environments guide §6.2, 027 draft (BC-13, BC-14, zh-pvp items 8–9, [DEFAULT]), 027 spec SC-006/FR-018, 027 tasks T099–T106,
+026 spec FR-065, `docs/releases/v0.8.1.md` (summary bullet, BC rows, zh-pvp 027-9/027-10, compatibility, decisions, limitations).
+
+**[DEFAULT] for the owner (round orchestrator, M2):** bump `wallet` / `inventory` to `schemaVersion: 2` with identity upgraders so old
+pods refuse 027 documents with `AGGREGATE_VERSION_AHEAD` and 026 write-back rewrites them lazily. Implementation choices beside it: the
+split rule is strict (refused even if the target has its own filter); M1 keeps `payload_json` in the proto and leaves it empty.
+
+zh-pvp at `ba381cc`: nothing hard-codes the wallet/inventory schemaVersion (`StoreIapPurchaseHttpTests.cs:184-189` builds via
+`BuildDocument`, writes v2 by itself); no `SplitFrom`; no `ReceiptView.Outbox` read in the server repo (check the Unity client).
+
+Verification at `42c38f8` + docs: `--no-incremental` Release build 0 warnings / 0 errors. In-memory and File
+(`GAMESERVER_TEST_STORE=File`), identical: Platform 1 082 (1 078 / 4 skipped), Platform.Web 1 236 (1 232 / 4), SampleGame 640 (633 / 7),
+Gm 353 (352 / 1), Observability 82 (82 / 0), Architecture 100 (90 / 10) — **3 493 tests, 3 467 passed, 26 skipped, 0 failed** each.
+Couchbase integration tests not run (orchestrator runs them at the end; new code touches no Couchbase path).

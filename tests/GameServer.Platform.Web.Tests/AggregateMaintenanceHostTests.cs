@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json.Nodes;
+using GameServer.Modules.Economy;
 using GameServer.Modules.Identity;
 using GameServer.Platform.LocalStore;
 using GameServer.Platform.Persistence;
@@ -98,7 +99,7 @@ public sealed class AggregateMaintenanceHostTests
             code.ShouldBe(HostExitCodes.UpgradeIncomplete, error);
             output.ShouldBe(
             [
-                "upgrade stats: scanned 2; written 2; materialized badges=1, streak=2; current 0; unreadable 0; conflict 0; skipped 0",
+                "upgrade stats: scanned 2; written 2; materialized badges=1, streak=2; rewritten none; current 0; unreadable 0; conflict 0; skipped 0",
                 "upgrade: not complete: this pass wrote 5 documents; run it again until a pass writes nothing " +
                 "(docs/guides/environments-and-local-run.md §6.2).",
             ]);
@@ -130,7 +131,7 @@ public sealed class AggregateMaintenanceHostTests
             var (code, output, error) = await RunAsync(again, HostMode.UpgradeAggregates);
 
             code.ShouldBe(HostExitCodes.Ok, error);
-            output[0].ShouldBe("upgrade stats: scanned 2; written 0; materialized none; current 2; unreadable 0; conflict 0; skipped 0");
+            output[0].ShouldBe("upgrade stats: scanned 2; written 0; materialized none; rewritten none; current 2; unreadable 0; conflict 0; skipped 0");
             output[1].ShouldStartWith("upgrade: complete: this pass wrote nothing (valid when it started after every server ran the new code");
         }
     }
@@ -148,10 +149,10 @@ public sealed class AggregateMaintenanceHostTests
         code.ShouldBe(HostExitCodes.UpgradeIncomplete, "the pass wrote a document: the next pass decides");
         output.ShouldBe(
         [
-            "upgrade stats: scanned 1; written 0; materialized none; current 0; unreadable 1; conflict 0; skipped 0",
+            "upgrade stats: scanned 1; written 0; materialized none; rewritten none; current 0; unreadable 1; conflict 0; skipped 0",
             "upgrade streak: split from 'stats': only stored streak documents are upgraded here; absent ones come from the source: run " +
             "--upgrade-aggregates stats.",
-            "upgrade streak: scanned 1; written 1; materialized none; current 0; unreadable 0; conflict 0; skipped 0",
+            "upgrade streak: scanned 1; written 1; materialized none; rewritten none; current 0; unreadable 0; conflict 0; skipped 0",
             "upgrade: not complete: this pass wrote 1 documents; run it again until a pass writes nothing (docs/guides/environments-and-local-run.md §6.2).",
         ]);
 
@@ -192,6 +193,35 @@ public sealed class AggregateMaintenanceHostTests
         {
             host.Store.Faults.Unavailable = false;
         }
+    }
+
+    /// <summary>
+    /// r3 close verify m2: the split refusal of r3 close review M2 outside serve mode. The bulk upgrade materializes split targets, so a split
+    /// of the economy's filtered <c>wallet</c> fails the reduced validation of every store host mode before the store is opened.
+    /// </summary>
+    [Theory]
+    [InlineData(HostMode.UpgradeAggregates)]
+    [InlineData(HostMode.AggregateCensus)]
+    [InlineData(HostMode.Provision)]
+    public async Task A_split_from_a_filtered_source_exits_1_with_its_line_in_every_store_host_mode(HostMode mode)
+    {
+        await using var app = TestHost.BuildApp(
+            modules: b => b.AddModule<IdentityModule>().AddModule<EconomyModule>().AddModule(new StartupValidationTests.WalletSplitModule()),
+            settings: s => s[GameServerCommandLine.AggregateIdsKey] = EconomyAggregates.Wallet,
+            testAuthentication: false);
+        var output = new StringWriter();
+        var error = new StringWriter();
+
+        var code = mode == HostMode.Provision
+            ? await ProvisioningRunner.RunAsync(app, output, error, CancellationToken.None)
+            : await AggregateMaintenanceRunner.RunAsync(app, mode, output, error, CancellationToken.None);
+
+        code.ShouldBe(HostExitCodes.InvalidConfiguration, error.ToString());
+        error.ToString().ShouldContain(
+            "[aggregate wallet_copy] is split from 'wallet', which has a client state filter: the split state would copy what that filter " +
+            "keeps off the client into 'wallet_copy', which the filter does not cover (FG-062). Fix: keep that data in 'wallet', or split " +
+            "an aggregate without a client state filter.");
+        output.ToString().ShouldBeEmpty("nothing ran");
     }
 
     /// <summary>A maintenance app (not started) on <paramref name="host"/>'s store with the fixture's modules and the given ids.</summary>

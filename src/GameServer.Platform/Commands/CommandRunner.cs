@@ -423,25 +423,35 @@ public sealed partial class CommandRunner(
         ReceiptDocument Receipt(IReadOnlyList<PlannedWrite> planned) =>
             BuildReceipt(invocation, descriptor.Operation, playerId, receiptId, resultCode, resultBytes, loaded, planned, context, now);
 
-        var receipt = Receipt(changes);
-        var receiptJson = receipt.ToJson();
-        var receiptSize = ReceiptDocument.SizeOf(receiptJson);
+        (ReceiptDocument Document, JsonObject Json, int Size) Serialized(IReadOnlyList<PlannedWrite> planned)
+        {
+            var document = Receipt(planned);
+            var json = document.ToJson();
+            return (document, json, ReceiptDocument.SizeOf(json));
+        }
+
+        var (receipt, receiptJson, receiptSize) = Serialized(changes);
         if (CommitRules.CheckReceiptSize(descriptor.Operation, receiptSize, options.Commands) is { } receiptTooLarge)
         {
             throw new CommandRejectedException(receiptTooLarge);
         }
 
-        // FR-040, FR-041: write-backs come after every business rule and never change the outcome.
+        // FR-040, FR-041: write-backs come after every business rule and never change the outcome. The planner returns either the
+        // changes or the set it last checked with receiptFits: that check's receipt is committed as is, not built again (r3 close review n2).
+        IReadOnlyList<PlannedWrite>? checkedSet = null;
+        (ReceiptDocument Document, JsonObject Json, int Size) checkedReceipt = default;
         var (writes, skipped) = AggregateWritePlanner.WithWriteBacks(
             input,
             changes,
             options.Aggregates.WriteBackUpgrades,
-            planned => CommitRules.CheckReceiptSize(descriptor.Operation, ReceiptDocument.SizeOf(Receipt(planned).ToJson()), options.Commands) is null);
+            planned =>
+            {
+                (checkedSet, checkedReceipt) = (planned, Serialized(planned));
+                return CommitRules.CheckReceiptSize(descriptor.Operation, checkedReceipt.Size, options.Commands) is null;
+            });
         if (!ReferenceEquals(writes, changes))
         {
-            receipt = Receipt(writes);
-            receiptJson = receipt.ToJson();
-            receiptSize = ReceiptDocument.SizeOf(receiptJson);
+            (receipt, receiptJson, receiptSize) = ReferenceEquals(writes, checkedSet) ? checkedReceipt : Serialized(writes);
         }
 
         foreach (var write in writes)

@@ -438,5 +438,8 @@ public static class GameServerApplicationExtensions
             // host's own catalog registration that throws is not marked unavailable); the start fails anyway.
             errors.AddRange(services.GetRequiredService<ClientStateFilters>().Check(registry.Aggregates, createFilters: !configFailed));
         }
+
+        // r3 close review M2: whatever is mapped, a split must not copy what a client state filter hides (a write materializes it).
+        errors.AddRange(services.GetRequiredService<ClientStateFilters>().CheckSplitSources(registry.Aggregates));
     }
 }

@@ -155,7 +155,7 @@ internal static class AggregateMaintenanceRunner
             await output.WriteLineAsync(result.ToLine());
         }
 
-        var written = results.Sum(r => r.Written + r.Materialized.Values.Sum());
+        var written = results.Sum(r => r.DocumentsWritten);
         var failed = results.Sum(r => r.Unreadable + r.Conflict + r.Skipped);
         await output.WriteLineAsync(
             written > 0

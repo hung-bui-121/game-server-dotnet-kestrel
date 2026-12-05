@@ -12,14 +12,18 @@ uncommitted DG-488 work that touches none of the files below except `StoreIapPur
 no direct `wallet` write, no ledger line, clamped at its cap), FG-017 visibility and floor (`"clientVisible": false` resources never
 reach the client; penalties take what is there with `DebitUpTo`, the floor stays 0; the audit part of FG-017 was done by 019 / DG-396),
 FG-056 (a resource is taken out of the game with `"retired": true`: grants refused, balances debitable by a command or GM, then the row
-is deleted). **Breaking:** 027/BC-1 to BC-12 (table below; BC-9..BC-12 from review r1); an account that holds no hidden resource stores and sends the `v0.8.0` bytes.
+is deleted). **Breaking:** 027/BC-1 to BC-14 (table below; BC-9..BC-12 from review r1, BC-13..BC-14 from the r3 close review); an
+account that holds no hidden resource stores the `v0.8.0` state bytes (at `schemaVersion: 2`, BC-13) and sends the `v0.8.0` section
+bytes.
 
 **Unchanged:** proto (`economy.proto`; `iap.proto` changes one comment, review r2 n2), the generated SDK code (except that comment
 in `Iap.cs`) and the Unity package (`GameServerFrameworkVersion` bumps at round close),
 the `ledger` v1 fields (no new field; an unledgered resource just has no record), `payment`, receipts (no new field;
-golden receipts and read keys of 016/024 green unchanged), collections and `--provision` (nothing new), command descriptors (no new
-Touch: a counter lives in the aggregate of what it counts), `wallet` / `inventory` schema 1 and `StateFormat.Compact` (no upgrader),
-the floor (0), `Fits` for visible, unretired resources. The economy module descriptor version is `0.3.0` (informational).
+golden receipts and read keys of 016/024 green; r3 close review M2: the IAP receipt goldens now record `schemaVersions` `wallet: 2,
+inventory: 2`, nothing else changed), collections and `--provision` (nothing new), command descriptors (no new
+Touch: a counter lives in the aggregate of what it counts), `StateFormat.Compact`, the floor (0), `Fits` for visible, unretired
+resources. **Changed by the r3 close review:** `wallet` / `inventory` schema 1 → 2 with an identity upgrader (M2, BC-13); the
+player receipt lookup sends no outbox payload (M1, BC-14). The economy module descriptor version is `0.3.0` (informational).
 
 ## Implementation
 
@@ -54,8 +58,8 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 - The sample battle handler tests are a new `EndBattleEconomyFlagsTests.cs` (the existing `BattleTests.cs` is HTTP-only); the HTTP
   scenarios (T051) live in `tests/GameServer.Gm.Tests/EconomyFlagsHttpTests.cs` because the GM client helpers are in that project
   (`GmTestHost.StartAsync` gained a `storeKind` parameter).
-- The consumer guide section is **§19**, not §18: slice 025 already added §18 ("Stores and analytics for jobs"). If 026 also adds a
-  §19, round close renumbers one of them.
+- The consumer guide section is **§19**, not §18: slice 025 already added §18 ("Stores and analytics for jobs"). 026's section
+  became §20 at its merge (`ccdb850`).
 - Couchbase V-CB21 compares JSON-equal + length instead of exact text (Couchbase reorders object keys on its side).
 - `docs/guides/analytics.md` (not in the T063 list) said every resource change has a ledger record and the ledger sums to the balance;
   both now name `"ledger": false` resources as the exception.
@@ -75,8 +79,15 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 ## Hidden resources (FR-010..FR-018)
 
 - `WalletState.HiddenBalances` / `InventoryState.HiddenItems` (nullable, null when empty) hold the `clientVisible: false` resources;
-  compact storage writes no null member, so accounts without hidden resources are byte-identical to `v0.8.0` (pins T002, Couchbase
-  V-CB21).
+  compact storage writes no null member, so accounts without hidden resources store the `v0.8.0` state bytes (pins T002, Couchbase
+  V-CB21); the document differs only in `schemaVersion` (r3 close review M2).
+- Schema version 2 (r3 close review M2, BC-13): `EconomyAggregates.SchemaVersion = 2`, upgrader 1 → 2 is the identity. Without the
+  bump a `v0.8.0` pod (System.Text.Json ignores unknown members) loaded a 027 wallet as current and its next write erased
+  `hiddenBalances` silently, past the `AGGREGATE_VERSION_AHEAD` guard; now it answers `AGGREGATE_VERSION_AHEAD`. 026 write-back stores
+  old documents at version 2 lazily; `--upgrade-aggregates wallet,inventory` does the rest. With version 2 a `SplitFrom` of `wallet`
+  / `inventory` at `sourceSchemaVersion: 1` would pass the split rules and copy the hidden members into a target no client state
+  filter covers: a split from any source with a client state filter is refused at startup in every host mode (PCR platform §6,
+  consumer guide §20.2).
 - Read with `WalletState.BalanceOf` / `InventoryState.QuantityOf` / `EconomyOperations.Balance` (both members, checked).
 - Every write through `EconomyOperations` places the changed resource by its flag and normalizes the aggregate: a key in the wrong
   member moves (merged, checked; an overflow throws naming the resource), an empty hidden member becomes null. No balance change, no
@@ -153,6 +164,8 @@ retired `gold_earned`. The SampleHost config version changes; `tests/Shared/conf
 | 027/BC-10 | An `iap.json` grant of a `"ledger": false` resource fails the start | configs selling an unledgered resource | `[module iap] config iap.json at … has "ledger": false …`, exit 1 | sell a ledgered resource |
 | 027/BC-11 | `iap.purchase` / `iap.deliver_parked` results and section `iap` leave out grants of hidden resources | clients or tests reading those grants | the grant is absent | read the wallet / inventory server-side; show nothing for hidden resources |
 | 027/BC-12 | `QueryRunner` constructor gains a `ClientStateFilters` parameter | code constructing `QueryRunner` by hand (DI builds it) | compile error | resolve it from DI, or pass `ClientStateFilters.None` |
+| 027/BC-13 | `wallet` / `inventory` are stored at `schemaVersion: 2` (identity upgrader 1 → 2; r3 close review M2) | rolling deploys and rollbacks between `v0.8.0` and `v0.8.1`; tests pinning a wallet / inventory document's `schemaVersion` or a receipt's `schemaVersions` | a `v0.8.0` instance answers `AGGREGATE_VERSION_AHEAD` (503, retried) for a version 2 document; pins read 2 | deploy every instance before serving (consumer guide §20.1), never roll back to `v0.8.0` once `v0.8.1` served; update pins to 2 |
+| 027/BC-14 | The player receipt lookup `GET /api/v1/player/receipts/{id}` leaves `OutboxEntryView.payload_json` empty (r3 close review M1) | clients reading outbox payloads from the player receipt (the Unity SDK never does) | `payload_json` is `""` (entry id and kind still sent) | read payloads from the GM receipt view (`GET /gm/v1/receipts/{id}`) |
 
 Additive (no break): `ResourceDefinition.ClientVisible` / `Ledger` / `Retired`, `ConfigJson.OptionalBoolean`,
 `ResourceReferences.IsRetired`, `WalletState.HiddenBalances` / `BalanceOf`, `InventoryState.HiddenItems` / `QuantityOf`,
@@ -190,7 +203,15 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 7. **Other uses.** A game config rule that checks a grant line passes `retiredFix` to `ResourceReferences.CheckLine`; a client or
    GM tool that switches on economy codes handles `RESOURCE_RETIRED`; tests that pin `economy.resource_options` labels or the wire
    catalog export refresh them (BC-7, BC-8).
-8. **Friction log.** FG-049, FG-017, FG-056 → `fixed-in-v0.8.1` → `workaround-removed` after items 1–6.
+8. **BC-13 (schema 2)** nothing in the game hard-codes the `wallet` / `inventory` schemaVersion at `ba381cc` (grep `schemaVersion`,
+   `pa_wallet`, `pa_inventory`, `WalletDescriptor`, `InventoryDescriptor` in `src/` and `tests/`). The only stored-document helper,
+   `tests/ZhPvp.Tests/Game/StoreIapPurchaseHttpTests.cs:184-189` (`PutInventoryAsync`), builds the envelope with
+   `AggregateDocumentSerializer.BuildDocument` from the descriptor, so it writes version 2 by itself (its instance call becomes the
+   static one anyway, 019/BC-7). After the DB reset every document
+   is written at version 2; do not roll a pod back to `v0.8.0` once `v0.8.1` served (it answers `AGGREGATE_VERSION_AHEAD`).
+9. **BC-14 (receipt payload)** the server repo reads no `ReceiptView.Outbox` / `PayloadJson` at `ba381cc`; check the Unity client
+   (outside this repo) for `OutboxEntryView.PayloadJson` reads — the value is now empty.
+10. **Friction log.** FG-049, FG-017, FG-056 → `fixed-in-v0.8.1` → `workaround-removed` after items 1–6.
 
 ## Decisions taken without the owner ([DEFAULT])
 
@@ -215,6 +236,12 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 - Review r1 M2(c): `cheat.grant` keeps returning the hidden `BalanceAfter` (Development/Test tool).
 - Review r2 m1: client state filters are created at startup (no longer on the first payload); a filter of an unknown id, a wrong state
   type or a throwing factory stops the host instead of failing responses.
+- **r3 close review M2 (round orchestrator, for the owner):** `wallet` / `inventory` bumped to `schemaVersion: 2` with identity
+  upgraders 1 → 2 so `v0.8.0` pods refuse 027 documents with `AGGREGATE_VERSION_AHEAD` and 026 write-back rewrites them lazily
+  (alternatives not taken: no bump, documenting "no rollback"; a new envelope flag). A split from a source with a client state filter
+  is refused in every host mode (strict: also when the target has its own filter).
+- r3 close review M1: the player receipt lookup keeps `OutboxEntryView` and its `payload_json` field (no proto / SDK change) and leaves
+  it empty, rather than removing the field.
 
 ## Verification
 

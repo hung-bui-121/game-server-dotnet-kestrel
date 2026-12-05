@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using GameServer.Actors;
 using GameServer.Aggregates;
 using GameServer.Modules;
+using GameServer.Modules.Economy;
 using GameServer.Modules.Identity;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Outbox;
 using GameServer.Platform.Web.Commands;
 using GameServer.Platform.Web.Routing;
@@ -172,6 +174,71 @@ public sealed class StartupValidationTests
         ex.Message.ShouldContain(
             "[module bad-split] aggregate 'bad_target' split from 'nowhere' names a source that is not registered. " +
             "Fix: register the source aggregate or correct SplitFrom.SourceAggregateId (FG-062).");
+    }
+
+    /// <summary>
+    /// r3 close review M2: with <c>wallet</c> at version 2 a split from its version 1 passes the split rules, but its state would copy the
+    /// hidden balances into a target the economy's client state filter does not cover: refused.
+    /// </summary>
+    [Fact]
+    public async Task Split_from_the_wallet_fails_because_the_wallet_has_a_client_state_filter()
+    {
+        var ex = await StartupFails(modules: b => b.AddModule<IdentityModule>().AddModule<EconomyModule>().AddModule(new WalletSplitModule()));
+
+        ex.Message.ShouldContain(
+            "[aggregate wallet_copy] is split from 'wallet', which has a client state filter: the split state would copy what that filter " +
+            "keeps off the client into 'wallet_copy', which the filter does not cover (FG-062). Fix: keep that data in 'wallet', or split " +
+            "an aggregate without a client state filter.");
+        ex.Message.ShouldNotContain("split from 'wallet' has SourceSchemaVersion", Case.Sensitive, "the split rules alone accept it");
+    }
+
+    /// <summary>The same rule for a game's own filter; a split of an unfiltered aggregate gives no line.</summary>
+    [Fact]
+    public void Split_source_check_names_only_targets_of_a_filtered_source()
+    {
+        var filters = new ClientStateFilters(() => [new ClientStateFilter<CounterState>("counter", s => s)]);
+        var aggregates = new Dictionary<string, PlayerAggregateDescriptor>(StringComparer.Ordinal)
+        {
+            ["counter"] = new PlayerAggregateDescriptor<CounterState>("counter", 2, true, () => new CounterState()),
+            ["plain"] = new PlayerAggregateDescriptor<CounterState>("plain", 2, false, () => new CounterState()),
+            ["from_counter"] = new PlayerAggregateDescriptor<CounterState>("from_counter", 1, false, () => new CounterState())
+            {
+                SplitFrom = new AggregateSplit("counter", 1, state => state),
+            },
+            ["from_plain"] = new PlayerAggregateDescriptor<CounterState>("from_plain", 1, false, () => new CounterState())
+            {
+                SplitFrom = new AggregateSplit("plain", 1, state => state),
+            },
+        };
+
+        var lines = filters.CheckSplitSources(aggregates);
+
+        lines.ShouldHaveSingleItem().ShouldStartWith("[aggregate from_counter] is split from 'counter', which has a client state filter");
+    }
+
+    /// <summary>
+    /// r3 close verify n1: a registration that cannot be resolved does not skip the split rule silently (a store host mode runs no
+    /// <see cref="ClientStateFilters.Check"/> that would report it); a host without a split needs no registration.
+    /// </summary>
+    [Fact]
+    public void Split_source_check_says_the_rule_could_not_be_checked_when_a_registration_fails()
+    {
+        var filters = new ClientStateFilters(() => throw new InvalidOperationException("filter registration boom."));
+        var plain = new PlayerAggregateDescriptor<CounterState>("plain", 2, false, () => new CounterState());
+        var split = new PlayerAggregateDescriptor<CounterState>("from_plain", 1, false, () => new CounterState())
+        {
+            SplitFrom = new AggregateSplit("plain", 1, state => state),
+        };
+        var withSplit = new Dictionary<string, PlayerAggregateDescriptor>(StringComparer.Ordinal) { ["plain"] = plain, ["from_plain"] = split };
+        var withoutSplit = new Dictionary<string, PlayerAggregateDescriptor>(StringComparer.Ordinal) { ["plain"] = plain };
+
+        var lines = filters.CheckSplitSources(withSplit);
+
+        lines.ShouldHaveSingleItem().ShouldBe(
+            "[client state filters] the split rule (FG-062: no split from an aggregate with a client state filter) could not be checked: an " +
+            "IClientStateFilter registration could not be resolved: InvalidOperationException: filter registration boom. Fix: correct that " +
+            "registration, or register the filter with AddClientStateFilter<TState>, whose registration resolves without game config or a catalog.");
+        filters.CheckSplitSources(withoutSplit).ShouldBeEmpty();
     }
 
     /// <summary>Slice 019 FR-032: in the aggregated startup report with the other registration lines.</summary>
@@ -472,6 +539,27 @@ public sealed class StartupValidationTests
                 new PlayerAggregateDescriptor<CounterState>("bad_target", 1, false, () => new CounterState())
                 {
                     SplitFrom = new AggregateSplit("nowhere", 1, state => state),
+                },
+            ],
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+        }
+    }
+
+    /// <summary>Also run by <see cref="AggregateMaintenanceHostTests"/> in the store host modes (r3 close verify m2).</summary>
+    internal sealed class WalletSplitModule : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "wallet-split",
+            DependsOn = [EconomyModuleDefinition.ModuleName],
+            Aggregates =
+            [
+                new PlayerAggregateDescriptor<WalletState>("wallet_copy", 1, false, () => new WalletState())
+                {
+                    SplitFrom = new AggregateSplit(EconomyAggregates.Wallet, 1, state => state),
                 },
             ],
         };

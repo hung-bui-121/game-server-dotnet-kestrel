@@ -398,6 +398,37 @@ Fixed in the `027-economy` worktree. Every finding has a task.
   (1 187 tests: 1 183 passed / 4 skipped / 0 failed each) and `SampleGame.Tests` (627: 620 / 7 / 0 each); full suite at `31bd07b`
   4 092 tests: in-memory 3 937 passed / 155 skipped / 0 failed; File 3 937 / 155 / 0 (+4 tests over T093).
 
+## r3 close review (round close, over `v0.8.0..improve-r3` — 2026-12-06)
+
+Fixed on `improve-r3` (main worktree). Findings on 026 are listed here too, the round's last slice draft. n3 and n4 are not fixed:
+`docs/releases/v0.8.1.md` "Known limitations and follow-ups".
+
+- [x] T099 **M1** the player receipt lookup (`platform.receipt`) leaks hidden resources through outbox payloads. — `CoreEndpoints` sends
+  `OutboxEntryView` with `entry_id` and `kind` only (`payload_json` empty; field kept: no proto, SDK or OpenAPI change; the Unity SDK
+  never reads `Outbox`); the GM receipt view keeps the stored payloads. Test
+  `EconomyHiddenSectionTests.The_player_receipt_of_a_pending_hidden_grant_carries_no_outbox_payload` (in-memory and File; fails without
+  the fix, checked). 027/BC-14. Commit `4a8816b`.
+- [x] T100 **M2** `wallet` / `inventory` at `schemaVersion: 2` with identity upgraders 1 → 2 ([DEFAULT], round orchestrator). —
+  `EconomyAggregates.SchemaVersion`; IAP receipt goldens record `schemaVersions` 2 (only change); `EconomyStatePinTests`: v0.8.0
+  document reads through the upgrader and is rewritten identical except `schemaVersion`; a v0.8.0 registration refuses a version 2
+  document with `VERSION_AHEAD`. SC-006 / FR-018 reworded. 027/BC-13. Commit `e551577`.
+- [x] T101 **M2 (split)** a split from a source with a client state filter is refused at startup in every host mode —
+  `ClientStateFilters.CheckSplitSources`, run by `ValidateServices` (outside `MapPlayerApi`) and `ProvisioningRunner.ValidateAsync`
+  (provision, census, bulk upgrade). Tests `StartupValidationTests.Split_from_the_wallet_fails_because_the_wallet_has_a_client_state_filter`,
+  `Split_source_check_names_only_targets_of_a_filtered_source`. Commit `5f12f9d`.
+- [x] T102 **m1** (026) `AggregateWritePlanner.MayWriteBack` looks at the Touches only (older version, split-materialized absent target,
+  split source); `Changes` builds the written set only when it changes a source. Test
+  `NoSplitAllocationTests.Write_backs_of_a_command_touching_no_split_aggregate_in_a_game_with_a_split_allocate_nothing`. Commit `72afa40`.
+- [x] T103 **m2** (026) the bulk upgrade checks the token before each document and the pacer at the top of `WaitAsync`. Tests
+  `AggregateUpgraderTests.A_cancellation_inside_a_page_stops_before_the_next_document_and_tears_no_transaction`,
+  `The_pacer_sees_a_cancelled_token_even_when_no_wait_is_due` (both fail without the fix, checked). Commit `a889c88`.
+- [x] T104 **n1** (026) `upgrade` line field `rewritten {target}={n}`; `DocumentsWritten` feeds `WroteNothing` and the runner's count.
+  Test `A_stored_target_rewritten_during_the_source_pass_is_counted_and_the_pass_is_not_complete`; line docs (PCR platform §17,
+  environments guide §6.2, 026 FR-065). Commit `abd1e4e`.
+- [x] T105 **n2** (026) `CommandRunner` commits the receipt built by the write-back fit check (built twice, not three times). Commit
+  `42c38f8`.
+- [x] T106 Verification: see `AgentMemories/features/improve-r3/00_summary.md` "r3 close review".
+
 ## Dependency summary
 
 Phase 0 → 1 → 2 → 3 → 4 → 5 → 7; phase 6 after checkpoint 4, parallel with 5. Inside phase 3: T033's error constant first, then T030,

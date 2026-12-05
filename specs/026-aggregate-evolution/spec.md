@@ -274,9 +274,12 @@ initialState: v3 => …)`. Handlers then use `guide` / `matching` like any aggre
   a materializing transaction rewrites the player's profile document unchanged (creation-anchor pattern, `PlayerAggregateWriter.cs:135-145`)
   and skips a player with an `account_deletions` record or no profile (`skipped`). Rate `GameServer:Aggregates:Maintenance:
   MaxDocumentsPerSecond` (default 100, 1..10000).
-- **FR-065** Upgrade output: one line per aggregate `upgrade {id}: scanned {n}; written {w}; materialized {target}={m}[, …]; current {c};
-  unreadable {u}; conflict {k}; skipped {s}`; exit 0 when `unreadable + conflict + skipped = 0`, else 1. Idempotent (a re-run writes only what
-  is still old).
+- **FR-065** Upgrade output: one line per aggregate `upgrade {id}: scanned {n}; written {w}; materialized {target}={m}[, …]; rewritten {target}={r}[, …] (r3 close review n1); current {c};
+  unreadable {u}; conflict {k}; skipped {s}`. Exit codes (`HostExitCodes`, review r1 m2; r3 close verify n3 corrects "0 when
+  `unreadable + conflict + skipped = 0`, else 1"): 0 complete (the pass wrote nothing and left no document `unreadable`, in `conflict` or
+  `skipped`); 1 invalid configuration or an unknown id; 3 the pass wrote documents, run it again; 4 the pass wrote nothing but left documents
+  unreadable, in conflict or skipped; 5 the store failed; 6 interrupted (Ctrl+C or SIGTERM). PCR platform §17, consumer guide §20.1.
+  Idempotent (a re-run writes only what is still old).
 - **FR-066** Dependency: the exact scan API is 025's; T001 pins its merged name/signature. If 025 is not merged, phase 6 waits (nothing else
   in 026 depends on it).
 - **FR-067** Removal rule (documented, PCR §6 and consumer guide): remove `SplitFrom` and the source's old upgraders only after a census shows
