@@ -83,9 +83,16 @@ internal static class AggregateWritePlanner
             return [];
         }
 
-        IReadOnlySet<string> written = input.Splits.IsEmpty
-            ? NothingWritten
-            : changed.Select(c => c.Before.Descriptor.AggregateId).ToHashSet(StringComparer.Ordinal);
+        // Only a changed source's carry reads the written set (r3 close review m1: not built for a command that changes no source).
+        var changesSource = false;
+        for (var i = 0; i < changed.Count && !changesSource; i++)
+        {
+            changesSource = IsSource(input, changed[i].Before);
+        }
+
+        IReadOnlySet<string> written = changesSource
+            ? changed.Select(c => c.Before.Descriptor.AggregateId).ToHashSet(StringComparer.Ordinal)
+            : NothingWritten;
         var writes = new PlannedWrite[changed.Count];
         for (var i = 0; i < writes.Length; i++)
         {
@@ -273,20 +280,20 @@ internal static class AggregateWritePlanner
         input.Splits.TargetsOf(aggregate.Descriptor.AggregateId).Count > 0;
 
     /// <summary>
-    /// 026 review r1 m4: false when no write-back is possible, before any set is built — a game without a split whose touched documents are
-    /// all at the code version (every command of such a game once its documents are upgraded).
+    /// 026 review r1 m4, r3 close review m1: false when no write-back is possible, before any set is built. <see cref="Plan"/> adds a write
+    /// only for a Touch stored at an older version, an absent split target whose state came from its source, or a split source whose carried
+    /// entries change (a source rebuilt with more written targets matters only next to such a write). A command whose Touches are none of
+    /// these — every command of a game without a split once its documents are upgraded, and every command touching no split aggregate in a
+    /// game with one — returns the changes as they are.
     /// </summary>
     private static bool MayWriteBack(AggregateWriteInput input)
     {
-        if (!input.Splits.IsEmpty)
-        {
-            return true;
-        }
-
         for (var i = 0; i < input.Touches.Count; i++)
         {
             var loaded = input.Loaded[input.Touches[i]];
-            if (loaded.Exists && loaded.StoredSchemaVersion < loaded.Descriptor.SchemaVersion)
+            if ((loaded.Exists && loaded.StoredSchemaVersion < loaded.Descriptor.SchemaVersion)
+                || (!loaded.Exists && loaded.FromSplit)
+                || IsSource(input, loaded))
             {
                 return true;
             }

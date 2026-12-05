@@ -3,6 +3,7 @@ using GameServer.Platform.Aggregates;
 using GameServer.Platform.Commands;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Tests.Infrastructure;
+using GameServer.Tests.Shared;
 using Sample.Counter;
 using Shouldly;
 
@@ -28,7 +29,31 @@ public sealed class NoSplitAllocationTests(ITestOutputHelper output) : IDisposab
     public async Task Write_backs_of_a_no_split_command_on_current_documents_allocate_nothing_and_return_the_changes()
     {
         (await _h.RunAsync(IncrementHandler.Operation, new IncrementCommand(1, null))).Code.ShouldBe(CoreErrorCodes.Ok);
-        var input = CounterInput();
+        var input = CounterInput(_h);
+        var changes = AggregateWritePlanner.Changes(input);
+        Func<IReadOnlyList<PlannedWrite>, bool> fits = _ => true;
+        AggregateWritePlanner.WithWriteBacks(input, changes, enabled: true, fits);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var (writes, skipped) = AggregateWritePlanner.WithWriteBacks(input, changes, enabled: true, fits);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        writes.ShouldBeSameAs(changes);
+        skipped.ShouldBeEmpty();
+        allocated.ShouldBe(0);
+    }
+
+    /// <summary>
+    /// r3 close review m1: in a game with a split, a command whose Touches are neither split sources nor targets (nor older documents)
+    /// skips the write-back planning too (it ran for every command once any <c>SplitFrom</c> existed: +1.8 KB per command).
+    /// </summary>
+    [Fact]
+    public async Task Write_backs_of_a_command_touching_no_split_aggregate_in_a_game_with_a_split_allocate_nothing()
+    {
+        using var h = new RunnerHarness(null, new DescriptorModule(SplitProbe.Describe()));
+        h.Registry.Splits.IsEmpty.ShouldBeFalse();
+        (await h.RunAsync(IncrementHandler.Operation, new IncrementCommand(1, null))).Code.ShouldBe(CoreErrorCodes.Ok);
+        var input = CounterInput(h);
         var changes = AggregateWritePlanner.Changes(input);
         Func<IReadOnlyList<PlannedWrite>, bool> fits = _ => true;
         AggregateWritePlanner.WithWriteBacks(input, changes, enabled: true, fits);
@@ -64,7 +89,7 @@ public sealed class NoSplitAllocationTests(ITestOutputHelper output) : IDisposab
             await _h.RunAsync(IncrementHandler.Operation, new IncrementCommand(1, null));
         }
 
-        var input = CounterInput();
+        var input = CounterInput(_h);
         var plannerBefore = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < MeasuredRuns; i++)
         {
@@ -87,19 +112,19 @@ public sealed class NoSplitAllocationTests(ITestOutputHelper output) : IDisposab
     }
 
     /// <summary>The planner input of an increment that changes the stored counter (current version, no split).</summary>
-    private AggregateWriteInput CounterInput()
+    private static AggregateWriteInput CounterInput(RunnerHarness harness)
     {
-        var descriptor = _h.Registry.GetAggregate("counter");
-        var document = _h.Store.GetAsync(new DocumentKey("pa_counter", "p1"), CancellationToken.None).GetAwaiter().GetResult();
-        var loaded = _h.Serializer.Load(descriptor, "p1", document);
+        var descriptor = harness.Registry.GetAggregate("counter");
+        var document = harness.Store.GetAsync(new DocumentKey("pa_counter", "p1"), CancellationToken.None).GetAwaiter().GetResult();
+        var loaded = harness.Serializer.Load(descriptor, "p1", document);
         var next = AggregateDocumentSerializer.SerializeState(new CounterState { Value = ((CounterState)loaded.State).Value + 1 }, descriptor);
         return new AggregateWriteInput(
             ["counter"],
             new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal) { ["counter"] = loaded },
             new Dictionary<string, bool>(StringComparer.Ordinal),
             _ => next,
-            _h.Registry.Splits,
-            _h.Serializer,
-            _h.Clock.UtcNow);
+            harness.Registry.Splits,
+            harness.Serializer,
+            harness.Clock.UtcNow);
     }
 }
