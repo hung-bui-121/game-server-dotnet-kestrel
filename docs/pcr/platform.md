@@ -2606,7 +2606,8 @@ caller" với "player thứ ba"). Cùng luật collection như `ClaimAsync`, hai
   `AnalyticsOutbox`).
 - Carrier: document dạng receipt, id `ReceiptIds.Compute("adapter", playerId, operation, batchId)` (cùng batch id = cùng carrier, chèn
   chỉ khi chưa có: idempotent), `actorType = System`, `resultCode = OK`, không result, không aggregate, `outboxPending = true`, entry id
-  `<receiptId>:<n>`. Luật (vi phạm → `InvalidOperationException` trước mọi ghi): `operation` dạng `<module>.<name>` và không phải command
+  `<receiptId>:<n>`. `playerId` phải là player id (`^[A-Za-z0-9_-]{1,64}$`, khác → `ArgumentException` ở constructor của batch; review
+  r1 m7). Luật (vi phạm → `InvalidOperationException` trước mọi ghi): `operation` dạng `<module>.<name>` và không phải command
   đã đăng ký; 1..16 entry; kind đã đăng ký với relay; kích thước ≤ `ReceiptMaxBytes` (mục 22); `forPlayerId` chỉ là player của batch.
 - Purge và hết hạn xử lý carrier như receipt của `playerId` (slice 019). Chọn: command trước; ngoài command mà cần bền thì
   `AdapterOutbox`; `IAnalyticsEmitter.TryEmit` vẫn best effort (analytics guide, consumer guide §21.4).

@@ -167,6 +167,22 @@ public sealed class AdapterOutboxTests
         payload["fields"]!.ToJsonString().ShouldBe("{\"a\":1}", "the analytics field rules apply (nulls omitted)");
     }
 
+    /// <summary>Review r1 m7: the batch player is a player id (the GM route rule), checked when the batch is built.</summary>
+    [Theory]
+    [InlineData("p 1")]
+    [InlineData("p/1")]
+    [InlineData("p:1")]
+    [InlineData("é")]
+    public void A_batch_player_that_is_not_a_player_id_throws_an_argument_exception(string playerId)
+    {
+        var ex = Should.Throw<ArgumentException>(() => new AdapterOutboxBatch(playerId, Operation, "b8"));
+
+        ex.ParamName.ShouldBe("playerId");
+        ex.Message.ShouldContain("is not a player id");
+        new AdapterOutboxBatch(new string('p', 64), Operation, "b8").PlayerId.Length.ShouldBe(64);
+        Should.Throw<ArgumentException>(() => new AdapterOutboxBatch(new string('p', 65), Operation, "b8"));
+    }
+
     [Fact]
     public async Task A_relay_failure_is_left_to_the_sweeper_and_never_thrown()
     {

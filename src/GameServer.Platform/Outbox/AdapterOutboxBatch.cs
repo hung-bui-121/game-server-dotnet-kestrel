@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Analytics;
+using GameServer.Platform.Commands;
 
 namespace GameServer.Platform.Outbox;
 
@@ -13,7 +14,10 @@ public sealed class AdapterOutboxBatch
 {
     private readonly List<PendingEntry> _entries = [];
 
-    /// <param name="playerId">The player every entry is about; the carrier is purged with this player.</param>
+    /// <param name="playerId">
+    /// The player every entry is about (a player id, <c>^[A-Za-z0-9_-]{1,64}$</c>; anything else throws <see cref="ArgumentException"/>);
+    /// the carrier is purged with this player.
+    /// </param>
     /// <param name="operation">
     /// <c>&lt;module&gt;.&lt;name&gt;</c> of the adapter's action, not a registered command; the analytics records carry it as <c>operation</c>.
     /// </param>
@@ -26,6 +30,15 @@ public sealed class AdapterOutboxBatch
         ArgumentException.ThrowIfNullOrWhiteSpace(playerId);
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);
         ArgumentException.ThrowIfNullOrWhiteSpace(batchId);
+        if (!CounterpartyIds.IsPlayerId(playerId))
+        {
+            // Review r1 m7: the carrier's playerId drives delivery, purge and analytics userID; a malformed id would orphan it.
+            throw new ArgumentException(
+                $"Adapter outbox batch '{operation}' names '{playerId}' as its player, which is not a player id (^[A-Za-z0-9_-]{{1,64}}$). " +
+                "Fix: pass the id of the player the entries are about (slice 028 FR-061).",
+                nameof(playerId));
+        }
+
         PlayerId = playerId;
         Operation = operation;
         BatchId = batchId;
