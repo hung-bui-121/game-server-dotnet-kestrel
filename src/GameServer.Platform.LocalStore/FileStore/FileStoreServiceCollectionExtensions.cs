@@ -62,6 +62,7 @@ public static class FileStoreServiceCollectionExtensions
         services.RemoveAll<IKeyValueStore>();
         services.RemoveAll<IPagedQueryStore>();
         services.RemoveAll<IMaintenanceQueryStore>();
+        services.RemoveAll<IMaintenanceScanStore>();
         services.RemoveAll<InMemoryDocumentStore>();
         services.RemoveAll<IStoreInitializer>();
 
@@ -70,6 +71,7 @@ public static class FileStoreServiceCollectionExtensions
         services.AddSingleton<IKeyValueStore>(sp => sp.GetRequiredService<InMemoryDocumentStore>());
         services.AddSingleton<IPagedQueryStore>(sp => sp.GetRequiredService<InMemoryDocumentStore>());
         services.AddSingleton<IMaintenanceQueryStore>(sp => sp.GetRequiredService<InMemoryDocumentStore>());
+        services.AddSingleton<IMaintenanceScanStore>(sp => sp.GetRequiredService<InMemoryDocumentStore>());
         services.AddSingleton<IStoreInitializer>(sp => sp.GetRequiredService<FileDocumentStore>());
         services.AddHostedService(sp => sp.GetRequiredService<FileDocumentStore>());
 

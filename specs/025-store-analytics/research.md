@@ -118,6 +118,12 @@ scan over every `pa_*` collection — every player — for a census / bulk upgra
    keys under the lock (they already hold every document in memory), yielded outside it.
 5. Kept from the C design: separate interface, Couchbase 7.6+ with a clear `NotSupportedException` on older servers (no startup check),
    forbidden in query handlers / scope resolvers / grant resolvers (`ConstructorDependencies`), any collection may be scanned.
+6. Implementation finding (slice 025 gate, EE 7.6.13): the KV range scan reads each vbucket's **on-disk** snapshot. Right after
+   a 100 000-document burst a pass saw 55 823 keys (the rest still in the disk write queue, drained at ~1 500 items/s on the test
+   machine); with a backlog in that queue, a pass right after plain inserts saw none of them. On Couchbase, "exists for the whole
+   pass" therefore means "persisted before the pass starts"; the contract, PCR §27 and the consumer guide say so, jobs skip a key
+   whose read returns null, and the gate tests write with `PersistToMajority`. No code change: the SDK scan offers no consistency
+   token or flush wait.
 
 **Superseded default (kept for the record): C [DEFAULT].** Same contract as `ReferenceQuery` (key order, `AfterKey`, `Limit` 1..1000), so a job pages the same way
 whichever query it uses and can persist its cursor; identical results on in-memory, File and Couchbase (testable in the conformance

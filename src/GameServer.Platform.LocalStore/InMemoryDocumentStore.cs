@@ -17,8 +17,8 @@ namespace GameServer.Platform.LocalStore;
 /// store with an internal persistence seam: every mutation is persisted before it becomes visible.
 /// </summary>
 public sealed class InMemoryDocumentStore(IClock? clock = null)
-    : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, ICollectionAwareStore, IDevelopmentOnlyStore,
-        ITransactionOnlyAwareStore, IStateFormatAwareStore
+    : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, IMaintenanceScanStore, ICollectionAwareStore,
+        IDevelopmentOnlyStore, ITransactionOnlyAwareStore, IStateFormatAwareStore
 {
     /// <summary>
     /// A store fed by <paramref name="persistence"/> (research R6): closed until <see cref="LoadCommitted"/>, except for the
@@ -143,6 +143,42 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
                 .ToArray();
             return Task.FromResult(result);
         }
+    }
+
+    public IAsyncEnumerable<string> ScanKeysAsync(KeyScanQuery query, CancellationToken cancellationToken)
+    {
+        EnsureOpen();
+        ArgumentNullException.ThrowIfNull(query);
+        query.Validate();
+        return ScanKeysCoreAsync(query, cancellationToken);
+    }
+
+    /// <summary>
+    /// One pass (slice 025 FR-014): a snapshot of the matching live keys taken under the lock when the enumeration starts, yielded
+    /// outside it. Ordinal order is an artefact of this store, not part of the contract.
+    /// </summary>
+    private async IAsyncEnumerable<string> ScanKeysCoreAsync(KeyScanQuery query, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string[] keys;
+        lock (_lock)
+        {
+            EnsureCollection(new DocumentKey(query.Collection, string.Empty));
+            keys = _documents
+                .Where(d => d.Key.Collection == query.Collection && d.Key.Key.StartsWith(query.Prefix, StringComparison.Ordinal) && IsLive(d.Value))
+                .Select(d => d.Key.Key)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        foreach (var key in keys)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return key;
+        }
+
+        // No I/O here: the method is an async iterator only to implement IAsyncEnumerable lazily (CS1998 without an await).
+        await Task.CompletedTask;
     }
 
     /// <summary>Restricts the store to provisioned collections, like Couchbase "collection not found" (review M4).</summary>

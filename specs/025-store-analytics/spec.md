@@ -113,6 +113,9 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
   time (documented) (FR-007).
 - Scan while documents are inserted / removed: a document present for the whole pass is yielded exactly once; one created or removed
   during the pass may or may not appear (Couchbase: snapshot per vbucket) (FR-012).
+- Couchbase reads the vbuckets' on-disk snapshots: a document written or removed shortly before the pass and not yet persisted
+  may be missing / still yielded (measured at the gate, slice 025: 56 % of a fresh 100 000-document burst seen). A job reads each
+  key and skips a missing document; its next pass sees the rest (FR-012, FR-016).
 - Order: unspecified on every store; in-memory and File happen to yield ordinal order, Couchbase yields vbucket streams interleaved —
   no test, doc or caller relies on order (FR-013).
 - A job that stops mid-pass (crash, lease lost, cancellation) has no cursor: its next run starts a new pass; per-key work must be
@@ -168,7 +171,8 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
   skipped where the store knows it (in-memory, File; Couchbase skips what the server has expired — V-CB12). Cancellation stops the pass
   (`OperationCanceledException`). Enumerating the same result twice runs two passes. Resumption is the caller's concern: a lease job
   doing per-key work must make that work idempotent and may restart a pass after a crash or a lost lease. Not for the request path
-  (FR-016, FR-018).
+  (FR-016, FR-018). On Couchbase "exists for the whole pass" means "persisted before the pass starts" (implementation finding,
+  slice 025 gate: the KV range scan reads on-disk snapshots, FR-016); a job therefore skips a key whose `GetAsync` returns null.
 - **FR-013** Order: unspecified **[orchestrator decision 2026-12-05]**. In-memory and File may yield ordinal order; tests and docs never rely
   on it. (The `CompareKeys` comparer of the earlier design is dropped.)
 - **FR-014** In-memory / File: at enumeration, under the lock, `EnsureCollection` (unprovisioned → `CollectionNotProvisionedException`)
@@ -183,7 +187,10 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
   100 000 keys) is measured at the gate (V-CB11) and written in PCR platform §27. Needs Couchbase Server 7.6+ (an older server →
   `NotSupportedException("… KV range scan needs Couchbase Server 7.6 or later … Fix: …")`, no startup check **[DEFAULT]**) and
   `Data Reader` (the runtime identity has it). Fit for full passes over any collection — every `pa_*` collection (every player)
-  included, the use slice 026 makes of it — from a lease job, never from the request path.
+  included, the use slice 026 makes of it — from a lease job, never from the request path. Freshness (implementation finding,
+  slice 025 gate): the scan reads each vbucket's on-disk snapshot, so writes and removals still in the disk write queue are not
+  reflected; documented in the XML doc, PCR platform §27 and consumer guide §18. The Couchbase gate tests write with
+  `PersistToMajority` so the documents they expect are on disk before the pass.
 - **FR-017** DI: `AddCouchbaseDocumentStore`, `AddInMemoryDocumentStore` and the File store registration remove and register
   `IMaintenanceScanStore` → the same store instance (as `IMaintenanceQueryStore`).
 - **FR-018** `ConstructorDependencies.Forbidden` (`src/GameServer.Platform/Registry/ConstructorDependencies.cs:36-59`) gains

@@ -282,6 +282,131 @@ public abstract class StoreConformanceTests
         ex.ParamName.ShouldBe("expiry");
     }
 
+    /// <summary>A per-test key prefix in <see cref="Docs"/>, so parallel scan cases never see each other's keys (slice 025 T024).</summary>
+    private static string ScanPrefix() => "s-" + Guid.NewGuid().ToString("N") + "::";
+
+    /// <summary>
+    /// Inserts documents a key scan must see. Couchbase overrides it with persisted writes: its scan reads the vbuckets' on-disk
+    /// snapshots, so a write the server has not persisted yet may be missing from a pass (documented contract).
+    /// </summary>
+    protected virtual async Task InsertKeysAsync(IEnumerable<string> keys)
+    {
+        var kv = (IKeyValueStore)Store;
+        foreach (var chunk in keys.Chunk(100))
+        {
+            await Task.WhenAll(chunk.Select(k => kv.InsertAsync(new DocumentKey(Docs, k), Doc(1), TimeSpan.FromHours(1), CancellationToken.None)));
+        }
+    }
+
+    /// <summary>Removes a document a key scan must no longer see (Couchbase: a persisted removal, as <see cref="InsertKeysAsync"/>).</summary>
+    protected virtual Task RemoveKeyAsync(string key) => ((IKeyValueStore)Store).RemoveAsync(new DocumentKey(Docs, key), CancellationToken.None);
+
+    private async Task<List<string>> ScanAsync(string prefix, CancellationToken cancellationToken = default)
+    {
+        var keys = new List<string>();
+        await foreach (var key in ((IMaintenanceScanStore)Store).ScanKeysAsync(new KeyScanQuery(Docs, prefix), cancellationToken))
+        {
+            keys.Add(key);
+        }
+
+        return keys;
+    }
+
+    [Fact]
+    public async Task Key_scan_yields_the_keys_with_the_prefix_once()
+    {
+        var root = ScanPrefix();
+        await InsertKeysAsync([root + "a::1", root + "a::2", root + "a::10", root + "b::1"]);
+
+        var keys = await ScanAsync(root + "a::");
+
+        // Order is unspecified: compare as sets, and count to catch a duplicate.
+        keys.Count.ShouldBe(3);
+        keys.ShouldBe([root + "a::1", root + "a::2", root + "a::10"], ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task Key_scan_yields_every_key_exactly_once()
+    {
+        var root = ScanPrefix();
+        var first = Enumerable.Range(0, 1500).Select(i => root + "x::" + i).ToArray();
+        var second = Enumerable.Range(0, 1000).Select(i => root + "y::" + i).ToArray();
+        await InsertKeysAsync(first.Concat(second));
+
+        var one = await ScanAsync(root + "x::");
+        var both = await ScanAsync(root);
+
+        one.Count.ShouldBe(first.Length);
+        one.ToHashSet(StringComparer.Ordinal).SetEquals(first).ShouldBeTrue();
+        both.Count.ShouldBe(first.Length + second.Length);
+        both.ToHashSet(StringComparer.Ordinal).SetEquals(first.Concat(second)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Key_scan_with_an_empty_prefix_covers_the_whole_collection()
+    {
+        var root = ScanPrefix();
+        string[] mine = [root + "1", root + "2", root + "3"];
+        await InsertKeysAsync(mine);
+
+        var keys = await ScanAsync(string.Empty);
+
+        // Other cases share the collection: the test's keys each appear once among theirs.
+        keys.Where(k => k.StartsWith(root, StringComparison.Ordinal)).ShouldBe(mine, ignoreOrder: true);
+        keys.Count.ShouldBe(keys.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task Key_scan_skips_removed_documents()
+    {
+        var root = ScanPrefix();
+        await InsertKeysAsync([root + "kept", root + "removed"]);
+        await RemoveKeyAsync(root + "removed");
+
+        (await ScanAsync(root)).ShouldBe([root + "kept"]);
+    }
+
+    [Fact]
+    public async Task Key_scan_yields_keys_with_any_characters()
+    {
+        var root = ScanPrefix();
+        // A supplementary character (U+1F600), a private-use one (U+E000) and Latin-1 letters come back unchanged.
+        string[] keys = [root + "plain", root + "\U0001F600", root + "\uE000", root + "\u00E9::\u00FC"];
+        await InsertKeysAsync(keys);
+
+        (await ScanAsync(root)).ShouldBe(keys, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task Key_scan_stops_when_cancelled()
+    {
+        var root = ScanPrefix();
+        await InsertKeysAsync(Enumerable.Range(0, 20).Select(i => root + i));
+        using var cancellation = new CancellationTokenSource();
+        var seen = 0;
+
+        await Should.ThrowAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in ((IMaintenanceScanStore)Store).ScanKeysAsync(new KeyScanQuery(Docs, root), cancellation.Token))
+            {
+                seen++;
+                await cancellation.CancelAsync();
+            }
+        });
+
+        seen.ShouldBeLessThan(20);
+    }
+
+    [Fact]
+    public void Key_scan_validates_the_query_at_the_call()
+    {
+        var scans = (IMaintenanceScanStore)Store;
+
+        // Thrown by the call itself, before any enumeration.
+        Should.Throw<ArgumentException>(() => scans.ScanKeysAsync(new KeyScanQuery("bad name!", string.Empty), CancellationToken.None));
+        Should.Throw<ArgumentException>(() => scans.ScanKeysAsync(new KeyScanQuery(Docs, new string('a', 251)), CancellationToken.None));
+    }
+
     [Fact]
     public async Task InsertIfAbsent_is_idempotent()
     {

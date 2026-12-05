@@ -1,9 +1,11 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
 using Couchbase;
 using Couchbase.Client.Transactions;
 using Couchbase.Client.Transactions.Config;
 using Couchbase.KeyValue;
+using Couchbase.KeyValue.RangeScan;
 using Couchbase.Core.Exceptions.Query;
 using Couchbase.Query;
 using GameServer.Aggregates;
@@ -13,6 +15,7 @@ using GameServer.Platform.Persistence;
 using CbCasMismatch = Couchbase.Core.Exceptions.CasMismatchException;
 using CbDocumentExists = Couchbase.Core.Exceptions.KeyValue.DocumentExistsException;
 using CbDocumentNotFound = Couchbase.Core.Exceptions.KeyValue.DocumentNotFoundException;
+using CbFeatureNotAvailable = Couchbase.Core.Exceptions.FeatureNotAvailableException;
 using CbTransactionAmbiguous = Couchbase.Client.Transactions.Error.TransactionCommitAmbiguousException;
 using CbTransactionExpired = Couchbase.Client.Transactions.Error.TransactionExpiredException;
 using CbTransactionFailed = Couchbase.Client.Transactions.Error.TransactionFailedException;
@@ -24,7 +27,8 @@ namespace GameServer.Platform.Couchbase;
 /// CMD-05). The only component of the framework that calls the Couchbase SDK.
 /// </summary>
 public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
-    : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, ITransactionOnlyAwareStore, IStateFormatAwareStore
+    : ITransactionalDocumentStore, IKeyValueStore, IPagedQueryStore, IMaintenanceQueryStore, IMaintenanceScanStore, ITransactionOnlyAwareStore,
+        IStateFormatAwareStore
 {
     private IReadOnlySet<string> _transactionOnly = new HashSet<string>(StringComparer.Ordinal);
     private IReadOnlyDictionary<string, AggregateStateStorage>? _aggregateStates;
@@ -333,6 +337,51 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         }
 
         return keys;
+    }
+
+    public IAsyncEnumerable<string> ScanKeysAsync(KeyScanQuery query, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        query.Validate();
+        return ScanKeysCoreAsync(query, cancellationToken);
+    }
+
+    /// <summary>
+    /// One KV range scan, ids only (slice 025 FR-015): the SDK runs one stream per vbucket and the ids are yielded as they arrive,
+    /// never buffered or sorted here. A prefix scan for a prefix, the whole key range for none.
+    /// </summary>
+    private async IAsyncEnumerable<string> ScanKeysCoreAsync(KeyScanQuery query, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var collection = await connection.GetCollectionAsync(query.Collection);
+        IScanType scanType = query.Prefix.Length == 0 ? new RangeScan() : new PrefixScan(query.Prefix);
+        var results = collection.ScanAsync(scanType, new ScanOptions().IdsOnly(true).Token(cancellationToken));
+        await using var enumerator = results.GetAsyncEnumerator(cancellationToken);
+        while (true)
+        {
+            string id;
+            try
+            {
+                if (!await enumerator.MoveNextAsync())
+                {
+                    yield break;
+                }
+
+                id = enumerator.Current.Id;
+            }
+            catch (Exception ex) when (CouchbaseCollectionProbe.IsUnknownCollection(ex))
+            {
+                throw new CollectionNotProvisionedException(query.Collection, ex);
+            }
+            catch (CbFeatureNotAvailable ex)
+            {
+                throw new NotSupportedException(
+                    $"Key scan of collection '{query.Collection}' failed: KV range scan needs Couchbase Server 7.6 or later. " +
+                    "Fix: upgrade the cluster to Couchbase Server 7.6+, or list these documents with a field and an index (ReferenceQuery).",
+                    ex);
+            }
+
+            yield return id;
+        }
     }
 
     /// <summary>N1QL 12003 "Keyspace not found": the collection the statement names does not exist.</summary>

@@ -145,3 +145,69 @@ public sealed class InMemoryDocumentStoreTouchTests
         (await _store.GetAsync(key, CancellationToken.None)).ShouldBeNull();
     }
 }
+
+/// <summary>Key scan cases that need a fake clock or declared collections (slice 025 T024; the rest is in the conformance suite).</summary>
+public sealed class InMemoryDocumentStoreScanTests
+{
+    private readonly GameServer.Platform.Testing.FakeClock _clock = new();
+    private readonly InMemoryDocumentStore _store;
+
+    public InMemoryDocumentStoreScanTests() => _store = new InMemoryDocumentStore(_clock);
+
+    private async Task<List<string>> ScanAsync(string collection, string prefix)
+    {
+        var keys = new List<string>();
+        await foreach (var key in _store.ScanKeysAsync(new KeyScanQuery(collection, prefix), CancellationToken.None))
+        {
+            keys.Add(key);
+        }
+
+        return keys;
+    }
+
+    [Fact]
+    public async Task An_expired_document_is_not_yielded()
+    {
+        var kv = (IKeyValueStore)_store;
+        await kv.InsertAsync(new DocumentKey("d", "p::short"), new() { ["v"] = 1 }, TimeSpan.FromMinutes(1), CancellationToken.None);
+        await kv.InsertAsync(new DocumentKey("d", "p::long"), new() { ["v"] = 1 }, TimeSpan.FromHours(1), CancellationToken.None);
+        _clock.Advance(TimeSpan.FromMinutes(2));
+
+        (await ScanAsync("d", "p::")).ShouldBe(["p::long"]);
+    }
+
+    [Fact]
+    public async Task An_unprovisioned_collection_throws_from_the_enumeration()
+    {
+        _store.UseCollections(["d"]);
+
+        // The call validates only the query; the store is asked when the enumeration starts.
+        var scan = _store.ScanKeysAsync(new KeyScanQuery("ledger"), CancellationToken.None);
+        var missing = await Should.ThrowAsync<CollectionNotProvisionedException>(async () => await scan.GetAsyncEnumerator().MoveNextAsync());
+
+        missing.Collection.ShouldBe("ledger");
+    }
+
+    [Fact]
+    public async Task Each_enumeration_is_a_new_pass()
+    {
+        var kv = (IKeyValueStore)_store;
+        await kv.InsertAsync(new DocumentKey("d", "p::1"), new() { ["v"] = 1 }, null, CancellationToken.None);
+        var scan = _store.ScanKeysAsync(new KeyScanQuery("d", "p::"), CancellationToken.None);
+        var first = new List<string>();
+        await foreach (var key in scan)
+        {
+            first.Add(key);
+        }
+
+        await kv.InsertAsync(new DocumentKey("d", "p::2"), new() { ["v"] = 1 }, null, CancellationToken.None);
+        var second = new List<string>();
+        await foreach (var key in scan)
+        {
+            second.Add(key);
+        }
+
+        first.ShouldBe(["p::1"]);
+        second.ShouldBe(["p::1", "p::2"], ignoreOrder: true);
+    }
+}

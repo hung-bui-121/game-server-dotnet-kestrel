@@ -245,6 +245,7 @@ public sealed class QueryStartupAndLimitTests
         ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.store' handler StoreHandler takes PlayerSnapshotReader 'reader'{Rule}");
         ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.writer' handler WriterHandler takes IPlayerAggregateWriter 'writer'{Rule}");
         ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.locator' handler LocatorHandler takes IServiceProvider 'services'{Rule}");
+        ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.scan' handler ScanHandler takes IMaintenanceScanStore 'scans'{Rule}");
         ex.Violations.ShouldContain(
             "[module test.handler_shapes] query 'qhandler.wrapped' handler WrappedHandler takes CardLookup 'lookup', which reaches " +
             $"ITransactionalDocumentStore through its constructor{Rule}");
@@ -345,6 +346,13 @@ public sealed class QueryStartupAndLimitTests
             ValueTask.FromResult(QueryOutcome<string>.Ok($"{services}"));
     }
 
+    /// <summary>Slice 025 FR-018: the key scan is for lease jobs, never for a query.</summary>
+    public sealed class ScanHandler(IMaintenanceScanStore scans) : IQueryHandler<ProbeQuery, string>
+    {
+        public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{scans}"));
+    }
+
     public sealed class WrappedHandler(CardLookup lookup) : IQueryHandler<ProbeQuery, string>
     {
         public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
@@ -396,6 +404,7 @@ public sealed class QueryStartupAndLimitTests
                 Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.fine", [QueryProbeModule.Card])).HandledBy<FineHandler>(),
                 Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.wrappers", [QueryProbeModule.Card])).HandledBy<WrappersHandler>(),
                 Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.raw", [QueryProbeModule.Card])).HandledBy<RawHandler>(),
+                Query.Define<ProbeQuery, string>(new QueryDescriptor("qhandler.scan", [QueryProbeModule.Card])).HandledBy<ScanHandler>(),
             ],
         };
 

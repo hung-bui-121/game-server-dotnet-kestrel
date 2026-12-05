@@ -39,6 +39,7 @@ public static class ConstructorDependencies
         typeof(IKeyValueStore),
         typeof(IPagedQueryStore),
         typeof(IMaintenanceQueryStore),
+        typeof(IMaintenanceScanStore),
         typeof(IAuditedStore),
         typeof(IStoreProvisioner),
         typeof(IStoreInitializer),
