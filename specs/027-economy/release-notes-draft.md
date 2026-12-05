@@ -54,8 +54,8 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 - The sample battle handler tests are a new `EndBattleEconomyFlagsTests.cs` (the existing `BattleTests.cs` is HTTP-only); the HTTP
   scenarios (T051) live in `tests/GameServer.Gm.Tests/EconomyFlagsHttpTests.cs` because the GM client helpers are in that project
   (`GmTestHost.StartAsync` gained a `storeKind` parameter).
-- The consumer guide section is **§19**, not §18: slice 025 already added §18 ("Stores and analytics for jobs"). If 026 also adds a
-  §19, round close renumbers one of them.
+- The consumer guide section is **§19**, not §18: slice 025 already added §18 ("Stores and analytics for jobs"). 026's section
+  became §20 at its merge (`ccdb850`).
 - Couchbase V-CB21 compares JSON-equal + length instead of exact text (Couchbase reorders object keys on its side).
 - `docs/guides/analytics.md` (not in the T063 list) said every resource change has a ledger record and the ledger sums to the balance;
   both now name `"ledger": false` resources as the exception.

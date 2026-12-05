@@ -8,7 +8,7 @@ re-read against `deadgate-server` `ba381cc` (read-only, HEAD `ba381cc`).
 **Fixed:** FG-062 (a game splits an aggregate: `SplitFrom` builds a new aggregate's state from its source, the moved part is carried in the
 source document until the target is stored — never duplicated, never lost), FG-063 (the new section has its data from the first login at rev
 0 in every read path; no client fallback, no section alias), FG-030 (write-back of upgraded documents on touch, per-document upgrade counter,
-census of documents per `schemaVersion`, bulk upgrade host mode, accurate docs). **Breaking:** BC-1 to BC-5 (table below).
+census of documents per `schemaVersion`, bulk upgrade host mode, accurate docs). **Breaking:** BC-1 to BC-6 (table below).
 
 **Unchanged:** wire, catalog, sections and `SectionWriter`, error codes (no new code; new read-failure reason `split_failed` maps to
 `AGGREGATE_UNREADABLE`), receipts (no new field), GM API, Unity SDK and package, `--provision` and collections, every read and commit of a game
