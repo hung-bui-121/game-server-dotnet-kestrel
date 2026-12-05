@@ -101,6 +101,11 @@ internal sealed class AggregateUpgrader(
             {
                 result.AddMaterialized(write.Before.Descriptor.AggregateId);
             }
+            else
+            {
+                // A stored split target at an older version, rewritten in its source's transaction (r3 close review n1).
+                result.AddRewritten(write.Before.Descriptor.AggregateId);
+            }
         }
 
         foreach (var skipped in document.SkippedWriteBacks)

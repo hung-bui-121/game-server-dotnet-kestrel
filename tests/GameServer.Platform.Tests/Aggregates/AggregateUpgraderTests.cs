@@ -46,7 +46,7 @@ public sealed class AggregateUpgraderTests
 
         var first = await Upgrader(split).RunAsync(Stats(split), CancellationToken.None);
 
-        first.ToLine().ShouldBe("upgrade stats: scanned 4; written 3; materialized badges=1, streak=3; current 1; unreadable 0; conflict 0; skipped 0");
+        first.ToLine().ShouldBe("upgrade stats: scanned 4; written 3; materialized badges=1, streak=3; rewritten none; current 1; unreadable 0; conflict 0; skipped 0");
         first.Clean.ShouldBeTrue();
         first.WroteNothing.ShouldBeFalse();
         State(split, SplitProbe.Stats, Me).ShouldBe("""{"schemaVersion":3,"rev":7,"state":{"level":3,"xp":40}}""");
@@ -64,7 +64,7 @@ public sealed class AggregateUpgraderTests
 
         var second = await Upgrader(split).RunAsync(Stats(split), CancellationToken.None);
 
-        second.ToLine().ShouldBe("upgrade stats: scanned 4; written 0; materialized none; current 4; unreadable 0; conflict 0; skipped 0");
+        second.ToLine().ShouldBe("upgrade stats: scanned 4; written 0; materialized none; rewritten none; current 4; unreadable 0; conflict 0; skipped 0");
         second.WroteNothing.ShouldBeTrue();
     }
 
@@ -104,7 +104,7 @@ public sealed class AggregateUpgraderTests
         var stats = await Upgrader(split).RunAsync(Stats(split), CancellationToken.None);
         var streak = await Upgrader(split).RunAsync(split.Harness.Registry.GetAggregate(SplitProbe.Streak), CancellationToken.None);
 
-        stats.ToLine().ShouldBe("upgrade stats: scanned 2; written 0; materialized none; current 0; unreadable 0; conflict 0; skipped 2");
+        stats.ToLine().ShouldBe("upgrade stats: scanned 2; written 0; materialized none; rewritten none; current 0; unreadable 0; conflict 0; skipped 2");
         stats.Clean.ShouldBeFalse();
         foreach (var player in new[] { Me, Old })
         {
@@ -112,8 +112,28 @@ public sealed class AggregateUpgraderTests
             split.Peek(SplitProbe.Badges, player).ShouldBeNull();
         }
 
-        streak.ToLine().ShouldBe("upgrade streak: scanned 1; written 1; materialized none; current 0; unreadable 0; conflict 0; skipped 0");
+        streak.ToLine().ShouldBe("upgrade streak: scanned 1; written 1; materialized none; rewritten none; current 0; unreadable 0; conflict 0; skipped 0");
         State(split, SplitProbe.Streak, Old).ShouldBe("""{"schemaVersion":2,"rev":4,"state":{"current":2,"best":3}}""");
+    }
+
+    /// <summary>
+    /// r3 close review n1: a stored target at an older version is rewritten in its source's transaction; the line counts it under
+    /// <c>rewritten</c>, so a pass that wrote only such a target is not reported as one that wrote nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_target_rewritten_during_the_source_pass_is_counted_and_the_pass_is_not_complete()
+    {
+        using var split = SplitDocs.Open(file: false);
+        await ProfileAsync(split, Me);
+        await split.PutAsync(SplitProbe.Stats, SplitDocs.Doc(2, 6, SplitDocs.StatsV2()), Me);
+        await split.PutAsync(SplitProbe.Streak, SplitDocs.Doc(1, 3, new JsonObject { ["days"] = 2, ["best"] = 3 }), Me);
+
+        var result = await Upgrader(split).RunAsync(Stats(split), CancellationToken.None);
+
+        result.ToLine().ShouldBe("upgrade stats: scanned 1; written 1; materialized badges=1; rewritten streak=1; current 0; unreadable 0; conflict 0; skipped 0");
+        result.DocumentsWritten.ShouldBe(3);
+        result.WroteNothing.ShouldBeFalse();
+        State(split, SplitProbe.Streak, Me).ShouldBe("""{"schemaVersion":2,"rev":4,"state":{"current":2,"best":3}}""", "the stored target wins over the split");
     }
 
     [Fact]
@@ -128,7 +148,7 @@ public sealed class AggregateUpgraderTests
 
         var result = await Upgrader(split).RunAsync(Stats(split), CancellationToken.None);
 
-        result.ToLine().ShouldBe("upgrade stats: scanned 3; written 0; materialized none; current 0; unreadable 3; conflict 0; skipped 0");
+        result.ToLine().ShouldBe("upgrade stats: scanned 3; written 0; materialized none; rewritten none; current 0; unreadable 3; conflict 0; skipped 0");
         split.Peek(SplitProbe.Stats, Me)!.ToJsonString().ShouldBe(damaged.ToJsonString());
     }
 
@@ -149,7 +169,7 @@ public sealed class AggregateUpgraderTests
         (await split.Harness.RunAsync("split.stats", new SplitStatsRequest(1), Me)).Code.ShouldBe(CoreErrorCodes.Ok);
         var result = await upgrade;
 
-        result.ToLine().ShouldBe("upgrade stats: scanned 1; written 1; materialized badges=1, streak=1; current 0; unreadable 0; conflict 0; skipped 0");
+        result.ToLine().ShouldBe("upgrade stats: scanned 1; written 1; materialized badges=1, streak=1; rewritten none; current 0; unreadable 0; conflict 0; skipped 0");
         State(split, SplitProbe.Stats, Me).ShouldBe("""{"schemaVersion":3,"rev":8,"state":{"level":3,"xp":41}}""", "the command's xp, no carried entry");
         State(split, SplitProbe.Badges, Me).ShouldBe("""{"schemaVersion":1,"rev":1,"state":{"items":["a","b"]}}""");
         State(split, SplitProbe.Streak, Me).ShouldBe("""{"schemaVersion":2,"rev":1,"state":{"current":5,"best":9}}""");
@@ -185,7 +205,7 @@ public sealed class AggregateUpgraderTests
         var result = await upgrade;
 
         ticket.ShouldNotBeNull("the purge commits; the bulk transaction's unchanged profile rewrite conflicts with it and re-runs");
-        result.ToLine().ShouldBe("upgrade stats: scanned 1; written 0; materialized none; current 0; unreadable 0; conflict 0; skipped 1");
+        result.ToLine().ShouldBe("upgrade stats: scanned 1; written 0; materialized none; rewritten none; current 0; unreadable 0; conflict 0; skipped 1");
         split.Peek(SplitProbe.Badges, Me).ShouldBeNull();
         split.Peek(SplitProbe.Streak, Me).ShouldBeNull();
     }

@@ -98,7 +98,7 @@ public sealed class AggregateMaintenanceHostTests
             code.ShouldBe(HostExitCodes.UpgradeIncomplete, error);
             output.ShouldBe(
             [
-                "upgrade stats: scanned 2; written 2; materialized badges=1, streak=2; current 0; unreadable 0; conflict 0; skipped 0",
+                "upgrade stats: scanned 2; written 2; materialized badges=1, streak=2; rewritten none; current 0; unreadable 0; conflict 0; skipped 0",
                 "upgrade: not complete: this pass wrote 5 documents; run it again until a pass writes nothing " +
                 "(docs/guides/environments-and-local-run.md §6.2).",
             ]);
@@ -130,7 +130,7 @@ public sealed class AggregateMaintenanceHostTests
             var (code, output, error) = await RunAsync(again, HostMode.UpgradeAggregates);
 
             code.ShouldBe(HostExitCodes.Ok, error);
-            output[0].ShouldBe("upgrade stats: scanned 2; written 0; materialized none; current 2; unreadable 0; conflict 0; skipped 0");
+            output[0].ShouldBe("upgrade stats: scanned 2; written 0; materialized none; rewritten none; current 2; unreadable 0; conflict 0; skipped 0");
             output[1].ShouldStartWith("upgrade: complete: this pass wrote nothing (valid when it started after every server ran the new code");
         }
     }
@@ -148,10 +148,10 @@ public sealed class AggregateMaintenanceHostTests
         code.ShouldBe(HostExitCodes.UpgradeIncomplete, "the pass wrote a document: the next pass decides");
         output.ShouldBe(
         [
-            "upgrade stats: scanned 1; written 0; materialized none; current 0; unreadable 1; conflict 0; skipped 0",
+            "upgrade stats: scanned 1; written 0; materialized none; rewritten none; current 0; unreadable 1; conflict 0; skipped 0",
             "upgrade streak: split from 'stats': only stored streak documents are upgraded here; absent ones come from the source: run " +
             "--upgrade-aggregates stats.",
-            "upgrade streak: scanned 1; written 1; materialized none; current 0; unreadable 0; conflict 0; skipped 0",
+            "upgrade streak: scanned 1; written 1; materialized none; rewritten none; current 0; unreadable 0; conflict 0; skipped 0",
             "upgrade: not complete: this pass wrote 1 documents; run it again until a pass writes nothing (docs/guides/environments-and-local-run.md §6.2).",
         ]);
 

@@ -274,7 +274,7 @@ initialState: v3 => …)`. Handlers then use `guide` / `matching` like any aggre
   a materializing transaction rewrites the player's profile document unchanged (creation-anchor pattern, `PlayerAggregateWriter.cs:135-145`)
   and skips a player with an `account_deletions` record or no profile (`skipped`). Rate `GameServer:Aggregates:Maintenance:
   MaxDocumentsPerSecond` (default 100, 1..10000).
-- **FR-065** Upgrade output: one line per aggregate `upgrade {id}: scanned {n}; written {w}; materialized {target}={m}[, …]; current {c};
+- **FR-065** Upgrade output: one line per aggregate `upgrade {id}: scanned {n}; written {w}; materialized {target}={m}[, …]; rewritten {target}={r}[, …] (r3 close review n1); current {c};
   unreadable {u}; conflict {k}; skipped {s}`; exit 0 when `unreadable + conflict + skipped = 0`, else 1. Idempotent (a re-run writes only what
   is still old).
 - **FR-066** Dependency: the exact scan API is 025's; T001 pins its merged name/signature. If 025 is not merged, phase 6 waits (nothing else
