@@ -436,7 +436,7 @@ Checkpoint 7: commit `docs: aggregate split, write-back, census and bulk upgrade
 - [x] T096 **M1** the read-only re-read ran on every read of a player whose split state is the default (carry writes no entry for it),
   until a command wrote the target; the release note's claim that `--upgrade-aggregates <source>` materializes it was false (the upgrader
   skips such sources, the planner materializes only `FromSplit` targets).
-  — Fix commit. `AggregateReadSet.ReadAsync(store, now, token)` re-reads an uncarried pair only when the source's `updatedAtUtc` is within
+  — `d0cd676`. `AggregateReadSet.ReadAsync(store, now, token)` re-reads an uncarried pair only when the source's `updatedAtUtc` is within
   `AggregateReadSet.TornWindow` (internal constant, 5 minutes: transaction expiration + 60 s lost-transaction cleanup + clock skew, XML doc
   with the derivation) of `now`, or cannot be parsed / is absent (`AggregateDocumentSerializer.TryReadUpdatedAt`). `now` = `IClock.UtcNow`
   from `PlayerSnapshotReader` (constructor gains `IClock`, 026/BC-5) and the runner's replay (the only callers of `ReadAsync`). The no-split
@@ -445,28 +445,32 @@ Checkpoint 7: commit `docs: aggregate split, write-back, census and bulk upgrade
   V-CB24 reads on the wall clock (`SystemClock`), as production.
 - [x] T097 **M2** the re-read replaced a shared source but re-read only the uncarried targets: a carried target stored between the plain read
   and the transaction loaded as its default at rev 0.
-  — Fix commit. Every requested target of each re-read source is read in the transaction (index loops, no LINQ). Test
+  — `d0cd676`. Every requested target of each re-read source is read in the transaction (index loops, no LINQ). Test
   `The_re_read_reads_every_requested_target_of_its_source_so_a_carried_target_stored_meanwhile_is_shown` (`stats` → `badges` uncarried,
   `streak` carried; `split.targets_noop` stores `streak` and `split.stats` prunes its entry between the plain read and the transaction;
   `streak` shows `{current 2, best 7}` rev 1); fails with the old target selection. Deviation: the interleave is a spy hook before the
   transaction (`PlainReadSpy.BeforeNextTransaction`), not `InterleaveNextGetMany` — transactional reads never take an interleave, and the
   transaction's first read has one key (the source), so it cannot be split.
 - [x] T098 **m1** cancellation, bound and failure mapping of the re-read.
-  — Fix commit. The body calls `cancellationToken.ThrowIfCancellationRequested()` first; bound 3 s (KV timeout 2.5 s); a
+  — `d0cd676`. The body calls `cancellationToken.ThrowIfCancellationRequested()` first; bound 3 s (KV timeout 2.5 s); a
   `TransactionFailedException` / `TransactionConflictExpiredException` is rethrown as a `TimeoutException` naming player, keys and bound,
   the transaction's exception inside: never a transaction outcome (callers map those to `CONCURRENT_UPDATE`); the error middleware logs it
   once (`Unhandled exception.`, `ExceptionMiddleware`) and answers `INTERNAL`, as a failed plain KV read. Plain reads throw the store's own
   exception, which differs per store, so the shared type is the timeout. Tests `The_re_read_stops_on_the_request_s_cancellation`,
   `A_failed_re_read_is_a_failed_read_not_a_transaction_outcome` (both transaction exceptions).
 - [x] T099 **m2** a read-only transaction consumed a queued test fault.
-  — Fix commit. `InMemoryDocumentStore.RunTransactionAsync` takes a fault only when the attempt staged a write; the File store runs on the
+  — `d0cd676`. `InMemoryDocumentStore.RunTransactionAsync` takes a fault only when the attempt staged a write; the File store runs on the
   same in-memory index (no separate fault path). `StoreFaultInjector` doc says so. Test
   `InMemoryDocumentStoreFaultTests.A_read_only_transaction_does_not_take_a_queued_fault`.
 - [x] T100 **m3** + docs, release notes, verification.
-  — Docs commit. Environments guide §6.2: a second signal does not force exit; the Kubernetes grace period must cover one transaction
+  — `957e74b`. Environments guide §6.2: a second signal does not force exit; the Kubernetes grace period must cover one transaction
   expiration (+ host dispose). PCR platform §4 (torn window, every target, token / 3 s / failure mapping), consumer guide §20 (cost only in
   the 5 minutes after a source write), release notes (feature bullet, BC-5, decisions, known limitation without the false bulk-upgrade
-  claim, commits, verification).
+  claim, commits, verification). `--no-incremental` Release build 0 warnings; in-memory 4 260 / 4 097 / 162 skipped / 1 failed and File
+  4 260 / 4 097 / 162 / 1, the failure environmental (`PersistentConfigCacheTests` finds a stray `%TEMP%\x.json` from another worktree's
+  run; passes with a clean `TEMP`); `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100. Couchbase EE 7.6.13 `--parallel none`:
+  `CouchbaseAggregateEvolutionTests` 3 / 3; V-CB24 timed out once in the scan-visibility wait (shared node flusher lag, before any read),
+  passed on the rerun alone.
 
 ## Dependency summary
 

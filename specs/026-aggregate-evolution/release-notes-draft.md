@@ -134,8 +134,8 @@ Commits on `026-aggregate-evolution` (from `improve-r3` @ `5d39850`; not pushed)
 | `c8a36ef` | T086 review r1 M1: consistent re-read of an uncarried split pair (`AggregateReadSet`, `IsUncarriedSplit`), replay through the read set |
 | `638b3ce` | T090–T092, T094 review r1 m3, m4, m5, nit: undeclared carry fails `split_failed`; no-split planner early exit and shared empties; `LoadCarry` not counted; write-back dropped `split_failed` |
 | `5f0dece` | T088, T089, T093 review r1 m1, m2, m6: pause rule checked at startup, exit codes 3–6 and SIGTERM, census pacer |
-| (r2 fix) | T096–T099 review r2 M1, M2, m1, m2: re-read bounded to the torn window, every requested target of a re-read source, token / 3 s / read failure, read-only transactions take no queued fault |
-| (r2 docs) | T100 review r2 m3 + docs: PCR §4, consumer guide §20, environments guide §6.2 signals, this draft |
+| `d0cd676` | T096–T099 review r2 M1, M2, m1, m2: re-read bounded to the torn window, every requested target of a re-read source, token / 3 s / read failure, read-only transactions take no queued fault |
+| `957e74b` | T100 review r2 m3 + docs: PCR §4, consumer guide §20, environments guide §6.2 signals, this draft |
 
 Deviations from the plan (no design change unless stated):
 
@@ -163,6 +163,12 @@ Deviations from the plan (no design change unless stated):
   Baseline T001 3 936 / 3 783 / 153 / 0: +127 tests passing, +4 skipped = the phase 8 Couchbase gate tests (skipped without Couchbase).
 - After the `improve-r3` merge and review r1 (2026-12-06): `--no-incremental` Release build 0 warnings; in-memory 4 250 / 4 088 passed /
   162 skipped / 0 failed; File the same 4 250 / 4 088 / 162 / 0; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100.
+- After review r2 (2026-12-06, `d0cd676`): `--no-incremental` Release build 0 warnings; in-memory 4 260 / 4 097 passed / 162 skipped /
+  1 failed, File the same 4 260 / 4 097 / 162 / 1: the one failure is `PersistentConfigCacheTests.Path_like_names_stay_data_…`, an
+  environmental leftover (`%TEMP%\x.json` written at 01:52 by another worktree's run; the test asserts it is absent); it passes with a
+  clean `TEMP` (30 / 30 + 1 skipped). `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100. Couchbase (`--parallel none`, EE
+  7.6.13, shared node): `CouchbaseAggregateEvolutionTests` 3 / 3 passed; V-CB24 failed once in the scan-visibility wait before any read
+  (flusher lag, as in r1), passed on the rerun alone (reader on the wall clock).
 - Allocation (review r1 m4, opt-in `GAMESERVER_PERF=1` `NoSplitAllocationTests`, in-memory, counter increment, 500 commands after 50
   warm-up): 24 660 → ~22 384 B per no-split command (−9 %); planner `Changes` + `WithWriteBacks` 3 624 → 1 616 B (−55 %);
   `WithWriteBacks` on current documents without a split 0 B (asserted).
