@@ -110,12 +110,10 @@ internal static class CoreEndpoints
                     ServerTimeUtcMs = services.GetRequiredService<IClock>().UtcNow.ToUnixTimeMilliseconds(),
                 };
                 view.Aggregates.AddRange(receipt.Aggregates.Select(a => new AggregateRev { AggregateId = a.AggregateId, NewRev = a.NewRev }));
-                view.Outbox.AddRange(receipt.Outbox.Select(e => new OutboxEntryView
-                {
-                    EntryId = e.EntryId,
-                    Kind = e.Kind,
-                    PayloadJson = e.Payload?.ToJsonString(GameServerJson.Options) ?? "null",
-                }));
+
+                // r3 close review M1: an outbox payload is server data (a hidden resource's ledger event, audit fields): the player sees
+                // which entries are still pending, never their payload (payload_json stays empty). GM's receipt view keeps the payloads.
+                view.Outbox.AddRange(receipt.Outbox.Select(e => new OutboxEntryView { EntryId = e.EntryId, Kind = e.Kind }));
                 await ProtobufBinding.WriteAsync(http, view);
             })
             .AsPlayerEndpoint();

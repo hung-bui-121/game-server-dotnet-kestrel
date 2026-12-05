@@ -95,6 +95,43 @@ public sealed class EconomyHiddenSectionTests
         Wallet(next.Updates).ShouldBe(new Dictionary<string, long> { ["gold"] = 10 });
     }
 
+    /// <summary>
+    /// r3 close review M1: while a receipt's outbox is undelivered (inline relay off here), the player's receipt lookup lists the entries
+    /// without their payloads, so the ledger event of a hidden resource (resource, delta, balance after) never reaches the player.
+    /// </summary>
+    [Theory]
+    [InlineData(TestStoreKind.InMemory)]
+    [InlineData(TestStoreKind.File)]
+    public async Task The_player_receipt_of_a_pending_hidden_grant_carries_no_outbox_payload(TestStoreKind store)
+    {
+        using var config = new SeededConfig().With(ResourceCatalog.ConfigFile, Resources);
+        await using var host = await SampleTestHost.StartAsync(
+            modules: GameHttp.FullGame,
+            settings: s =>
+            {
+                config.Apply(s);
+                s["GameServer:Outbox:InlineRelayEnabled"] = "false";
+            },
+            storeKind: store);
+        var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        var player = new GamePlayer(host.BearerClient(login.SessionToken), login.PlayerId);
+        var granted = await player.CommandAsync(CheatModule.GrantRoute, new CheatGrantRequest { Resource = "stat", Quantity = 5 });
+        granted.Code.ShouldBe("OK");
+
+        var response = await player.Client.GetAsync($"/api/v1/player/receipts/{granted.ReceiptId}");
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsByteArrayAsync();
+
+        var view = ReceiptView.Parser.ParseFrom(body);
+        view.Outbox.ShouldNotBeEmpty("the entries are still pending: the lookup lists them");
+        view.Outbox.ShouldAllBe(e => e.EntryId.Length > 0 && e.Kind.Length > 0 && e.PayloadJson.Length == 0);
+        var text = System.Text.Encoding.UTF8.GetString(body);
+        foreach (var leak in new[] { "\"stat\"", "balanceAfter", "delta", "\"resource\"" })
+        {
+            text.ShouldNotContain(leak, Case.Sensitive, "no payload field reaches the player");
+        }
+    }
+
     private static Dictionary<string, long> Wallet(IEnumerable<SectionUpdate> updates) =>
         WalletWire.Parser.ParseFrom(updates.Single(u => u.Id == EconomyAggregates.Wallet).Payload).Balances.ToDictionary();
 
