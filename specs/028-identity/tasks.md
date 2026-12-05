@@ -275,14 +275,23 @@ Checkpoint 5: commit `feat(sdk): link conflict and take-over calls, subject/retr
 
 ## Phase 6 — Sample game (FR-090, SC-002)
 
-- [ ] T060 `samples/SampleGame`: `SampleLinkConflictSummary` (wallet + progression → `SampleLinkSummary` proto message), `SampleDefaultDisplayName`
+- [x] T060 `samples/SampleGame`: `SampleLinkConflictSummary` (wallet + progression → `SampleLinkSummary` proto message), `SampleDefaultDisplayName`
   (`HERO_` + 6 digits), registrations; `SampleHost` appsettings show both identity options commented. Done when: host starts in every flavor;
   wire export regenerated. Effort S. Depends phase 4.
-- [ ] T061 `tests/SampleGame.Tests/LinkTakeOverSampleTests.cs`: HTTP flow with the test provider — guest A, guest B linked to G, A links G
+  — SampleLinkConflictSummary (SampleGame.Adapters; Reads progression + wallet -> samplegame.v1.SampleLinkSummary {level, stage, gold,
+  gem}; SampleGame.Adapters now references the identity adapters) and SampleDefaultDisplayName (HERO_ + 6 digits of SHA-256) registered in
+  SampleGameModule.ConfigureServices; appsettings.json shows Identity:LinkConflict:TicketSeconds and Identity:LinkTakeOver:FormerHolder
+  commented with their defaults; KestrelDemo Generated/SampleGame.cs regenerated (WireGen); host flavor tests green.
+- [x] T061 `tests/SampleGame.Tests/LinkTakeOverSampleTests.cs`: HTTP flow with the test provider — guest A, guest B linked to G, A links G
   → 409 ticket → summary shows B's gems / level → take-over → provider login with G enters A; new accounts get `HERO_…` names. Done when:
   green in-memory and File (SC-002). Effort M. Depends T060.
-- [ ] T062 KestrelDemo / client demo (if it scripts identity flows) gains the conflict path; else a note in the sample PCR. Done when:
+  — LinkTakeOverSampleTests 2 green in-memory and File: B links G, gems + battle win, A's link -> 409 ticket -> summary = B's level /
+  stage / gold / gem -> take-over OK -> provider login with G enters A; a new account's name is HERO_dddddd. Full SampleGame 632, Web
+  1306, Client 412, Gm 353 green with the default name on every FullGame host.
+- [x] T062 KestrelDemo / client demo (if it scripts identity flows) gains the conflict path; else a note in the sample PCR. Done when:
   `docs/pcr/sample-game.md` lists the new hooks and test. Effort S. Depends T061.
+  — KestrelDemo scripts no identity flow (no LinkProviderAsync): unchanged; docs/pcr/sample-game.md gains the slice 028 section (hooks,
+  appsettings, test, SDK flow in ProviderClientTests).
 
 Checkpoint 6: commit `feat(sample): link take-over and default display name in the sample game (028 T060-T062)`.
 

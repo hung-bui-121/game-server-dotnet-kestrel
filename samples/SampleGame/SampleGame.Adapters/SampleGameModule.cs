@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Modules;
+using GameServer.Modules.Identity;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Commands;
 using GameServer.Platform.Web.Queries;
@@ -34,6 +35,10 @@ public sealed class SampleGameModule : IGameModule, IPlayerApiModule, IGmApiModu
         // BattleCatalog and ShopCatalog are declared catalogs (SampleGameModuleDefinition): the platform builds them (FG-018).
         services.TryAddSingleton<IBattleStartPolicy, ReplaceActiveBattlePolicy>();
         services.TryAddSingleton<IBattleResultPolicy, EligibilityOnlyResultPolicy>();
+
+        // Identity hooks (slice 028): the starting name of new accounts and the holder summary of a link conflict.
+        services.AddSingleton<IDefaultDisplayName, SampleDefaultDisplayName>();
+        services.AddSingleton<ILinkConflictSummaryProvider, SampleLinkConflictSummary>();
 
         services.AddAggregateWireMapper<ProgressionState, Wire.ProgressionState>(
             SampleGameAggregates.Progression,

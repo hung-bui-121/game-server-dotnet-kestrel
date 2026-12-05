@@ -183,3 +183,22 @@ Ví dụ của "Resolver tự cấp" (PCR iap) và consumer guide §17.6: sản 
 - Test HTTP (in-memory và File): `tests/SampleGame.Tests/IapSelfGrantingHttpTests.cs` — `stage_pack` ở stage 3 → `OK`, +300 gem,
   updates `wallet` + `iap`; `stage_bundle` cập nhật cả `inventory`; vượt cap gem → `QUANTITY_LIMIT_EXCEEDED`, không receipt, không
   claim, rồi `OK` sau khi `shop.buy sword` tiêu gem; `gems_100` và `starter_pack` parked y như 023 trên host này.
+
+## Chiếm lại liên kết danh tính và tên mặc định (slice 028 — FG-047, FG-054, FR-090)
+
+Ví dụ của "Chiếm lại liên kết" (PCR identity) và consumer guide §21.
+
+- `SampleLinkConflictSummary` (`samples/SampleGame/SampleGame.Adapters/`, `ILinkConflictSummaryProvider`): `Reads` = `progression`,
+  `wallet`; trả message `samplegame.v1.SampleLinkSummary { level, stage, gold, gem }` trong `LinkConflictResult.summary`. `wallet`
+  là aggregate client-visible nên provider chỉ thấy số dư visible (bộ lọc client-state 027). Không bao giờ có id, tên hay ban của
+  người giữ.
+- `SampleDefaultDisplayName` (`samples/SampleGame/SampleGame/`, `IDefaultDisplayName`): `HERO_` + 6 chữ số từ SHA-256 của player id
+  (cùng tài khoản luôn cùng tên). Đăng ký trong `SampleGameModule.ConfigureServices` (`AddSingleton`, thay `NoDefaultDisplayName`),
+  nên mọi host có module sample (SampleHost, `GameHttp.FullGame`) đặt tên này cho tài khoản chưa có tên.
+- `samples/SampleHost/appsettings.json` có hai option identity ở dạng comment với giá trị mặc định
+  (`Identity:LinkConflict:TicketSeconds` 300, `Identity:LinkTakeOver:FormerHolder` `RequestDeletion`).
+- Test HTTP (in-memory và File): `tests/SampleGame.Tests/LinkTakeOverSampleTests.cs` — B link G (provider test), A link G → 409 có
+  `conflict_ticket` → summary thấy level / stage / gold / gem của B → take-over `OK` → provider login bằng G vào A; tài khoản mới có
+  tên `HERO_dddddd`.
+- KestrelDemo không script luồng identity (không gọi `LinkProviderAsync`): không đổi; luồng SDK có ở
+  `tests/GameServer.Client.Tests/ProviderClientTests.cs` (`GetLinkConflictAsync`, `TakeOverLinkAsync`).

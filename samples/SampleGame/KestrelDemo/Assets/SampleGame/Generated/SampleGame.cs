@@ -45,8 +45,10 @@ namespace SampleGame.Protocol.V1 {
             "SXRlbVJlc3VsdBISCgpwcmljZV9wYWlkGAEgASgDEg8KB2dyYW50ZWQYAiAB",
             "KAMiJgoRUGxheWVyQ2FyZFJlcXVlc3QSEQoJcGxheWVyX2lkGAEgASgJIlkK",
             "EFBsYXllckNhcmRSZXN1bHQSEQoJcGxheWVyX2lkGAEgASgJEhQKDGRpc3Bs",
-            "YXlfbmFtZRgCIAEoCRINCgVsZXZlbBgDIAEoBRINCgVzdGFnZRgEIAEoBUIZ",
-            "qgIWU2FtcGxlR2FtZS5Qcm90b2NvbC5WMWIGcHJvdG8z"));
+            "YXlfbmFtZRgCIAEoCRINCgVsZXZlbBgDIAEoBRINCgVzdGFnZRgEIAEoBSJM",
+            "ChFTYW1wbGVMaW5rU3VtbWFyeRINCgVsZXZlbBgBIAEoBRINCgVzdGFnZRgC",
+            "IAEoBRIMCgRnb2xkGAMgASgDEgsKA2dlbRgEIAEoA0IZqgIWU2FtcGxlR2Ft",
+            "ZS5Qcm90b2NvbC5WMWIGcHJvdG8z"));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(null, null, new pbr::GeneratedClrTypeInfo[] {
@@ -62,7 +64,8 @@ namespace SampleGame.Protocol.V1 {
             new pbr::GeneratedClrTypeInfo(typeof(global::SampleGame.Protocol.V1.BuyItemRequest), global::SampleGame.Protocol.V1.BuyItemRequest.Parser, new[]{ "ShopItemId", "Quantity" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::SampleGame.Protocol.V1.BuyItemResult), global::SampleGame.Protocol.V1.BuyItemResult.Parser, new[]{ "PricePaid", "Granted" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::SampleGame.Protocol.V1.PlayerCardRequest), global::SampleGame.Protocol.V1.PlayerCardRequest.Parser, new[]{ "PlayerId" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::SampleGame.Protocol.V1.PlayerCardResult), global::SampleGame.Protocol.V1.PlayerCardResult.Parser, new[]{ "PlayerId", "DisplayName", "Level", "Stage" }, null, null, null, null)
+            new pbr::GeneratedClrTypeInfo(typeof(global::SampleGame.Protocol.V1.PlayerCardResult), global::SampleGame.Protocol.V1.PlayerCardResult.Parser, new[]{ "PlayerId", "DisplayName", "Level", "Stage" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::SampleGame.Protocol.V1.SampleLinkSummary), global::SampleGame.Protocol.V1.SampleLinkSummary.Parser, new[]{ "Level", "Stage", "Gold", "Gem" }, null, null, null, null)
           }));
     }
     #endregion
@@ -3476,6 +3479,319 @@ namespace SampleGame.Protocol.V1 {
           }
           case 32: {
             Stage = input.ReadInt32();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  /// <summary>
+  /// Game summary of identity.link_conflict (slice 028 FR-090): what the player sees of the account holding the identity before taking it
+  /// over; carried in LinkConflictResult.summary. Never the holder's id, name or ban.
+  /// </summary>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class SampleLinkSummary : pb::IMessage<SampleLinkSummary>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<SampleLinkSummary> _parser = new pb::MessageParser<SampleLinkSummary>(() => new SampleLinkSummary());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<SampleLinkSummary> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::SampleGame.Protocol.V1.SampleGameReflection.Descriptor.MessageTypes[13]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public SampleLinkSummary() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public SampleLinkSummary(SampleLinkSummary other) : this() {
+      level_ = other.level_;
+      stage_ = other.stage_;
+      gold_ = other.gold_;
+      gem_ = other.gem_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public SampleLinkSummary Clone() {
+      return new SampleLinkSummary(this);
+    }
+
+    /// <summary>Field number for the "level" field.</summary>
+    public const int LevelFieldNumber = 1;
+    private int level_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int Level {
+      get { return level_; }
+      set {
+        level_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "stage" field.</summary>
+    public const int StageFieldNumber = 2;
+    private int stage_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int Stage {
+      get { return stage_; }
+      set {
+        stage_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "gold" field.</summary>
+    public const int GoldFieldNumber = 3;
+    private long gold_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public long Gold {
+      get { return gold_; }
+      set {
+        gold_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "gem" field.</summary>
+    public const int GemFieldNumber = 4;
+    private long gem_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public long Gem {
+      get { return gem_; }
+      set {
+        gem_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as SampleLinkSummary);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(SampleLinkSummary other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Level != other.Level) return false;
+      if (Stage != other.Stage) return false;
+      if (Gold != other.Gold) return false;
+      if (Gem != other.Gem) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Level != 0) hash ^= Level.GetHashCode();
+      if (Stage != 0) hash ^= Stage.GetHashCode();
+      if (Gold != 0L) hash ^= Gold.GetHashCode();
+      if (Gem != 0L) hash ^= Gem.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (Level != 0) {
+        output.WriteRawTag(8);
+        output.WriteInt32(Level);
+      }
+      if (Stage != 0) {
+        output.WriteRawTag(16);
+        output.WriteInt32(Stage);
+      }
+      if (Gold != 0L) {
+        output.WriteRawTag(24);
+        output.WriteInt64(Gold);
+      }
+      if (Gem != 0L) {
+        output.WriteRawTag(32);
+        output.WriteInt64(Gem);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (Level != 0) {
+        output.WriteRawTag(8);
+        output.WriteInt32(Level);
+      }
+      if (Stage != 0) {
+        output.WriteRawTag(16);
+        output.WriteInt32(Stage);
+      }
+      if (Gold != 0L) {
+        output.WriteRawTag(24);
+        output.WriteInt64(Gold);
+      }
+      if (Gem != 0L) {
+        output.WriteRawTag(32);
+        output.WriteInt64(Gem);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (Level != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Level);
+      }
+      if (Stage != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Stage);
+      }
+      if (Gold != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(Gold);
+      }
+      if (Gem != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(Gem);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(SampleLinkSummary other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Level != 0) {
+        Level = other.Level;
+      }
+      if (other.Stage != 0) {
+        Stage = other.Stage;
+      }
+      if (other.Gold != 0L) {
+        Gold = other.Gold;
+      }
+      if (other.Gem != 0L) {
+        Gem = other.Gem;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            Level = input.ReadInt32();
+            break;
+          }
+          case 16: {
+            Stage = input.ReadInt32();
+            break;
+          }
+          case 24: {
+            Gold = input.ReadInt64();
+            break;
+          }
+          case 32: {
+            Gem = input.ReadInt64();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            Level = input.ReadInt32();
+            break;
+          }
+          case 16: {
+            Stage = input.ReadInt32();
+            break;
+          }
+          case 24: {
+            Gold = input.ReadInt64();
+            break;
+          }
+          case 32: {
+            Gem = input.ReadInt64();
             break;
           }
         }

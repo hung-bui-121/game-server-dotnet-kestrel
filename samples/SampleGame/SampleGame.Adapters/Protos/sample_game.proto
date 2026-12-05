@@ -84,3 +84,12 @@ message PlayerCardResult {
   int32 level = 3;
   int32 stage = 4;
 }
+
+// Game summary of identity.link_conflict (slice 028 FR-090): what the player sees of the account holding the identity before taking it
+// over; carried in LinkConflictResult.summary. Never the holder's id, name or ban.
+message SampleLinkSummary {
+  int32 level = 1;
+  int32 stage = 2;
+  int64 gold = 3;
+  int64 gem = 4;
+}
