@@ -28,13 +28,13 @@ public static PlayerAggregateDescriptor<MyState> Descriptor { get; } =
 - Id `[a-z][a-z0-9_]{1,31}`, lưu ở collection `pa_mything`, key = `playerId`.
 - Tăng `schemaVersion` thì thêm một `IAggregateUpgrader` cho mỗi bước (`DelegateAggregateUpgrader`). Slice 026: command chạm
   document cũ ghi lại nó ở version code dù handler không đổi state (write-back, `GameServer:Aggregates:WriteBackUpgrades`, mặc định
-  bật, không bao giờ đổi kết quả command); `--aggregate-census` / `--upgrade-aggregates` đếm và nâng phần còn lại (consumer guide §19,
+  bật, không bao giờ đổi kết quả command); `--aggregate-census` / `--upgrade-aggregates` đếm và nâng phần còn lại (consumer guide §20,
   PCR platform mục 6).
 - Tách một phần sang aggregate mới (slice 026, FG-062): source bump version với upgrader bỏ phần đó; target khai
   `SplitFrom = new AggregateSplit("source", sourceSchemaVersion: n, initialState: s => …)` (`initialState` thuần, nhận state source
   tại version n, null = mặc định). Khi target chưa có document, mọi reader và command thấy state split ở rev 0; command của target
   không cần chạm/đọc source. Không chuỗi split, không split `profile`. Gỡ `SplitFrom` chỉ khi census không còn source ở version ≤ n
-  và không còn entry `splits` (luật gỡ, consumer guide §19.2).
+  và không còn entry `splits` (luật gỡ, consumer guide §20.2).
 - `ICommandContext.Presence(id)` → `AggregatePresence(Exists, Rev, FromSplit)` cho aggregate trong Touches/Reads (trạng thái trước
   các `Set` của lần chạy); context không hỗ trợ ném `NotSupportedException`.
 - Client-visible thì adapter phải đăng ký wire mapper **kèm kiểu message** (mục 5.2):
@@ -239,11 +239,14 @@ public static class TemplateConfigRules
   vẫn start). `ConfigCatalogs` = `ConfigCatalogDeclaration.Of<T>(build, files…)`; file của catalog là bắt buộc trừ khi module
   khai nó `Optional`; file `Optional` vắng thì catalog **vẫn được build**: build tự quyết catalog rỗng (`c.Config.HasFile(file)`
   false → catalog rỗng). Build ném hoặc trả null → một dòng lỗi, host không start (không bao giờ lazy).
-- Luật viết bằng `ConfigJson` (`RequiredString`, `RequiredInteger`, `OptionalInteger`, `TryGetObject`, `TryGetArray`,
+- Luật viết bằng `ConfigJson` (`RequiredString`, `RequiredInteger`, `OptionalInteger`, `OptionalBoolean`, `TryGetObject`, `TryGetArray`,
   `RequireObject`, `PathOf`) để câu chữ giống mọi module (`'maxPoints' is missing`, `… must be an integer of at least 1, found
   "5"`); báo qua `context.Problems.Error/Warning(ConfigLocation…, problem, fix)`, **không ném** (luật ném → một dòng "rule threw").
   "Số nguyên JSON" là `TryGetInt64` (`1.0`, `1e3`, `"5"` là lỗi). Luật đọc lỏng file của module khác (ví dụ
-  `ResourceReferences.Read(context)` cho `resources.json`) chỉ so với row hợp lệ.
+  `ResourceReferences.Read(context)` cho `resources.json`) chỉ so với row hợp lệ. Dòng **cấp** resource (grant, reward) gọi
+  `CheckLine(line, "quantity", at, problems, capAtMaxQuantity, fix, unknownFix, retiredFix)` với `retiredFix` (slice 027: resource
+  `"retired": true` → `resource '{id}' is retired in resources.json. Fix: {retiredFix}.`); dòng giá / debit bỏ trống `retiredFix`
+  (debit một resource retired vẫn hợp lệ). `IsRetired(resource)` cho luật tự viết (ví dụ grant khởi đầu của `account.json`).
 - Thứ tự tham số của `ConfigJson`: element JSON, tên property, vị trí, `problems`, rồi `out value` (của `TryGetObject`/
   `TryGetArray`), `fix` luôn cuối và tuỳ chọn (viết `fix: "…"`; bỏ trống → `set '{property}' to {type}`). Câu chữ:
   `'{property}' is missing`, `'{property}' is null`, `'{property}' must be {type}, found {kind}`. Vị trí:
@@ -380,6 +383,14 @@ services.AddAggregateWireMapper<MyState, Wire.MyState>("mything", ToWire, o => o
   `ConfigureExtensions(e => e.ReplaceWireMapper<TState, TWire>(id, map, o => …))` (mục 6). Mapper thay **thừa hưởng** các member
   hidden của mapper bị thay (gộp với `o.Hidden(…)` của nó): quên khai lại thì `Ban`/`Deleted`/`Identities` của `profile` vẫn bị bỏ
   khỏi state người chơi khác trong query; map một member hidden thừa hưởng lên wire thì conformance check báo.
+- Khi cái client không được thấy phụ thuộc dữ liệu runtime chứ không phải member (slice 027 review r1: resource `clientVisible: false`
+  của economy, ở bất kỳ member nào), đăng ký thêm một client state filter:
+  `services.AddClientStateFilter<MyState>("mything", sp => { var catalog = sp.GetRequiredService<MyCatalog>(); return s => Strip(s, catalog); })`.
+  Platform áp nó trước mọi mapper của aggregate (kể cả `ReplaceWireMapper`): section lúc login, snapshot, `updates`, replay và state
+  của người chơi khác trong query; chính người chơi qua query và GM không bị lọc. Filter không được sửa state nó nhận (trả instance mới,
+  hoặc chính nó khi không bỏ gì) và được tạo lúc startup, sau pha config (catalog config đã có). Startup fail khi id không phải aggregate
+  client-visible, `TState` không phải state của aggregate, hoặc factory ném (027 review r2 m1). `QueryContextDouble` và
+  `WireConformance` không áp filter: kiểm nó qua host.
 
 ### 5.3 Kiểm tra endpoint lúc startup
 

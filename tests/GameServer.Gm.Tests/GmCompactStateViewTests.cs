@@ -46,6 +46,28 @@ public sealed class GmCompactStateViewTests : IAsyncLifetime
         JsonNode.DeepEquals(aggregate["state"], expected).ShouldBeTrue(aggregate["state"]!.ToJsonString());
     }
 
+    /// <summary>Slice 027 T025 (FR-016, US2-3): support with <c>player.read</c> sees the hidden balances the client never gets.</summary>
+    [Fact]
+    public async Task A_wallet_with_a_hidden_currency_shows_its_hidden_balances()
+    {
+        _host.Store.Seed(
+            new DocumentKey(GameServer.Modules.Economy.EconomyAggregates.WalletDescriptor.Collection, _playerId),
+            new JsonObject
+            {
+                ["schemaVersion"] = 1,
+                ["rev"] = 1,
+                ["updatedAtUtc"] = "2026-01-02T03:04:05.006Z",
+                ["state"] = new JsonObject { ["balances"] = new JsonObject { ["gold"] = 3 }, ["hiddenBalances"] = new JsonObject { ["stat"] = 7 } },
+            });
+        var gm = await _host.GmClientAsync("support");
+
+        var view = await gm.GetAsync($"/gm/v1/players/{_playerId}").ShouldBeAsync(200);
+
+        var wallet = view["aggregates"]!.AsArray().Single(a => a!["id"]!.GetValue<string>() == GameServer.Modules.Economy.EconomyAggregates.Wallet)!;
+        var expected = JsonNode.Parse("""{"balances":{"gold":3},"hiddenBalances":{"stat":7}}""");
+        JsonNode.DeepEquals(wallet["state"], expected).ShouldBeTrue(wallet["state"]!.ToJsonString());
+    }
+
     private sealed record CompactViewState
     {
         public string? Note { get; init; }

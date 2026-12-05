@@ -51,7 +51,7 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
   (exit 0), or `upgrade: not complete: N documents unreadable, in conflict or skipped; …` (exit 1); a store failure (e.g. a scan that
   timed out) is one `stopped, the store failed: …` line, exit 1. Unknown id, mode combinations, misspellings: one `[aggregates]` line each, exit 1. Built on 025's
   `IMaintenanceScanStore.ScanKeysAsync` (one unordered streamed pass; Couchbase reads the on-disk snapshot).
-- Completeness rule (environments guide §6.2, PCR §6, consumer guide §19.1): a pass proves the upgrade done only when it wrote nothing and
+- Completeness rule (environments guide §6.2, PCR §6, consumer guide §20.1): a pass proves the upgrade done only when it wrote nothing and
   started after every server ran the new code and the store had persisted its writes (Couchbase: the scan reads the on-disk snapshot).
 - Removal rule: remove `SplitFrom` / an upgrader only after the census shows nothing left for it.
 - Kit: `CommandContextDouble.SeedDocument(id, schemaVersion, state)`, `.Presence(id)`, `.WithAggregateSettings(…)`, `PreviewCommit` parity

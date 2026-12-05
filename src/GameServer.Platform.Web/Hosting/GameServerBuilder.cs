@@ -236,7 +236,9 @@ public static class GameServerBuilderExtensions
 
         // The GetConfig bundle and the startup config line's counts, published by the config phase (R11, data-model §5.6).
         services.AddSingleton<GameServer.Platform.Web.Config.ConfigPhaseSummary>();
-        services.AddSingleton<AggregateWireMapperRegistry>();
+        // 027 review r1 M2: filters resolved on first use (they may take a declared catalog), shared by sections and queries.
+        services.TryAddSingleton(sp => new ClientStateFilters(() => sp.GetServices<IClientStateFilter>()));
+        services.AddSingleton(sp => new AggregateWireMapperRegistry(sp.GetServices<IAggregateWireMapper>(), sp.GetRequiredService<ClientStateFilters>()));
         services.AddSingleton<SectionWriter>();
 
         // FG-026: the route and section catalog, built on first use from registrations only (export mode, the endpoint check).

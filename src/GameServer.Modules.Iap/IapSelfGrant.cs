@@ -23,6 +23,7 @@ internal static class IapSelfGrant
         IapGrantPlan plan,
         VerifiedPurchase purchase,
         ICommandContext context,
+        ResourceCatalog resources,
         IIapReporter reporter)
     {
         // 024 review N4: Plan ran for the request's scope before the transaction and again here; a different answer would otherwise
@@ -72,7 +73,8 @@ internal static class IapSelfGrant
 
         // After every outbox entry of the resolver: the payment record's entry index is deterministic as long as the resolver is (CMD-04).
         context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase));
-        return CommandOutcome<IapPurchaseResult>.Ok(new IapPurchaseResult(granted));
+        // 027 review r1 M2: the resolver's lines as the client may see them (no resource the catalog marks hidden).
+        return CommandOutcome<IapPurchaseResult>.Ok(new IapPurchaseResult(IapClientViews.Grants(granted, resources)));
     }
 
     /// <summary>

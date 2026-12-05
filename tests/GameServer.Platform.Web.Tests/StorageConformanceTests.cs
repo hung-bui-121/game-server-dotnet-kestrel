@@ -129,6 +129,22 @@ public sealed class StorageConformanceTests
         EconomyAggregates.InventoryDescriptor.StateFormat.ShouldBe(GameServer.Aggregates.StateFormat.Compact);
     }
 
+    /// <summary>Slice 027 T020 (FR-018): the hidden members, set, round-trip compact storage; null (the default) is not written.</summary>
+    [Fact]
+    public void The_wallet_and_inventory_pass_with_their_hidden_members_set()
+    {
+        StorageConformance.Check(new WalletState
+        {
+            Balances = new Dictionary<string, long>(StringComparer.Ordinal) { ["gold"] = 5 },
+            HiddenBalances = new Dictionary<string, long>(StringComparer.Ordinal) { ["gold_earned"] = 9 },
+        }).ThrowIfFailed();
+        StorageConformance.Check(new InventoryState
+        {
+            Items = new Dictionary<string, long>(StringComparer.Ordinal) { ["potion"] = 1 },
+            HiddenItems = new Dictionary<string, long>(StringComparer.Ordinal) { ["key"] = 2 },
+        }).ThrowIfFailed();
+    }
+
     /// <summary>
     /// T036: the profile passes the kit check but stays standard: the purge job's due query compares
     /// <c>state.deleted.purgeAfterUtc</c> as an ISO string (<c>DueTimeFormat.Json</c>, index <c>ix_profile_deletion_due</c>), which

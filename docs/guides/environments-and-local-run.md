@@ -509,7 +509,7 @@ dotnet SampleHost.dll --upgrade-aggregates progress        # bắt buộc có id
 - **Khi nào là xong.** Lượt quét là một pass không thứ tự trên dữ liệu store đã ghi xuống đĩa (Couchbase range scan đọc snapshot trên
   đĩa của mỗi vbucket): document ghi ngay trước hoặc trong lượt có thể không có trong lượt đó, và instance còn chạy code cũ vẫn ghi
   document cũ. Vì vậy upgrade chỉ in `upgrade: complete: …` sau một lượt **không ghi gì**; còn ghi thì in `upgrade: not complete: …` —
-  chạy lại. Lượt xác nhận (và census dùng làm cổng gỡ upgrader hay `SplitFrom`, consumer guide §19) bắt đầu sau khi **mọi** instance
+  chạy lại. Lượt xác nhận (và census dùng làm cổng gỡ upgrader hay `SplitFrom`, consumer guide §20) bắt đầu sau khi **mọi** instance
   chạy code mới **và** store đã ghi xuống đĩa mọi thay đổi trước đó: Couchbase — hàng đợi ghi đĩa (disk write queue) của bucket về 0 trên
   UI/REST, hoặc chờ vài phút sau khi instance code cũ cuối cùng dừng; local File/in-memory ghi ngay.
 - Chạy lại luôn an toàn (idempotent, mỗi document quyết định theo chính transaction của nó); Ctrl+C dừng giữa hai document, exit 1.
@@ -531,7 +531,7 @@ hướng dẫn cho data team: `docs/guides/analytics.md`.
 
 Key còn lại (mặc định thường đủ): `GameServer:Analytics:QueueCapacity` (10 000), `GameServer:Analytics:DeliveryTimeoutMs`
 (500), `GameServer:Analytics:ResumeTrackerCapacity` (200 000), `GameServer:Analytics:LowDiskBytes` (1 GiB),
-`GameServer:Analytics:ErrorWindowSeconds` (300), `GameServer:Analytics:RetainLocalDays` (không đặt = server không xoá file; đặt = xoá file cũ của mọi instance của game trong thư mục, slice 025).
+`GameServer:Analytics:ErrorWindowSeconds` (300), `GameServer:Analytics:RetainLocalDays` (không đặt = server không xoá file; đặt = xoá file cũ của mọi instance của game trong thư mục, slice 025; bỏ qua với một Error khi thư mục có marker `.{gameId}.{environmentId}.deployment` của deployment khác).
 Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secret.
 
 ### 7.2 Checklist deploy
@@ -557,7 +557,8 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
   trùng → process thứ hai exit 1 nêu `Observability:InstanceId`. Kubernetes **Deployment**: `HOSTNAME` = tên pod, đổi mỗi lần
   restart → mỗi lần một bộ file mới. `GameServer:Analytics:RetainLocalDays` (slice 025) dọn file cũ của **mọi** instance của
   game trong thư mục, nên file của pod cũ trên volume dùng lại cũng được dọn; một thư mục analytics cho mỗi deployment (beta và
-  uat, hay game `x` và `x-y`, không dùng chung). Vẫn nên dùng **StatefulSet** (tên pod ổn định, volume theo pod) hoặc đặt
+  uat, hay game `x` và `x-y`, không dùng chung: marker `.{gameId}.{environmentId}.deployment` của deployment khác làm retention dừng,
+  một Error mỗi lượt). Vẫn nên dùng **StatefulSet** (tên pod ổn định, volume theo pod) hoặc đặt
   `Observability:InstanceId` rõ ràng, ổn định cho mỗi volume, để số file không tăng theo số lần restart.
 - **Đĩa treo**: sink ghi file đồng bộ, không theo cancellation; I/O bị treo chặn dispatcher và ngân sách drain lúc dừng
   (`GameServer:Hosting:ShutdownTimeoutSeconds`) **không giới hạn** được trường hợp này — process dừng khi orchestrator kill

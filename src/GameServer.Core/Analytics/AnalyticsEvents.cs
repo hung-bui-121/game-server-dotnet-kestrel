@@ -142,6 +142,11 @@ public static class AnalyticsFields
         }
     }
 
+    /// <remarks>
+    /// A hand-built <see cref="JsonValue"/> may hold a CLR value that serializes as a string without being one
+    /// (<see cref="DateTimeOffset"/>, <see cref="Guid"/>, <see cref="char"/>): only a value readable as a <see cref="string"/> can be
+    /// <c>""</c>, so <c>TryGetValue</c> is used (025 review r1 m2; <c>GetValue&lt;string&gt;</c> throws for those).
+    /// </remarks>
     private static bool IsEmpty(JsonNode? value) => value switch
     {
         null => true,
@@ -149,7 +154,7 @@ public static class AnalyticsFields
         JsonArray array => array.Count == 0,
         JsonValue scalar => scalar.GetValueKind() switch
         {
-            JsonValueKind.String => scalar.GetValue<string>().Length == 0,
+            JsonValueKind.String => scalar.TryGetValue<string>(out var text) && text.Length == 0,
             JsonValueKind.False => true,
             JsonValueKind.Null => true,
             _ => false,

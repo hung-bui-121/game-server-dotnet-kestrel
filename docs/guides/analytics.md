@@ -8,7 +8,7 @@ breaking change). Vận hành (volume, shipper, tzdata, rollback, re-drive): `do
 | `event` | Ý nghĩa | Độ tin cậy | Khoá dedupe |
 | --- | --- | --- | --- |
 | `payment` | một purchase được store xác minh **và** server đã cấp quà | **ít nhất một lần**: không bao giờ mất, có thể có bản sao | `transactionID` |
-| `ledger` | một thay đổi số dư resource (grant hoặc debit) đã commit: mua bằng tiền ảo, phần thưởng, IAP, quà khởi đầu, GM chỉnh, cheat ở dev. Thay collection `ledger` của database trước slice 019 | **ít nhất một lần**, như payment | `eventId` |
+| `ledger` | một thay đổi số dư resource (grant hoặc debit) đã commit, trừ resource `"ledger": false` (slice 027): mua bằng tiền ảo, phần thưởng, IAP, quà khởi đầu, GM chỉnh, cheat ở dev. Thay collection `ledger` của database trước slice 019 | **ít nhất một lần**, như payment | `eventId` |
 | `login` | `source = login`: login cấp session mới (guest, Google Play Games, Game Center, switch đã xác nhận). `source = resume`: player quay lại bằng session đã lưu, request đầu tiên của ngày local trên một server instance | **best effort**: hiếm khi mất (quá tải, lỗi đĩa, crash) — server đếm số bị mất | `eventId` (hiếm khi cần) |
 | `dev_command` | (slice 021) một command cheat (profile Dev) đã commit: ở local/dev, và ở beta/uat khi vận hành bật `GameServer:Staging:AllowCheatModule`. Audit cho QA/vận hành, **không** phải dữ liệu kinh doanh: loại khỏi mọi chỉ số | **ít nhất một lần**, như payment | `eventId` |
 
@@ -30,7 +30,8 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
   restart là một `instanceId` mới, tức một bộ file mới. Đừng giả định một instance = một file mỗi ngày; gom theo `event` và
   ngày trong record. Vận hành (StatefulSet hoặc `Observability:InstanceId`, volume bền): `docs/guides/environments-and-local-run.md` mục 7.2.
 - Retention trên volume của server (`GameServer:Analytics:RetainLocalDays`, slice 025): xoá file cũ của **mọi** instance của game
-  trong thư mục, kể cả file của pod đã bị thay. Shipper phải đẩy file đi trước khi tới hạn đó. Thư mục nằm trên SSD / block volume:
+  trong thư mục, kể cả file của pod đã bị thay. Shipper phải đẩy file đi trước khi tới hạn đó. Một thư mục analytics cho mỗi
+  deployment: Sink ghi marker `.{gameId}.{environmentId}.deployment` vào thư mục lúc start; lượt retention **bỏ qua** (một Error có `Fix:`) khi thư mục có marker của deployment khác, vì tên file không phân biệt được game `x` với `x-y` hay beta với uat (025 review r1 M1). Thư mục nằm trên SSD / block volume:
   mỗi batch có record ít-nhất-một-lần được `fsync` trước khi xác nhận.
 
 ## 3. Field chung (mọi record)
@@ -49,7 +50,7 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 | `utcOffset` | string | offset **tại thời điểm đó** (`+07:00`; `Europe/London` là `+00:00` mùa đông, `+01:00` mùa hè) |
 | `receiptId` | string | receipt của server — chỉ record ít-nhất-một-lần (payment, ledger, dev_command, event của game từ command) |
 | `operation` | string | (slice 025) lệnh server đã ghi record, ví dụ `iap.purchase`, `economy.adjust`, `cheat.grant` — cùng các record có `receiptId` |
-| `actorId` | string, tuỳ chọn | (slice 025) chỉ khi người chạy lệnh không phải chính player: staff id của GM, `system:…` của job |
+| `actorId` | string, tuỳ chọn | (slice 025) chỉ khi người chạy lệnh không phải chính player: staff id của GM (hoặc actor system do consumer tự dựng) |
 
 `{time}` là `chargeTime` với payment, `changeTime` với ledger, `activeTime` với login và `commandTime` với dev_command. Field chung
 đứng trước field riêng của event, theo thứ tự bảng trên. `login` không có `receiptId`, `operation`, `actorId`.
@@ -114,7 +115,8 @@ Một record cho mỗi thay đổi số dư của một resource; một lệnh c
 
 Dedupe theo `eventId` (bản sao của một record giống nhau ở mọi field, trừ có thể `userID` sau purge, như payment). Tổng `delta`
 theo `userID` + `resource` (sau dedupe) = số dư hiện tại của player, trừ thay đổi từ trước slice 019 (nằm ở collection `ledger`
-cũ của database, nếu deployment đã chạy bản cũ).
+cũ của database, nếu deployment đã chạy bản cũ). Từ slice 027 resource có `"ledger": false` trong `resources.json` (ví dụ bộ đếm trọn
+đời `gold_earned` của sample) **không có record nào**: không đối soát được nó từ file này, và resource đó không xuất hiện ở đây.
 
 Từ slice 025 `actorId` (và `operation`) là field chung của envelope; dòng `ledger` có cùng các key và giá trị như trước, thêm
 `operation`, `schemaVersion` vẫn 1.

@@ -10,7 +10,8 @@ public sealed record IapPurchaseCommand(VerifiedPurchase Purchase);
 /// <summary>
 /// Result of <c>iap.purchase</c>. Answer <c>OK</c>: <see cref="Granted"/> holds what was added. Answer <c>PURCHASE_PARKED</c>
 /// (committed, slice 023 FR-003): <see cref="Granted"/> is empty, <see cref="Parked"/> holds the grants kept in the parked entry
-/// <see cref="ParkedId"/>.
+/// <see cref="ParkedId"/>. Both leave out the resources the catalog marks <c>"clientVisible": false</c> (027 review r1 M2); the parked
+/// entry itself keeps every grant.
 /// </summary>
 public sealed record IapPurchaseResult(IReadOnlyList<IapGrant> Granted)
 {
@@ -134,7 +135,7 @@ public sealed class IapPurchaseHandler(
 
         if (plan is not null)
         {
-            return await IapSelfGrant.RunAsync(selfGrantingResolver!, plan, purchase, context, _reporter);
+            return await IapSelfGrant.RunAsync(selfGrantingResolver!, plan, purchase, context, resources, _reporter);
         }
 
         var transactionId = IapAnalytics.TransactionId(purchase);
@@ -157,7 +158,7 @@ public sealed class IapPurchaseHandler(
             // The ledger is an analytics stream (slice 019 FR-010) and analytics never carries a purchase token (LOG-05): the ledger
             // references the purchase by the transaction id of its payment record, the claim above keeps the store reference.
             IapGrants.Apply(context, resources, grants, new LedgerSource(LedgerSourceType, transactionId, orderId));
-            result = new IapPurchaseResult(grants);
+            result = new IapPurchaseResult(IapClientViews.Grants(grants, resources));
         }
         else
         {
@@ -175,9 +176,11 @@ public sealed class IapPurchaseHandler(
                 orderId,
                 grants,
                 context.Now,
-                ParkedPurchase.QuantityLimitReason);
+                ParkedReason(grants));
             state = state with { Parked = [.. state.Parked, parked] };
-            result = new IapPurchaseResult([]) { Parked = grants, ParkedId = parked.Id };
+
+            // 027 review r1 M2: the entry keeps every grant; the client is told only about the resources it may see.
+            result = new IapPurchaseResult([]) { Parked = IapClientViews.Grants(grants, resources), ParkedId = parked.Id };
             code = IapErrors.PurchaseParked;
         }
 
@@ -187,6 +190,13 @@ public sealed class IapPurchaseHandler(
         context.AddAnalyticsEvent(IapAnalytics.Payment, IapAnalytics.Fields(purchase));
         return code is null ? CommandOutcome<IapPurchaseResult>.Ok(result) : CommandOutcome<IapPurchaseResult>.Commit(result, code);
     }
+
+    /// <summary>
+    /// Why grants that do not fit are parked (027 review r1 n2): a retired resource (only with a catalog the <c>iap.products</c> rule did not
+    /// check, FR-043; delivery keeps the entry until support un-retires the resource or discards it) or, otherwise, a maxQuantity.
+    /// </summary>
+    private string ParkedReason(IReadOnlyList<IapGrant> grants) =>
+        grants.Any(g => resources.Find(g.Resource) is { Retired: true }) ? ParkedPurchase.RetiredResourceReason : ParkedPurchase.QuantityLimitReason;
 
     /// <summary>The <c>details</c> of <c>ALREADY_GRANTED</c> (FR-051): absent when the owner is not known.</summary>
     private static Dictionary<string, string>? GrantedTo(ClaimOwner owner) => owner switch

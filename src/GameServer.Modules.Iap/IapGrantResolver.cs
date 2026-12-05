@@ -149,6 +149,12 @@ internal static class IapGrantResolution
                 return $"the unknown resource '{grant.Resource}'";
             }
 
+            if (definition.Retired)
+            {
+                // Slice 027 FR-041: a retired resource can never be granted, so the purchase could never be delivered (nor parked).
+                return $"the retired resource '{grant.Resource}'";
+            }
+
             if (grant.Quantity < 1 || grant.Quantity > definition.MaxQuantity)
             {
                 return $"quantity {grant.Quantity} of '{grant.Resource}' (allowed 1..{definition.MaxQuantity})";

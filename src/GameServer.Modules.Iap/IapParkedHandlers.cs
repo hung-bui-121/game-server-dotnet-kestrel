@@ -14,7 +14,10 @@ public static class IapPermissions
 /// <summary>Request of <c>iap.deliver_parked</c>: no field.</summary>
 public sealed record IapDeliverParkedCommand;
 
-/// <summary>A parked entry delivered by <c>iap.deliver_parked</c>.</summary>
+/// <summary>
+/// A parked entry delivered by <c>iap.deliver_parked</c>; <paramref name="Grants"/> leaves out the resources the catalog marks hidden
+/// (027 review r1 M2).
+/// </summary>
 public sealed record DeliveredPurchase(string ParkedId, string Store, string ProductId, IReadOnlyList<IapGrant> Grants);
 
 /// <summary>Result of <c>iap.deliver_parked</c>: the entries delivered, in parked order, and how many stay parked.</summary>
@@ -52,6 +55,15 @@ public sealed class IapDeliverParkedHandler(ResourceCatalog resources, IIapRepor
                 continue;
             }
 
+            // Slice 027 FR-042: retired after the purchase was parked. Kept and reported in every run until support un-retires the
+            // resource (then it is delivered) or refunds and discards the entry.
+            if (entry.Grants.FirstOrDefault(g => resources.Find(g.Resource) is { Retired: true }) is { } retired)
+            {
+                _reporter.ParkedResourceRetired(context.Actor.PlayerId ?? string.Empty, entry.Id, retired.Resource);
+                kept.Add(entry);
+                continue;
+            }
+
             // Review r1 M1: a cap lowered after the purchase was parked. Kept (never discarded automatically) and reported in every run.
             if (IapGrantLimits.OverCap(entry.Grants, resources) is { } over)
             {
@@ -68,7 +80,8 @@ public sealed class IapDeliverParkedHandler(ResourceCatalog resources, IIapRepor
             }
 
             IapGrants.Apply(context, resources, entry.Grants, new LedgerSource(IapPurchaseHandler.LedgerSourceType, entry.TransactionId, entry.OrderId));
-            delivered.Add(new DeliveredPurchase(entry.Id, entry.Store, entry.ProductId, entry.Grants));
+            // 027 review r1 M2: the result lists only the resources the client may see; everything was granted.
+            delivered.Add(new DeliveredPurchase(entry.Id, entry.Store, entry.ProductId, IapClientViews.Grants(entry.Grants, resources)));
         }
 
         if (delivered.Count > 0)

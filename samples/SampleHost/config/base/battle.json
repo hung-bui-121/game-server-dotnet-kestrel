@@ -1,6 +1,10 @@
 {
   "maxStage": 3,
   "battleHours": 24,
+  "trophies": {
+    "win": 30,
+    "loss": 20
+  },
   "stages": [
     {
       "stage": 1,

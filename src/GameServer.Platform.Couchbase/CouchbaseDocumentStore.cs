@@ -355,6 +355,20 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         var collection = await connection.GetCollectionAsync(query.Collection);
         IScanType scanType = query.Prefix.Length == 0 ? new RangeScan() : new PrefixScan(query.Prefix);
         var results = collection.ScanAsync(scanType, new ScanOptions().IdsOnly(true).Token(cancellationToken));
+        await foreach (var id in ScanIdsAsync(results, query.Collection, cancellationToken))
+        {
+            yield return id;
+        }
+    }
+
+    /// <summary>
+    /// The ids of a range scan stream, SDK failures mapped: an unknown collection → <see cref="CollectionNotProvisionedException"/>;
+    /// a server without range scan (before 7.6) → <see cref="NotSupportedException"/> with a <c>Fix:</c> (internal for the
+    /// server-less mapping test, 025 review r1).
+    /// </summary>
+    internal static async IAsyncEnumerable<string> ScanIdsAsync(
+        IAsyncEnumerable<IScanResult> results, string collectionName, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         await using var enumerator = results.GetAsyncEnumerator(cancellationToken);
         while (true)
         {
@@ -370,12 +384,12 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
             }
             catch (Exception ex) when (CouchbaseCollectionProbe.IsUnknownCollection(ex))
             {
-                throw new CollectionNotProvisionedException(query.Collection, ex);
+                throw new CollectionNotProvisionedException(collectionName, ex);
             }
             catch (CbFeatureNotAvailable ex)
             {
                 throw new NotSupportedException(
-                    $"Key scan of collection '{query.Collection}' failed: KV range scan needs Couchbase Server 7.6 or later. " +
+                    $"Key scan of collection '{collectionName}' failed: KV range scan needs Couchbase Server 7.6 or later. " +
                     "Fix: upgrade the cluster to Couchbase Server 7.6+, or list these documents with a field and an index (ReferenceQuery).",
                     ex);
             }

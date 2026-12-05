@@ -40,7 +40,7 @@ public sealed record IapState
 /// <param name="OrderId">Store order id when known.</param>
 /// <param name="Grants">What the purchase grants.</param>
 /// <param name="ParkedAtUtc">Server time of the purchase command.</param>
-/// <param name="Reason">Why it is parked: <see cref="QuantityLimitReason"/>.</param>
+/// <param name="Reason">Why it is parked: <see cref="QuantityLimitReason"/> or <see cref="RetiredResourceReason"/>.</param>
 public sealed record ParkedPurchase(
     string Id,
     string Store,
@@ -53,6 +53,12 @@ public sealed record ParkedPurchase(
 {
     /// <summary>The grants would exceed a resource's <c>maxQuantity</c>.</summary>
     public const string QuantityLimitReason = "quantity_limit";
+
+    /// <summary>
+    /// A grant names a retired resource (027 review r1 n2; only with a catalog the <c>iap.products</c> rule did not check, FR-043): delivery
+    /// keeps the entry until support un-retires the resource or refunds and discards it.
+    /// </summary>
+    public const string RetiredResourceReason = "resource_retired";
 }
 
 public static class IapAggregates

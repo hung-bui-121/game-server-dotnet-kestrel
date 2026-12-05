@@ -490,7 +490,7 @@ host's exception at the first call — and `PreviewCommit` plans the host's writ
 19.1) and the carried entries, with the same receipt size. `SeedDocument` accepts an aggregate of Touches or Reads, the split source
 of one of them, or a split target of a Touches source; another id throws and names the allowed ones. `Presence(id)` answers like the
 host (`AggregatePresence(Exists, Rev, FromSplit)`; `Seed` = exists at rev 1); `WithAggregateSettings(...)` turns write-back off for
-a test. `AggregateEvolutionCheck.Split(...)` previews one stored source document split into its targets (section 19.2).
+a test. `AggregateEvolutionCheck.Split(...)` previews one stored source document split into its targets (section 20.2).
 
 ### 5.2 The game host on its real local flavor — `LocalFlavorFactory<Program>`
 
@@ -787,6 +787,7 @@ answered `ACCOUNT_DELETED` because a previous call committed it) is not covered.
 | `PURCHASE_PARKED` (iap, slice 023) | 200 (business) | no | **yes** (paid and kept in section `iap`: acknowledge, section 17) |
 | `PRODUCT_NOT_CONFIGURED` (iap, slice 023) | 200 (business) | no | no (do not acknowledge) |
 | `ALREADY_GRANTED` (economy; iap purchase) | 200 (business) | no | no (an earlier claim was kept: acknowledge an IAP purchase; iap: `details.granted_to`) |
+| `RESOURCE_RETIRED` (economy, slice 027) | 200 (business) | no | no (a grant of a retired resource; section 19.5) |
 | `PURCHASE_ACCOUNT_MISMATCH` (iap, slice 023, `Iap:AccountBinding=IfPresent`) | 200 (business) | no | no (do not acknowledge) |
 | `AGGREGATE_VERSION_AHEAD`, `AGGREGATE_UNREADABLE` | 503, 500 | yes, no | no (refused before the handler) |
 | `AGGREGATE_TOO_LARGE`, `COMMAND_OUTPUT_TOO_LARGE` | 200 (business) | no | no |
@@ -1187,7 +1188,13 @@ client.Sections.SectionsReset += reset => readModel.Reload();   // reset.Removed
    with the same payload) — tests that assert "no write" on old documents expect it, or set
    `GameServer:Aggregates:WriteBackUpgrades=false` (BC-2); code that calls `AggregateDocumentSerializer.Load` directly on a split
    target goes through the host readers or the kit (BC-3); raw readers of `pa_*` ignore the envelope field `splits` (BC-4). A game
-   workaround that moved data between aggregates by hand becomes a `SplitFrom` declaration (section 19.2).
+   workaround that moved data between aggregates by hand becomes a `SplitFrom` declaration (section 20.2).
+   Economy resources (slice 027, release note `specs/027-economy/release-notes-draft.md`): a `clientVisible: false` resource is
+   read through `BalanceOf` / `QuantityOf` / `EconomyOperations.Balance`, not `Balances[id]` / `Items[id]` (BC-1); write wallet and
+   inventory only through `EconomyOperations` (BC-2); move a game-kept lifetime counter into `resources.json` with `"ledger": false`
+   and `GrantUpTo`; `RESOURCE_RETIRED` (11006) is a new business code; tests that pin `economy.resource_options` labels or expect a
+   debit above a lowered cap to fail change; a flag written in another case (`"Retired"`) and an `iap.json` grant of a
+   `"ledger": false` resource now stop the host; IAP results and section `iap` leave out hidden resources. See §19.
 8. Build Debug and Release (0 warnings) and run the full game test suite; run the host once with `run-local`.
 9. Remove the workarounds the release notes list as removable (code, `FRAMEWORK-GAP` markers, friction-log entries).
 10. Commit the gitlink, the copied files, the regenerated client files, the GM document, the docs and the removed workarounds
@@ -1826,7 +1833,7 @@ One broken aggregate no longer takes down the snapshot or the login (FG-029). Tw
 | Code | Number | HTTP | Retryable | Cause |
 | --- | --- | --- | --- | --- |
 | `AGGREGATE_VERSION_AHEAD` | 24 | 503 | yes (`retry_after_ms = 1000`) | the stored `schemaVersion` is newer than the code's (a rolling deploy) |
-| `AGGREGATE_UNREADABLE` | 25 | 500 | no | an upgrader is missing or threw, an envelope field has the wrong type, the state is missing, `null`, not a JSON object or does not deserialize, the `splits` field is damaged, the split state of an absent target cannot be built (`split_failed`, section 19.2), or the wire mapper threw |
+| `AGGREGATE_UNREADABLE` | 25 | 500 | no | an upgrader is missing or threw, an envelope field has the wrong type, the state is missing, `null`, not a JSON object or does not deserialize, the `splits` field is damaged, the split state of an absent target cannot be built (`split_failed`, section 20.2), or the wire mapper threw |
 
 - The snapshot, the login, a command replay, the command response after a mapper failure and the GM player view answer 200
   **without** the broken section and list it in `unavailable_sections` (`{id, code, code_number}`, ordered by id). A section is
@@ -2651,7 +2658,8 @@ if (!alive)
 ### 18.2 Walking a collection in a lease job
 
 A collection with no field to query (no `ReferenceQuery` index) is listed with `IMaintenanceScanStore`: one pass over the keys
-that start with a prefix. Take it in the constructor of an `ILeaseJob` (never in a query handler, scope resolver or grant
+that start with a prefix **as the store holds them when the pass starts — on Couchbase, the vbuckets' on-disk snapshot, so a
+document written or removed shortly before the pass may be missing or still listed**. Take it in the constructor of an `ILeaseJob` (never in a query handler, scope resolver or grant
 resolver: startup rejects that with one line).
 
 ```csharp
@@ -2681,7 +2689,10 @@ registered with `JobDescriptor` by a test module): a run cancelled mid-pass leav
 
 - **No order and no cursor.** Keys arrive in an unspecified order (in-memory and File happen to be sorted; Couchbase is not).
   A run that stops (shutdown, lost lease, cancellation) does not resume: the next run starts a new pass. So make the work per
-  key idempotent (a removed key is simply gone; a CAS write that loses is judged again next pass).
+  key idempotent (a removed key is simply gone; a CAS write that loses is judged again next pass) and the job restartable.
+- **"Complete" needs a quiet pass.** A job whose result must be complete ("no orphan left") finishes only after a pass that
+  found no work, or after a pass that started at least a delay the job documents after the last write that could create work.
+  One pass alone proves nothing on Couchbase (see below).
 - **Exactly once per pass** for documents that exist for the whole pass; a document created or removed during the pass may or
   may not appear. On Couchbase the scan reads the vbuckets' **on-disk** snapshot: a document written or removed shortly before
   the pass may be missing or still listed until it is persisted (and for a moment after: even a durable write can lag about a
@@ -2697,7 +2708,7 @@ registered with `JobDescriptor` by a test module): a run cancelled mid-pass leav
 ### 18.3 Game analytics events
 
 - Every event a command records with `ctx.AddAnalyticsEvent` gets `operation` (the command's operation) after `receiptId`, and
-  `actorId` when another actor than the player ran the command (a GM, a `system:` job). Do not put either in the fields: a field
+  `actorId` when another actor than the player ran the command (a GM staff id, or a consumer-built system actor). Do not put either in the fields: a field
   with that name is dropped from such a record (one Error log per event type). Best-effort events (`IAnalyticsEmitter.TryEmit`)
   have neither key and keep fields with these names.
 - An event type may leave empty fields out:
@@ -2714,19 +2725,154 @@ public static readonly AnalyticsEventType RewardClaimed = new("reward_claimed", 
 ### 18.4 Analytics files on a reused volume
 
 - `GameServer:Analytics:RetainLocalDays` deletes, at start and at each UTC day change, the old data files of **every** instance
-  of the game in the directory, so the files of a replaced pod are cleaned by the pods that remain. A file that cannot be deleted
-  is skipped (one Warning per pass) and tried again the next day. Lock files and other files stay.
-- Use **one analytics directory per deployment**: beta and uat of one game, or games `x` and `x-y`, must not share one.
+  of the game in the directory, so the files of a replaced pod are cleaned by the pods that remain. The pass runs in the
+  background, never on the write path. A file that cannot be deleted is skipped (one Warning per pass) and tried again the next
+  day. The lock file `.{game}-{instance}.lock` of another instance goes too once nobody holds it and that instance last started
+  before the same day; other files stay.
+- Use **one analytics directory per deployment**: beta and uat of one game, or games `x` and `x-y`, must not share one. File
+  names cannot tell them apart (game `x` with instance `y-pod1` and game `x-y` with instance `pod1` write the same prefix), so
+  every sink writes a marker `.{gameId}.{environmentId}.deployment` at start, and retention **skips the pass** with one Error
+  (`Fix: one analytics directory per deployment …`) while the directory holds another deployment's marker. Delete a marker only
+  once its deployment is gone for good.
 - Keep the directory on SSD or a block volume: every batch with an at-least-once record (payment, ledger, dev_command, game
   events) is fsynced before the command's inline ack; on HDD that is 20–300 ms per batch, enough to push deliveries past
   `DeliveryTimeoutMs`.
 
-## 19. Evolving an aggregate (slice 026, v0.8.1)
+## 19. Economy resources: hidden, unledgered, retired, clamped (slice 027, v0.8.1)
+
+PCR economy is the reference (schema, operations, lines); this section is what a game does with it.
+
+### 19.1 Resource flags
+
+Three optional booleans on a `resources.json` row; an absent flag keeps today's meaning, every combination is valid:
+
+| Flag | Default | `false` / `true` means |
+| --- | --- | --- |
+| `clientVisible` | `true` | `false`: the balance is kept in `WalletState.HiddenBalances` / `InventoryState.HiddenItems` and never reaches the client, whatever member holds it: no section (login, snapshot, `updates`, replay), no other player's query, no `iap.purchase` / `iap.deliver_parked` result and no entry of section `iap` names it; the server, GM and the player's own queries read it. `cheat.grant` (Development/Test only) still returns its `BalanceAfter` |
+| `ledger` | `true` | `false`: no `ledger` analytics record for this resource from any write (game commands, GM, cheat, IAP, initializers); GM audits stay |
+| `retired` | `false` | `true`: every grant answers `RESOURCE_RETIRED` (11006, HTTP 200, not retryable); debits and reads work |
+
+```json
+{"id": "CASH_EARNED", "kind": "currency", "maxQuantity": 1000000000000000, "displayName": "Cash earned", "clientVisible": false, "ledger": false}
+```
+
+A value that is not a JSON boolean (`null` included) stops the host with `'{flag}' must be a boolean, found {kind}`; a flag written in
+another case stops it with `'Retired' must be written 'retired'` (the catalog would read `"Retired"`, the config rules would not).
+Flipping `clientVisible` on live data needs no migration: from the next start the economy's client state filter drops the resource from
+every payload, wherever it is stored, and the key moves to its member at the next economy write of that aggregate, without a balance
+change or a ledger record. The other way round (hidden made visible) the client sees the balance only after that write. Accounts that hold no hidden resource store and send exactly the `v0.8.0` bytes.
+A replay returns the stored result bytes, so an `iap.purchase` / `iap.deliver_parked` result committed before the flip can still name
+the now hidden grant when its request is replayed, for up to `GameServer:Commands:ReplayWindowHours` (027 review r2 n1).
+`clientVisible: false` hides the balance; the resource row itself ships with GetConfig when `resources.json` is in the manifest's
+`clientVisible` list.
+
+Paid goods keep their ledger: an `iap.json` grant of a `"ledger": false` resource stops the host. A self-granting IAP resolver is game
+code the rule cannot read: grant only ledgered resources for what a player pays.
+
+### 19.2 Reading a balance
+
+Read through the economy, never through the dictionaries: `EconomyOperations.Balance(context, resources, id)` in a handler,
+`wallet.BalanceOf(id)` / `inventory.QuantityOf(id)` on a state you already hold (both members added). `Balances["CASH_EARNED"]` of
+a hidden resource is absent (027/BC-1). Write only through `EconomyOperations`: every write normalizes the aggregate (027/BC-2), a
+direct `context.Set` of `wallet` / `inventory` does not.
+
+### 19.3 A lifetime counter
+
+A counter is an ordinary resource of the **same kind** as what it counts (same aggregate, no extra Touch) with `"ledger": false`,
+`"clientVisible": false` when the client must not see it, and a large `maxQuantity`. What counts is game code: call `GrantUpTo` on
+the counter right after the grant it counts, in the same command. `GrantUpTo` clamps at the cap (a full counter stops counting, it
+never rejects the command) and writes nothing when it applies 0.
+
+```csharp
+/// <summary>Grants cash a battle earned and counts it into the lifetime counter CASH_EARNED (hidden, unledgered).</summary>
+public static class GameCash
+{
+    public const string Cash = "CASH";
+    public const string CashEarned = "CASH_EARNED";
+
+    public static ErrorCode? GrantEarned(ICommandContext context, ResourceCatalog resources, long amount, LedgerSource source)
+    {
+        if (EconomyOperations.Grant(context, resources, Cash, amount, source) is { } error)
+        {
+            return error;
+        }
+
+        // Counted right after the grant it counts, clamped at the counter's cap; "ledger": false, so no ledger record.
+        return EconomyOperations.GrantUpTo(context, resources, CashEarned, amount, source).Error;
+    }
+
+    public static long Earned(ICommandContext context, ResourceCatalog resources) => EconomyOperations.Balance(context, resources, CashEarned);
+}
+```
+
+A game that kept such a counter in its own aggregate (and its own "earned" ledger) moves it into `resources.json` and drops the
+aggregate; reset dev data at the bump.
+
+Never retire a counter that code still counts into: `GrantUpTo` of a retired resource answers `RESOURCE_RETIRED`, and the counting
+command is rejected with it (the sample's `battle.json` rule refuses a retired `gold_earned` or `trophy`). To stop counting, delete the
+`GrantUpTo` call first; then the row can go through §19.5 like any resource.
+
+### 19.4 Penalties and prices
+
+| Need | Call | At a balance below the amount |
+| --- | --- | --- |
+| a price (the player must have it) | `EconomyOperations.Debit` | `INSUFFICIENT_FUNDS`, nothing written |
+| a penalty (take what is there) | `EconomyOperations.DebitUpTo` | takes the balance; at 0 writes nothing, no ledger record |
+| a reward that must not fail at the cap | `EconomyOperations.GrantUpTo` | grants up to `maxQuantity` |
+
+`GrantUpTo` / `DebitUpTo` return `EconomyChange(Error, Applied, BalanceAfter)`: `Error` is `INVALID_QUANTITY`, `UNKNOWN_ITEM` or
+(grant) `RESOURCE_RETIRED`, with nothing written. The floor is 0 for every resource. A debit is never refused for being above
+`maxQuantity`: after you lower a cap, players above it can still spend.
+
+```csharp
+var lost = EconomyOperations.DebitUpTo(context, resources, "TROPHY", 20, new LedgerSource("battle"));
+if (lost.Error is { } error)
+{
+    return CommandOutcome<BattleResult>.Reject(error);
+}
+```
+
+### 19.5 Retiring a resource
+
+1. Set `"retired": true`. Grants stop (`RESOURCE_RETIRED`; show "no longer available" if a client action can reach one). Startup
+   refuses config that grants it: `iap.json` grants and the sample's rewards report `resource '{id}' is retired in resources.json`;
+   give your own grant rules `ResourceReferences.CheckLine(…, retiredFix: "…")` (prices pass nothing: a debit is fine). An account
+   initializer must not grant it (account creation would fail).
+2. Convert or remove the balances players still hold: a game command (`Debit` / `DebitUpTo`, then grant the replacement) or GM
+   `economy.adjust` with a negative delta (a positive one answers `RESOURCE_RETIRED`). Nothing removes balances automatically.
+3. Delete the row. A stray balance found later: re-add the row retired, with the same `clientVisible` it had (else the next write moves
+   the key, and a hidden resource re-added visible would reach the client), then debit it.
+
+A parked IAP purchase that grants a retired resource is kept (one Warning per delivery): un-retire to deliver it, or refund and
+`iap.discard_parked` (PCR iap). A self-granting resolver gets `RESOURCE_RETIRED` from `EconomyOperations` and may `Reject` with it.
+
+### 19.6 Testing with the kit
+
+`CommandContextDouble` uses the real economy: seed the aggregates, run the code, read `Written<WalletState>` (both members) and the
+outbox (`ledger` records only for ledgered resources).
+
+```csharp
+[Fact]
+public void Earned_cash_is_counted_hidden_and_unledgered()
+{
+    var context = CommandContextDouble.Create(BattleEndHandler.Operation, new EconomyModule(), new GameModule())
+        .Seed(EconomyAggregates.Wallet, new WalletState());
+
+    GameCash.GrantEarned(context, Resources, 50, new LedgerSource("battle")).ShouldBeNull();
+
+    var wallet = context.Written<WalletState>(EconomyAggregates.Wallet)!;
+    wallet.Balances["CASH"].ShouldBe(50);
+    wallet.HiddenBalances!["CASH_EARNED"].ShouldBe(50); // never sent to the client
+    context.Outbox.Count(e => e.Payload!["event"]!.GetValue<string>() == "ledger").ShouldBe(1); // CASH only
+}
+```
+
+## 20. Evolving an aggregate (slice 026, v0.8.1)
 
 Change what a player aggregate stores without losing data: bump its version with an upgrader, or move part of it to a new aggregate
 with `SplitFrom`. Contract: PCR platform §6 (rules, metrics, removal rule) and §17 (host modes).
 
-### 19.1 Bump a version
+### 20.1 Bump a version
 
 1. Raise `schemaVersion` in the descriptor and add an upgrader from the previous version
    (`new DelegateAggregateUpgrader(fromVersion, state => …)`, a `JsonObject` in and out; every step from 1 needs one).
@@ -2748,7 +2894,7 @@ with `SplitFrom`. Contract: PCR platform §6 (rules, metrics, removal rule) and 
    `upgrade: complete`, after every server runs the new code and the store has written its queue to disk (a few minutes after the
    last old server stopped). The upgrade says `complete` only after a pass that wrote nothing; run it again until it does.
 
-### 19.2 Split an aggregate
+### 20.2 Split an aggregate
 
 Move `guideSeen` out of `progress` (v1) into a new aggregate `guide`: the source's upgrader drops the part, the target declares where
 its state comes from while it has no document of its own.
@@ -2851,12 +2997,12 @@ This example is compiled and run as written in `tests/SampleGame.Tests/GuideAggr
 - **Commands need no change.** A command on the target touches only the target; a command on the source touches only the source.
   `ICommandContext.Presence(id)` says whether the aggregate exists, its rev and whether its state came from the split.
 
-The rollout: deploy the code (the deploy rule of 19.1 holds for the source's new version); count with
+The rollout: deploy the code (the deploy rule of 20.1 holds for the source's new version); count with
 `--aggregate-census progress,guide` (`carrying guide=…` is the number of `progress` documents still carrying the part); complete
 the split with `<host> --upgrade-aggregates progress` — it stores every absent `guide` that has data, writes `progress` at v2 without
 entries and skips players being purged. `--upgrade-aggregates guide` upgrades only stored `guide` documents: absent ones are found
 only from their source, and the line printed says so. **Removal rule:** remove `SplitFrom` and the source's upgrader from v1 only
-when a census (timed as in 19.1) shows no `progress` document at v1 and `carrying none` for `guide`; removing them earlier reads every
+when a census (timed as in 20.1) shows no `progress` document at v1 and `carrying none` for `guide`; removing them earlier reads every
 un-stored split state as the default — data lost by configuration, and nothing at startup can see it.
 
 **Old clients.** A client built before the split reads the moved fields from the source section and does not know the new section.

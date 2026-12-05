@@ -30,6 +30,7 @@ public static class AnalyticsFileExtensions
         var instanceId = gameServer.Runtime.InstanceId;
         var contentRoot = host.Environment.ContentRootPath;
         var gameId = gameServer.Options.GameId;
+        var environmentId = gameServer.Options.EnvironmentId;
         var services = gameServer.Services;
 
         services.AddSingleton(sp =>
@@ -40,6 +41,7 @@ public static class AnalyticsFileExtensions
             var sink = new AnalyticsFileSink(
                 directory,
                 gameId,
+                environmentId,
                 instanceId,
                 active,
                 options.RetainLocalDays,

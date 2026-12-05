@@ -5,7 +5,8 @@ SMP-04, ANA-01.
 
 Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `019-storage-footprint` (phát hành v0.8.0; ledger IAP, mục kích thước receipt)
 + nhánh `023-iap` (phát hành v0.8.0; purchase parked và các mục slice 023 bên dưới) + nhánh `024-iap-grant-resolver` (phát hành
-v0.8.0; resolver tự cấp, mục "Resolver tự cấp").
+v0.8.0; resolver tự cấp, mục "Resolver tự cấp") + nhánh `027-economy` (phát hành v0.8.1; resource retired: luật `iap.products`,
+output của resolver, entry parked, resolver tự cấp).
 
 ## Luồng
 
@@ -194,6 +195,8 @@ kiểm tham chiếu). Key sản phẩm lặp trong cùng object là lỗi loader
 | `grants` thiếu / rỗng | `[module iap] config iap.json key '{key}': 'grants' must be a non-empty array. Fix: list what the product grants (IAP-01).` |
 | grant không phải object | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: the grant must be an object, found {kind}. Fix: correct the grant (IAP-01).` |
 | resource chưa định nghĩa | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: resource '{resource}' is not defined in resources.json. Fix: add it to resources.json or correct the grant (ECO-07, IAP-01).` |
+| resource retired (slice 027 FR-040; dòng resource lạ thắng) | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: resource '{resource}' is retired in resources.json. Fix: grant a resource that is not retired, or set "retired": false (ECO-07, IAP-01, FG-056).` |
+| resource `"ledger": false` (027 review r1 m2; `ResourceReferences.IsUnledgered`) | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: resource '{resource}' has "ledger": false in resources.json, and a paid grant keeps its ledger record. Fix: grant a resource that keeps its ledger, or remove "ledger": false (ECO-06, IAP-01, FG-049).` |
 | `quantity` ngoài 1..`maxQuantity` | `[module iap] config iap.json at $.products['{key}'].grants[{i}]: 'quantity' must be an integer from 1 to {maxQuantity} (maxQuantity of '{resource}'), found {value}. Fix: correct the grant (IAP-01).` |
 | tổng các grant của một resource trong product > `maxQuantity` (slice 023 review r1 M1: purchase không bao giờ giao được; dòng có quantity sai không tính vào tổng) | `[module iap] config iap.json key '{key}': the grants of '{resource}' add up to {total}, more than its maxQuantity {maxQuantity}: the purchase could never be delivered. Fix: merge or lower the grants of that resource, or raise its maxQuantity (IAP-01).` |
 
@@ -233,8 +236,14 @@ Một purchase đã trả tiền mà quà vượt `maxQuantity` của một reso
 | `orderId` | order id của store (wire: rỗng khi không có) |
 | `grants[]` | quà của lúc mua (giá đã trả) |
 | `parkedAtUtc` / `parked_at_utc_ms` | giờ server của command purchase |
-| `reason` | `quantity_limit` |
+| `reason` | `quantity_limit`; `resource_retired` (`IapState.RetiredResourceReason`, 027 review r1 n2) khi một grant là resource retired |
 | `purchaseCounts` / `purchase_counts` | `"{store}:{productId}"` → số `iap.purchase` đã commit (cấp hay park) từ slice 023 (FR-045) |
+
+**Client không thấy resource ẩn** (027 review r1 M2): result `iap.purchase` (`granted`, `parked`), result `iap.deliver_parked` (grants
+của entry đã giao) và section `iap` (grants của entry parked, qua client state filter `AddClientStateFilter<IapState>` —
+`IapClientViews`) bỏ grant của resource `"clientVisible": false`. Entry lưu trữ giữ nguyên mọi grant (byte không đổi); GM thấy đủ.
+Replay trả byte result đã lưu, nên result commit trước khi đổi `clientVisible` vẫn có thể nêu grant giờ đã ẩn khi request đó được
+replay, tối đa `GameServer:Commands:ReplayWindowHours` (027 review r2 n1).
 
 **Vòng đời.**
 
@@ -253,7 +262,13 @@ Một purchase đã trả tiền mà quà vượt `maxQuantity` của một reso
    ở lại và **không chặn** entry sau. Kết quả: entry đã giao (`parked_id`, store, product, grants) và số còn lại. Luôn `OK`, kể cả
    khi không giao gì (vẫn có receipt; idempotent theo request id). Không có record `payment` thứ hai (FR-007). Hai lệnh song song:
    một commit, lệnh kia chạy lại trên state mới và giao 0 (hoặc `CONCURRENT_UPDATE` 409 khi hết lượt) — không bao giờ giao hai lần.
-   Entry có resource đã bị xoá khỏi `resources.json` được giữ lại và log Warning; support discard nó. Entry mà tổng một resource
+   Entry có resource đã bị xoá khỏi `resources.json` được giữ lại và log Warning; support discard nó. Entry có grant của một
+   resource **retired** (slice 027 FR-042; kiểm ngay sau resource lạ) cũng được giữ, không chặn entry sau, và báo qua
+   `IIapReporter.ParkedResourceRetired(playerId, parkedId, resource)` (thân mặc định rỗng); `IapReporter` log Warning
+   `iap.deliver_parked kept parked purchase {ParkedId} of player {PlayerId}: resource '{Resource}' is retired in resources.json. Fix:
+   support un-retires it to deliver, or refunds and discards it (GM iap.discard_parked) (PCR iap).` ở mỗi lần giao. Purchase
+   `iap.json` cấp resource retired (chỉ khi luật bị bỏ qua, ví dụ catalog dựng tay trong test; FR-043): `Fits` trả false nên purchase
+   park với `reason` = `resource_retired` (review r1 n2: support phân biệt với entry chờ chỗ), và lần giao giữ nó. Entry mà tổng một resource
    **giờ** vượt `maxQuantity` (cap bị hạ sau khi park, review r1 M1) cũng được giữ (không bao giờ tự discard), log Warning
    `iap.deliver_parked kept parked purchase {id} … more than its maxQuantity {max} now …` + counter `iap_parked_never_fits_total` ở
    **mỗi** lần giao (mỗi entry), để support thấy: nâng lại cap, hoặc hoàn tiền rồi discard. Hai báo cáo này đến từ mọi attempt của
@@ -276,8 +291,8 @@ trong Play Console / App Store Connect theo `orderId` / `transactionId` rồi g�
 purchase chưa acknowledge và nó được cấp (Google trong 3 ngày); park sẽ khiến client acknowledge và mất cơ hội đó.
 
 **Logs và metric.** Báo cáo của handler đi qua `IIapReporter` (business project không có logger, ARC-01; module đăng ký
-`IapReporter`): Error cho sản phẩm thiếu, parking đầy và purchase không bao giờ vừa; Warning cho entry có resource lạ hoặc vượt cap
-hiện tại. `IapMetrics` (`GameServer.Iap`): `iap_parking_full_total`, `iap_purchase_never_fits_total`, `iap_parked_never_fits_total`
+`IapReporter`): Error cho sản phẩm thiếu, parking đầy và purchase không bao giờ vừa; Warning cho entry có resource lạ, resource
+retired (slice 027) hoặc vượt cap hiện tại. `IapMetrics` (`GameServer.Iap`): `iap_parking_full_total`, `iap_purchase_never_fits_total`, `iap_parked_never_fits_total`
 (mỗi entry mỗi lần giao). Thành viên mới của `IIapReporter` có thân mặc định rỗng (implementation cũ vẫn biên dịch).
 
 **Giới hạn đã biết: entry parked không được đối chiếu với hoàn tiền.** `iap.deliver_parked` không hỏi store purchase còn hiệu lực
@@ -308,7 +323,7 @@ thiểu **trước** khi server có slice 023 phục vụ (release notes 023, ch
   đọc trước khi tăng: lần mua đầu = 0. **Purchase trước slice 023 không được đếm**: bonus lần đầu sẽ được cấp thêm một lần cho người
   đã mua trước khi nâng cấp (ghi trong release notes).
 - **Output sai (FR-046):** danh sách rỗng, hơn `IapGrantRequest.MaxGrants` = 32 grant (review r1 m3), phần tử null, resource không
-  có trong `resources.json`, quantity < 1, hoặc tổng quantity của một resource > `maxQuantity` (review r1 M1: không bao giờ giao được) →
+  có trong `resources.json`, resource retired (slice 027 FR-041: vấn đề `the retired resource '{id}'`), quantity < 1, hoặc tổng quantity của một resource > `maxQuantity` (review r1 M1: không bao giờ giao được) →
   `InvalidOperationException` `IAP grant resolver <FullName> returned <vấn đề> for '<store>:<productId>'. Fix: …` → runner trả
   `INTERNAL` (500) và log exception; không commit gì, claim còn trống: sửa xong, lần store đưa lại purchase thì được cấp. Client
   không acknowledge `INTERNAL`.
@@ -410,6 +425,10 @@ park; client không acknowledge (store đưa lại purchase: cùng token đượ
 024 S2):** Google tự hoàn tiền purchase không được acknowledge trong 3 ngày (mục "Lỗi", V30), nên người chơi ở cap quá 3 ngày mất
 purchase (được hoàn tiền, không nhận gì); Apple đưa lại và không tự hoàn tiền. Game nên hiện lời nhắc "dọn chỗ" khi nhận mã từ chối
 của resolver. Dòng Warning của reporter nói cùng điều đó ("the store presents the purchase again or refunds it").
+Resource retired (slice 027 FR-044, không đổi code): `EconomyOperations.Grant` / `GrantUpTo` trong `GrantAsync` trả
+`RESOURCE_RETIRED`; resolver có thể `Reject` với mã đó (hoặc không bán sản phẩm nữa: bỏ nó khỏi `Products`). Hàng trả tiền giữ
+ledger (027 review r1 m2): luật `iap.json` từ chối grant resource `"ledger": false`, nhưng không đọc được code của resolver — resolver chỉ
+cấp resource có ledger cho thứ người chơi trả tiền. Grant resource ẩn của resolver không có trong `granted` của result (M2).
 `IIapReporter.SelfGrantRejected(playerId, store, productId, transactionId, code)` (thân mặc định rỗng); `IapReporter` log Warning
 `iap purchase refused by the self-granting resolver: player …, product {store}:{productId}, transactionID …, answered {code} with
 nothing committed (…)` (không token) và đếm `iap_self_grant_rejected_total{code}` (meter `GameServer.Iap`). Báo mỗi attempt (như 023

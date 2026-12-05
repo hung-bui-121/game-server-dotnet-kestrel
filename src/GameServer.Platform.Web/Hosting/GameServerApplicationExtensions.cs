@@ -1,4 +1,5 @@
 using GameServer.Config;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Config;
 using GameServer.Platform.Diagnostics;
 using GameServer.Platform.Outbox;
@@ -39,9 +40,10 @@ public static class GameServerApplicationExtensions
 
         // First block (R10): config, registry, module rules and declared catalogs, before anything resolves a catalog.
         var configWarnings = ConfigStartup.Run(services, options, registry, errors);
+        var configFailed = errors.Count > 0;
         var catalog = services.GetRequiredService<WireCatalog>();
         errors.AddRange(catalog.Validate());
-        ValidateServices(services, options, registry, errors);
+        ValidateServices(services, options, registry, errors, configFailed);
 
         DeploymentChecks.ValidateSecretSources(app.Configuration, options, errors);
         DeploymentChecks.ValidateShutdown(options, errors);
@@ -371,7 +373,8 @@ public static class GameServerApplicationExtensions
         (services.GetService<IMaintenanceQueryStore>() as IStateFormatAwareStore)?.UseAggregateStates(registry.AggregateStates());
     }
 
-    private static void ValidateServices(IServiceProvider services, GameServerOptions options, ModuleRegistry registry, List<string> errors)
+    private static void ValidateServices(
+        IServiceProvider services, GameServerOptions options, ModuleRegistry registry, List<string> errors, bool configFailed)
     {
         var store = services.GetService<ITransactionalDocumentStore>();
         if (store is null || services.GetService<IKeyValueStore>() is null)
@@ -429,6 +432,11 @@ public static class GameServerApplicationExtensions
                     $"[aggregate {aggregate.AggregateId}] is client-visible but has no wire mapper. " +
                     "Fix: services.AddAggregateWireMapper<TState, TWire>(id, map) in the module adapter (API-10).");
             }
+
+            // 027 review r2 m1: after the config phase, so a filter taking a declared catalog is created here, not on the first payload.
+            // A failed config phase skips the creation: a factory reading a catalog the phase reported would only repeat its line (a
+            // host's own catalog registration that throws is not marked unavailable); the start fails anyway.
+            errors.AddRange(services.GetRequiredService<ClientStateFilters>().Check(registry.Aggregates, createFilters: !configFailed));
         }
     }
 }

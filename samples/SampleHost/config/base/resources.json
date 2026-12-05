@@ -23,6 +23,27 @@
       "kind": "item",
       "maxQuantity": 10,
       "displayName": "Sword"
+    },
+    {
+      "id": "gold_earned",
+      "kind": "currency",
+      "maxQuantity": 1000000000000000,
+      "displayName": "Gold earned",
+      "clientVisible": false,
+      "ledger": false
+    },
+    {
+      "id": "trophy",
+      "kind": "currency",
+      "maxQuantity": 1000000,
+      "displayName": "Trophy"
+    },
+    {
+      "id": "old_key",
+      "kind": "item",
+      "maxQuantity": 10,
+      "displayName": "Old key",
+      "retired": true
     }
   ]
 }

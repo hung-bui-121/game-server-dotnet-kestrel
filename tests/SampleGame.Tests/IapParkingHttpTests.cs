@@ -6,6 +6,7 @@ using GameServer.Modules.Iap;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
 using Shouldly;
+using Economy = GameServer.Modules.Economy.Protocol.V1;
 using IapWire = GameServer.Modules.Iap.Protocol.V1;
 
 namespace SampleGame.Tests;
@@ -213,6 +214,48 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
         warnings[0].Message.ShouldContain("it grants 5 'sword', more than its maxQuantity 4 now");
     }
 
+    /// <summary>
+    /// Slice 027 T041 (FR-042): a purchase parked before its resource was retired is kept by delivery with a Warning naming the entry, the
+    /// player and the resource, in every run.
+    /// </summary>
+    [Fact]
+    public async Task An_entry_granting_a_resource_retired_after_parking_is_kept_and_warned()
+    {
+        const string voucher = """{"id": "voucher", "kind": "item", "maxQuantity": 10, "displayName": "Voucher"}""";
+        using var before = new SeededConfig();
+        before.With("resources.json", Edited(before, "resources.json", json => json["resources"]!.AsArray().Add(JsonNode.Parse(voucher))));
+        before.With("iap.json", Edited(before, "iap.json", json => json["products"]!["google:voucher_5"] = JsonNode.Parse("""{"grants": [{"resource": "voucher", "quantity": 5}]}""")));
+        using var after = new SeededConfig();
+        after.With("resources.json", Edited(after, "resources.json", json =>
+        {
+            var row = JsonNode.Parse(voucher)!;
+            row["retired"] = true;
+            json["resources"]!.AsArray().Add(row);
+        }));
+        var clock = new FakeClock();
+        var store = new InMemoryDocumentStore(clock);
+        await using var parking = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = before.Path, store, clock);
+        await using var retired = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = after.Path, store, clock);
+        var (player, token) = await parking.NewPlayerAsync();
+        (await player.CheatAsync("voucher", 10)).Code.ShouldBe("OK");
+        var parked = IapWire.IapPurchaseResult.Parser.ParseFrom((await player.IapAsync("google", "voucher_5", "valid:retired-1")).Result).ParkedId;
+        var onRetired = player.On(retired, token);
+
+        for (var run = 1; run <= 2; run++)
+        {
+            var delivery = IapWire.IapDeliverParkedResult.Parser.ParseFrom((await DeliverAsync(onRetired, Guid.NewGuid().ToString())).Result);
+            delivery.Delivered.ShouldBeEmpty();
+            delivery.Remaining.ShouldBe(1);
+        }
+
+        var warnings = retired.LogEntries.Where(e => e.Message.StartsWith($"iap.deliver_parked kept parked purchase {parked}", StringComparison.Ordinal)).ToList();
+        warnings.Count.ShouldBe(2, "warned in every run");
+        warnings.ShouldAllBe(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+        warnings[0].Message.ShouldBe(
+            $"iap.deliver_parked kept parked purchase {parked} of player {player.PlayerId}: resource 'voucher' is retired in resources.json. " +
+            "Fix: support un-retires it to deliver, or refunds and discards it (GM iap.discard_parked) (PCR iap).");
+    }
+
     /// <summary>T013 (FR-005): the 21st purchase over a cap keeps today's rejection, commits nothing, logs an error and counts.</summary>
     [Fact]
     public async Task A_purchase_over_the_cap_with_a_full_parked_list_is_rejected_logged_and_counted()
@@ -268,6 +311,38 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
         }
 
         throw new ShouldAssertException($"iap.deliver_parked still answered CONCURRENT_UPDATE after {MaxClientRetries} attempts.");
+    }
+
+    /// <summary>
+    /// 027 review r1 M2: a product granting a hidden resource — the purchase result, the <c>iap</c> section (update and snapshot) and the
+    /// delivery result name only the visible grant; the stored entry keeps both, and delivery grants both.
+    /// </summary>
+    [Fact]
+    public async Task A_hidden_grant_is_in_no_purchase_result_iap_section_or_delivery_result()
+    {
+        using var seeded = new SeededConfig();
+        seeded.With("resources.json", Edited(seeded, "resources.json", json => json["resources"]!.AsArray().Add(JsonNode.Parse(
+            """{"id": "vip", "kind": "currency", "maxQuantity": 1000, "displayName": "VIP points", "clientVisible": false}"""))));
+        seeded.With("iap.json", Edited(seeded, "iap.json", json => json["products"]!["google:vip_pack"] = JsonNode.Parse(
+            """{"grants": [{"resource": "gem", "quantity": 100}, {"resource": "vip", "quantity": 5}]}""")));
+        await using var host = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = seeded.Path);
+        var (player, _) = await host.NewPlayerAsync();
+        (await player.CheatAsync("gem", GemCap)).Code.ShouldBe("OK");
+
+        var parked = await player.IapAsync("google", "vip_pack", "valid:vip-1");
+
+        parked.Code.ShouldBe("PURCHASE_PARKED");
+        IapWire.IapPurchaseResult.Parser.ParseFrom(parked.Result).Parked.Select(g => g.Resource).ShouldBe(["gem"]);
+        IapWire.IapState.Parser.ParseFrom(parked.Updates.Single(u => u.Id == IapAggregates.Iap).Payload).Parked.ShouldHaveSingleItem()
+            .Grants.Select(g => g.Resource).ShouldBe(["gem"]);
+        (await IapStateAsync(player)).Parked.ShouldHaveSingleItem().Grants.Select(g => g.Resource).ShouldBe(["gem"]);
+
+        (await player.BuyAsync("sword", 2)).Code.ShouldBe("OK", "two swords at 50 gem each make room for 100 gem");
+        var delivery = await DeliverAsync(player, Guid.NewGuid().ToString());
+
+        IapWire.IapDeliverParkedResult.Parser.ParseFrom(delivery.Result).Delivered.ShouldHaveSingleItem().Grants.Select(g => g.Resource).ShouldBe(["gem"]);
+        var vip = await player.CheatAsync("vip", 1);
+        Economy.CheatGrantResult.Parser.ParseFrom(vip.Result).BalanceAfter.ShouldBe(6, "the parked entry kept the hidden grant and delivery granted it");
     }
 
     private static string Edited(SeededConfig config, string file, Action<JsonNode> edit)

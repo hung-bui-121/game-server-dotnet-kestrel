@@ -45,12 +45,24 @@ public sealed class EconomyModule : IGameModule, IGmApiModule
         routes.MapDeclared(EconomyRoutes.ResourceOptions, (HttpContext http) => GmHttp.Json(new GmOptionList(
                 http.RequestServices.GetRequiredService<ResourceCatalog>().All
                     .OrderBy(r => r.Id, StringComparer.Ordinal)
-                    .Select(r => new GmOption(r.Id, r.DisplayName))
+                    .Select(r => new GmOption(r.Id, OptionLabel(r)))
                     .ToArray())))
             .Produces<GmOptionList>()
             .WithSummary("List the resources of the catalog a GM may adjust.")
             .AsGmEndpoint(EconomyPermissions.GmAccess);
     }
+
+    /// <summary>
+    /// The GM label of a resource (slice 027 FR-045): its display name, plus <c> (hidden)</c>, <c> (retired)</c> or
+    /// <c> (hidden, retired)</c>.
+    /// </summary>
+    internal static string OptionLabel(ResourceDefinition resource) => (resource.ClientVisible, resource.Retired) switch
+    {
+        (true, false) => resource.DisplayName,
+        (false, false) => $"{resource.DisplayName} (hidden)",
+        (true, true) => $"{resource.DisplayName} (retired)",
+        (false, true) => $"{resource.DisplayName} (hidden, retired)",
+    };
 
     public void ConfigureServices(IServiceCollection services, ModuleContext context)
     {
@@ -62,18 +74,38 @@ public sealed class EconomyModule : IGameModule, IGmApiModule
                 sp.GetRequiredService<AnalyticsMetrics>(),
                 sp.GetRequiredService<ILogger<AnalyticsOutboxConsumer>>()),
             sp.GetRequiredService<ILogger<LegacyLedgerOutboxConsumer>>()));
-        services.AddAggregateWireMapper<WalletState, Wire.WalletState>(EconomyAggregates.Wallet, state =>
+        // Resources with ClientVisible = false live in the hidden members (slice 027 FR-014): kept off every section and stripped from
+        // other players' state in queries (020); the mapping copies the visible member only. The client state filters drop the hidden
+        // resources a clientVisible flip left in the visible member until the next economy write (027 review r1 M2): they run before
+        // these mappers (or a game's ReplaceWireMapper override) and on another player's state in a query.
+        services.AddClientStateFilter<WalletState>(EconomyAggregates.Wallet, sp =>
         {
-            var wire = new Wire.WalletState();
-            wire.Balances.Add(state.Balances.ToDictionary());
-            return wire;
+            var catalog = sp.GetRequiredService<ResourceCatalog>();
+            return wallet => EconomyClientViews.Wallet(wallet, catalog);
         });
-        services.AddAggregateWireMapper<InventoryState, Wire.InventoryState>(EconomyAggregates.Inventory, state =>
+        services.AddClientStateFilter<InventoryState>(EconomyAggregates.Inventory, sp =>
         {
-            var wire = new Wire.InventoryState();
-            wire.Items.Add(state.Items.ToDictionary());
-            return wire;
+            var catalog = sp.GetRequiredService<ResourceCatalog>();
+            return inventory => EconomyClientViews.Inventory(inventory, catalog);
         });
+        services.AddAggregateWireMapper<WalletState, Wire.WalletState>(
+            EconomyAggregates.Wallet,
+            state =>
+            {
+                var wire = new Wire.WalletState();
+                wire.Balances.Add(state.Balances.ToDictionary());
+                return wire;
+            },
+            o => o.Hidden(nameof(WalletState.HiddenBalances)));
+        services.AddAggregateWireMapper<InventoryState, Wire.InventoryState>(
+            EconomyAggregates.Inventory,
+            state =>
+            {
+                var wire = new Wire.InventoryState();
+                wire.Items.Add(state.Items.ToDictionary());
+                return wire;
+            },
+            o => o.Hidden(nameof(InventoryState.HiddenItems)));
     }
 }
 

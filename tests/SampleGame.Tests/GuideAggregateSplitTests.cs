@@ -10,7 +10,7 @@ using Shouldly;
 namespace SampleGame.Tests.GuideSplit;
 
 /// <summary>
-/// Slice 026 T071: the consumer guide §19.2 example ("Split an aggregate"), compiled and run as written — the module moving <c>guideSeen</c>
+/// Slice 026 T071: the consumer guide §20.2 example ("Split an aggregate"), compiled and run as written — the module moving <c>guideSeen</c>
 /// out of <c>progress</c> into the new aggregate <c>guide</c>, the handler that touches only <c>guide</c>, and the two kit tests of the guide.
 /// </summary>
 public sealed class GuideAggregateSplitTests
