@@ -7,13 +7,43 @@ namespace GameServer.Modules.Economy;
 /// <summary>Aggregate <c>wallet</c>: currency balances (resource id → amount).</summary>
 public sealed record WalletState
 {
+    /// <summary>Balances of the client-visible currencies (and of ids missing from the catalog); sent in the <c>wallet</c> section.</summary>
     public IReadOnlyDictionary<string, long> Balances { get; init; } = new Dictionary<string, long>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Balances of the resources whose definition has <c>ClientVisible = false</c> (slice 027); never sent to the client; null when
+    /// there are none.
+    /// </summary>
+    public IReadOnlyDictionary<string, long>? HiddenBalances { get; init; }
+
+    /// <summary>
+    /// The balance of <paramref name="resource"/> wherever it is held: <see cref="Balances"/> plus <see cref="HiddenBalances"/>, 0 when
+    /// absent (slice 027 FR-012). Read this, not <see cref="Balances"/>, for a resource that may be hidden.
+    /// </summary>
+    /// <exception cref="OverflowException">The two values add up past <see cref="long.MaxValue"/> (only after a hand edit).</exception>
+    public long BalanceOf(string resource) =>
+        checked(Balances.GetValueOrDefault(resource) + (HiddenBalances?.GetValueOrDefault(resource) ?? 0));
 }
 
 /// <summary>Aggregate <c>inventory</c>: stackable items (item id → quantity). Instanced items are P1 (ECO-07).</summary>
 public sealed record InventoryState
 {
+    /// <summary>Quantities of the client-visible items (and of ids missing from the catalog); sent in the <c>inventory</c> section.</summary>
     public IReadOnlyDictionary<string, long> Items { get; init; } = new Dictionary<string, long>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Quantities of the resources whose definition has <c>ClientVisible = false</c> (slice 027); never sent to the client; null when
+    /// there are none.
+    /// </summary>
+    public IReadOnlyDictionary<string, long>? HiddenItems { get; init; }
+
+    /// <summary>
+    /// The quantity of <paramref name="resource"/> wherever it is held: <see cref="Items"/> plus <see cref="HiddenItems"/>, 0 when absent
+    /// (slice 027 FR-012). Read this, not <see cref="Items"/>, for a resource that may be hidden.
+    /// </summary>
+    /// <exception cref="OverflowException">The two values add up past <see cref="long.MaxValue"/> (only after a hand edit).</exception>
+    public long QuantityOf(string resource) =>
+        checked(Items.GetValueOrDefault(resource) + (HiddenItems?.GetValueOrDefault(resource) ?? 0));
 }
 
 public enum ResourceKind

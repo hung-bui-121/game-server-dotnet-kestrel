@@ -207,7 +207,8 @@ public sealed class WireMapperRegistrationTests
 
         wallet.Balances.ShouldBe(new Dictionary<string, long> { ["replaced"] = 42 });
         host.Services.GetRequiredService<WireCatalog>().TryGetSection(EconomyAggregates.Wallet, out var section).ShouldBeTrue();
-        section!.HiddenMembers.ShouldBe(["Balances"]);
+        // The economy mapper's hidden member is carried over (021 review r2 m1), next to the replacement's own (slice 027 FR-014).
+        section!.HiddenMembers.ShouldBe(["Balances", "HiddenBalances"]);
     }
 
     [Fact]

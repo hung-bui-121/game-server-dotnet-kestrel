@@ -70,12 +70,15 @@ Platform.Web, SampleGame tests green in-memory and File.
 
 ## Phase 2 — Hidden resources (US2, FR-010..FR-018)
 
-- [ ] T020 State members `WalletState.HiddenBalances`, `InventoryState.HiddenItems` (nullable, ordinal, XML doc FR-010) and
+- [x] T020 State members `WalletState.HiddenBalances`, `InventoryState.HiddenItems` (nullable, ordinal, XML doc FR-010) and
   `WalletState.BalanceOf`, `InventoryState.QuantityOf` (FR-012; checked sum; 0 when absent). Done when:
   `tests/GameServer.Platform.Web.Tests/StorageConformanceTests.cs` passes for both states with the members set; the host's compact startup
   round trip has no line for `wallet` / `inventory`; T002 pins green unchanged (a null member is not written); unit tests of
   `BalanceOf` / `QuantityOf` (visible only, hidden only, both, overflow of the sum → `OverflowException`). Effort S.
-- [ ] T021 Placement and normalization (FR-011, FR-013): internal `EconomyStates.With(...)` (new file
+  — `WalletState.HiddenBalances` / `InventoryState.HiddenItems` (nullable, no initializer) and `BalanceOf` / `QuantityOf` (checked sum).
+  `StorageConformanceTests` gains a case with the members set; T002 pins green unchanged; reader unit tests in
+  `EconomyPlacementTests` (visible, hidden, both, absent, overflow → `OverflowException`).
+- [x] T021 Placement and normalization (FR-011, FR-013): internal `EconomyStates.With(...)` (new file
   `src/GameServer.Modules.Economy/EconomyStates.cs`) used by `Apply` (`EconomyOperations.cs:130-139`); `Balance` and `Fits` read through
   `BalanceOf` / `QuantityOf` (`:36-42`, `:108`). Done when: new `tests/SampleGame.Tests/EconomyPlacementTests.cs` (kit
   `CommandContextDouble`, test catalog) — grant of a hidden currency lands in `HiddenBalances`, of a hidden item in `HiddenItems`; 0 removes
@@ -83,22 +86,39 @@ Platform.Web, SampleGame tests green in-memory and File.
   of that aggregate (balance unchanged, ledger count = 1 for the written resource only); hidden → visible moves back; an unknown key is never
   moved; a key in both members is merged; a merge overflow throws `InvalidOperationException` naming the resource; a state needing no move
   is written with equal dictionaries (T002 pins and every existing economy test green). Effort M. Depends on T010, T020.
-- [ ] T022 Wire mappers declare the hidden members (`src/GameServer.Modules.Economy.Adapters/EconomyModule.cs:65-76`, FR-014). Done when:
+  — `src/GameServer.Modules.Economy/EconomyStates.cs` (`With(wallet|inventory, catalog, resource, value)`): no move needed → the pre-027
+  write (copy of the holding member, the other member kept); else copy both, move misplaced catalog keys (checked merge →
+  `InvalidOperationException` naming the key), set the resource, empty hidden → null. `Apply`, `Balance` (and so `Fits`) go through it.
+  `tests/SampleGame.Tests/EconomyPlacementTests.cs`: 14 cases incl. flips both ways, unknown key, key in both, merge overflow.
+- [x] T022 Wire mappers declare the hidden members (`src/GameServer.Modules.Economy.Adapters/EconomyModule.cs:65-76`, FR-014). Done when:
   `tests/GameServer.Platform.Web.Tests/WireConformanceTests.cs` and `WireMapperRegistrationTests.cs` green with the hidden paths; a
   `TestHost` test (new `tests/SampleGame.Tests/EconomyHiddenSectionTests.cs`, theory in-memory + File, test config with a hidden currency
   `stat` and a visible `gold`) — command `updates`, login sections and a replayed response carry `gold` and never `stat`; the `wallet`
   section is still in `updates` when only `stat` changed (FR-017). Effort M. Depends on T021.
-- [ ] T023 Wire catalog export: `hiddenMembers` for `wallet` (`HiddenBalances`) and `inventory` (`HiddenItems`) (BC-8). Done when:
+  — `EconomyModule` mappers declare `Hidden(nameof(…HiddenBalances / HiddenItems))`. `WireConformanceTests`: the four probes that reuse
+  `WalletState` declare the same hidden member (else they report `HiddenBalances` as not on the wire). `WireMapperRegistrationTests`:
+  `ReplaceWireMapper` carries `HiddenBalances` over next to the replacement's own hidden member (the carry-over case).
+  `tests/SampleGame.Tests/EconomyHiddenSectionTests.cs` (in-memory + File): command `updates`, replay, re-login and snapshot carry
+  `gold` only; the `wallet` section is in `updates` when only `stat` changed.
+- [x] T023 Wire catalog export: `hiddenMembers` for `wallet` (`HiddenBalances`) and `inventory` (`HiddenItems`) (BC-8). Done when:
   `tests/GameServer.Platform.Web.Tests/WireContractExportTests.cs` / `WireCatalogTests.cs` snapshots refreshed and reviewed (only these
   two entries change); `sdk/unity/com.gameserver.client/Runtime/Generated/*` byte-identical after the WireGen verify step
   (`tests/GameServer.WireGen.Tests` green; no proto change); consumer fixture (`tests/ConsumerFixture`) build green. Effort S.
   Depends on T022.
-- [ ] T024 Other-player query strip (FR-015): test module in `tests/GameServer.Platform.Web.Tests/` (beside `QueryProbe.cs`) with an
+  — `WireCatalogTests.The_sample_host_export_lists_the_declared_hidden_members`: `wallet` → `["HiddenBalances"]`, `inventory` →
+  `["HiddenItems"]` (only these two entries changed; there is no committed export JSON). WireGen and Client tests green; no file under
+  `sdk/` or `proto/` changed; `tests/ConsumerFixture` builds in the solution.
+- [x] T024 Other-player query strip (FR-015): test module in `tests/GameServer.Platform.Web.Tests/` (beside `QueryProbe.cs`) with an
   `AnyPlayer` query reading `wallet`; the startup hidden-member check (`WireCatalogRules.cs:196-205`) has no line; over HTTP (TestHost,
   in-memory + File) the handler of player B reading player A sees `HiddenBalances == null` and A's visible balances; A reading itself sees
   both; `QueryContextDouble` gives the same (`QueryContextDoubleTests.cs`). Done when: those tests green. Effort M. Depends on T022.
-- [ ] T025 GM view (FR-016): `tests/GameServer.Gm.Tests/GmCompactStateViewTests.cs` gains "a player with a hidden currency → the view's
+  — `tests/GameServer.Platform.Web.Tests/EconomyHiddenQueryTests.cs`: probe module (`eprobe.wallet`, AnyPlayer, reads `wallet`); the
+  host starts (no hidden-member line); over HTTP (in-memory + File) B reading A sees `hidden:null`, A reading itself sees
+  `stat=7`; `QueryContextDouble` gives the same. **Deviation (place):** the probe lives in the test file, not in `QueryProbe.cs`.
+- [x] T025 GM view (FR-016): `tests/GameServer.Gm.Tests/GmCompactStateViewTests.cs` gains "a player with a hidden currency → the view's
   `wallet` state has `hiddenBalances`". Done when: green. Effort S. Depends on T021.
+  — `GmCompactStateViewTests.A_wallet_with_a_hidden_currency_shows_its_hidden_balances` (seeded compact wallet → view state
+  `{"balances":{"gold":3},"hiddenBalances":{"stat":7}}`).
 
 Checkpoint 2: commit `feat(economy): hidden resources stored in a hidden state member, off the wire (027 T020-T025)`; Platform.Web,
 SampleGame, Gm, WireGen tests green in-memory and File.

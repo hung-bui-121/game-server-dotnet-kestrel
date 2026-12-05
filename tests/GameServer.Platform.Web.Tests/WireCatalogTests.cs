@@ -547,10 +547,10 @@ public sealed class WireCatalogTests
             ["battle"] = ["ActiveBattle.ConfigVersion", "ActiveBattle.Drops", "ActiveBattle.Rewards", "ActiveBattle.Xp"],
             ["counter"] = [],
             ["iap"] = [],
-            ["inventory"] = [],
+            ["inventory"] = ["HiddenItems"],
             [IdentityAggregates.Profile] = ["Ban", "Deleted", "Identities"],
             ["progression"] = [],
-            ["wallet"] = [],
+            ["wallet"] = ["HiddenBalances"],
         };
         catalog.Sections.Select(s => s.Id).ShouldBe(declared.Keys.Order(StringComparer.Ordinal));
         var sections = System.Text.Json.Nodes.JsonNode.Parse(catalog.ToExportJson())!["sections"]!.AsArray();

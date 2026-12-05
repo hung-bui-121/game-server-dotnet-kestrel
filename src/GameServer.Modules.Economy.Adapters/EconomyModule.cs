@@ -62,18 +62,26 @@ public sealed class EconomyModule : IGameModule, IGmApiModule
                 sp.GetRequiredService<AnalyticsMetrics>(),
                 sp.GetRequiredService<ILogger<AnalyticsOutboxConsumer>>()),
             sp.GetRequiredService<ILogger<LegacyLedgerOutboxConsumer>>()));
-        services.AddAggregateWireMapper<WalletState, Wire.WalletState>(EconomyAggregates.Wallet, state =>
-        {
-            var wire = new Wire.WalletState();
-            wire.Balances.Add(state.Balances.ToDictionary());
-            return wire;
-        });
-        services.AddAggregateWireMapper<InventoryState, Wire.InventoryState>(EconomyAggregates.Inventory, state =>
-        {
-            var wire = new Wire.InventoryState();
-            wire.Items.Add(state.Items.ToDictionary());
-            return wire;
-        });
+        // Resources with ClientVisible = false live in the hidden members (slice 027 FR-014): kept off every section and stripped from
+        // other players' state in queries (020); the mapping copies the visible member only.
+        services.AddAggregateWireMapper<WalletState, Wire.WalletState>(
+            EconomyAggregates.Wallet,
+            state =>
+            {
+                var wire = new Wire.WalletState();
+                wire.Balances.Add(state.Balances.ToDictionary());
+                return wire;
+            },
+            o => o.Hidden(nameof(WalletState.HiddenBalances)));
+        services.AddAggregateWireMapper<InventoryState, Wire.InventoryState>(
+            EconomyAggregates.Inventory,
+            state =>
+            {
+                var wire = new Wire.InventoryState();
+                wire.Items.Add(state.Items.ToDictionary());
+                return wire;
+            },
+            o => o.Hidden(nameof(InventoryState.HiddenItems)));
     }
 }
 

@@ -32,12 +32,15 @@ public static class EconomyOperations
     public static ErrorCode? Debit(ICommandContext context, ResourceCatalog catalog, string resource, long quantity, LedgerSource source) =>
         quantity <= 0 ? EconomyErrors.InvalidQuantity : Apply(context, catalog, resource, -quantity, source);
 
-    /// <summary>Current amount of a resource in the command's view.</summary>
+    /// <summary>
+    /// Current amount of a resource in the command's view, hidden or not (<see cref="WalletState.BalanceOf"/>,
+    /// <see cref="InventoryState.QuantityOf"/>); 0 for a resource missing from the catalog.
+    /// </summary>
     public static long Balance(ICommandContext context, ResourceCatalog catalog, string resource) =>
         EconomyAggregates.For(catalog, resource) switch
         {
-            EconomyAggregates.Wallet => context.Get<WalletState>(EconomyAggregates.Wallet).Balances.GetValueOrDefault(resource),
-            EconomyAggregates.Inventory => context.Get<InventoryState>(EconomyAggregates.Inventory).Items.GetValueOrDefault(resource),
+            EconomyAggregates.Wallet => context.Get<WalletState>(EconomyAggregates.Wallet).BalanceOf(resource),
+            EconomyAggregates.Inventory => context.Get<InventoryState>(EconomyAggregates.Inventory).QuantityOf(resource),
             _ => 0,
         };
 
@@ -127,15 +130,14 @@ public static class EconomyOperations
             return error;
         }
 
+        // Placement by the resource's ClientVisible flag and normalization of the aggregate (slice 027 FR-013).
         if (EconomyAggregates.For(catalog, resource) == EconomyAggregates.Wallet)
         {
-            var wallet = context.Get<WalletState>(EconomyAggregates.Wallet);
-            context.Set(EconomyAggregates.Wallet, wallet with { Balances = With(wallet.Balances, resource, next) });
+            context.Set(EconomyAggregates.Wallet, EconomyStates.With(context.Get<WalletState>(EconomyAggregates.Wallet), catalog, resource, next));
         }
         else
         {
-            var inventory = context.Get<InventoryState>(EconomyAggregates.Inventory);
-            context.Set(EconomyAggregates.Inventory, inventory with { Items = With(inventory.Items, resource, next) });
+            context.Set(EconomyAggregates.Inventory, EconomyStates.With(context.Get<InventoryState>(EconomyAggregates.Inventory), catalog, resource, next));
         }
 
         context.AddAnalyticsEvent(EconomyAnalytics.Ledger, EconomyAnalytics.Fields(source, resource, delta, next));
@@ -161,20 +163,5 @@ public static class EconomyOperations
         }
 
         return next > definition.MaxQuantity ? EconomyErrors.QuantityLimitExceeded : null;
-    }
-
-    private static Dictionary<string, long> With(IReadOnlyDictionary<string, long> current, string key, long value)
-    {
-        var copy = new Dictionary<string, long>(current, StringComparer.Ordinal);
-        if (value == 0)
-        {
-            copy.Remove(key);
-        }
-        else
-        {
-            copy[key] = value;
-        }
-
-        return copy;
     }
 }
