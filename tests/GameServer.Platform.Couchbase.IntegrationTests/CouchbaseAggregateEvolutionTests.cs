@@ -3,6 +3,7 @@ using GameServer.Errors;
 using GameServer.Modules;
 using GameServer.Modules.Identity;
 using GameServer.Platform.Couchbase.IntegrationTests.Infrastructure;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Registry;
 using GameServer.Platform.Testing;
@@ -158,6 +159,74 @@ public sealed class CouchbaseAggregateMaintenanceTests(CouchbaseFixture fixture)
             "census badges: 2 documents; schemaVersion 1=2; carrying none; unreadable 0",
             "census streak: 5 documents; schemaVersion 2=5; carrying none; unreadable 0",
         ]);
+    }
+}
+
+/// <summary>
+/// Slice 026 gate row V-CB24 (review r1 M1): a Couchbase transaction's commit becomes visible document by document, so a read outside a
+/// transaction could see a source rewritten without its carried entry while the target the same commit inserted is still absent, and show the
+/// target's default. The bulk upgrade commits exactly that (insert the targets, rewrite the source at v3 without entries) while reader loops
+/// (snapshot / login and GM reads) cycle over the same players: no read may show the default of a target that has data. Its own scope: the
+/// upgrade scans every document of <c>pa_stats</c>.
+/// </summary>
+public sealed class CouchbaseSplitConsistentReadTests(CouchbaseFixture fixture) : IClassFixture<CouchbaseFixture>
+{
+    private const int Players = 60;
+    private const int Readers = 8;
+
+    private readonly CouchbaseSplitHost _split = new(fixture);
+
+    [Fact]
+    public async Task No_read_shows_the_default_of_a_split_target_while_the_bulk_upgrade_commits()
+    {
+        await _split.ProvisionSplitCollectionsAsync();
+        using var h = _split.Harness(fixture.Store);
+        var recording = new RecordingStore(fixture.Store);
+        var reader = new PlayerSnapshotReader(h.Registry, recording, h.Serializer);
+        var players = Enumerable.Range(0, Players).Select(_ => NewPlayer()).ToArray();
+        foreach (var player in players)
+        {
+            (await fixture.Store.InsertIfAbsentAsync(Key("profile", player), Envelope(1, 1, new JsonObject { ["displayName"] = "P" }), default)).ShouldBeTrue();
+            await _split.PutAsync(player, Envelope(2, 6, SplitProbe.StatsV2(3, 40, ["a", "b"], 5, 9)));
+        }
+
+        await _split.WaitScanShowsAsync(SplitProbe.Stats, players);
+        using var stop = new CancellationTokenSource();
+        var reads = 0;
+        var loops = Enumerable.Range(0, Readers).Select(r => Task.Run(async () =>
+        {
+            for (var i = r; !stop.IsCancellationRequested; i++)
+            {
+                var player = players[i % players.Length];
+                var sections = i % 2 == 0
+                    ? (await reader.ReadAvailableAsync(player, [SplitProbe.Badges, SplitProbe.Streak], CancellationToken.None)).Sections
+                    : (await reader.ReadAllAvailableAsync(player, CancellationToken.None)).Sections;
+                ((SplitBadgesState)sections.Single(s => s.Descriptor.AggregateId == SplitProbe.Badges).State).Items.ShouldBe(["a", "b"], $"badges of {player}");
+                ((SplitStreakState)sections.Single(s => s.Descriptor.AggregateId == SplitProbe.Streak).State).Best.ShouldBe(9, $"streak of {player}");
+                Interlocked.Increment(ref reads);
+            }
+        })).ToArray();
+
+        var passes = new List<string>();
+        (int Code, string[] Output, string Error) pass;
+        do
+        {
+            pass = await _split.RunHostModeAsync("--upgrade-aggregates", SplitProbe.Stats);
+            passes.Add($"exit {pass.Code}: {string.Join(" | ", pass.Output)}");
+        }
+        while (pass.Code == HostExitCodes.UpgradeIncomplete && passes.Count < 5);
+
+        await stop.CancelAsync();
+        await Task.WhenAll(loops);
+        pass.Code.ShouldBe(HostExitCodes.Ok, string.Join(Environment.NewLine, passes) + pass.Error);
+        foreach (var player in players)
+        {
+            StateShouldBe(await StoredAsync(fixture.Store, SplitProbe.Badges, player), """{"items":["a","b"]}""");
+        }
+
+        TestContext.Current.SendDiagnosticMessage(
+            $"V-CB24: {reads} reads during {passes.Count} passes ({string.Join("; ", passes)}); {recording.BodyRuns} read-only transaction attempts");
+        reads.ShouldBeGreaterThan(Players, "the readers ran during the upgrade");
     }
 }
 
