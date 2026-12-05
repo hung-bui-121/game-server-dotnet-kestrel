@@ -429,6 +429,26 @@ Fixed on `improve-r3` (main worktree). Findings on 026 are listed here too, the 
   `42c38f8`.
 - [x] T106 Verification: see `AgentMemories/features/improve-r3/00_summary.md` "r3 close review".
 
+## r3 close verify (verification review of the r3 close review fixes — 2026-12-06)
+
+- [x] T107 **m1** SampleGame host test of a mixed store: `pa_wallet` / `pa_inventory` seeded at `schemaVersion: 1` (hidden keys in the
+  visible member), `cheat.grant` on a visible and a hidden resource, a parked `iap.purchase`. Both documents stored at version 2 with
+  every balance and item kept (hidden ones included); the receipt lists the write-back. `cheat.grant` touches both aggregates, so the
+  parked purchase runs on a second player whose wallet is still at version 1: unchanged, written back, `wallet` in the receipt's
+  aggregates and in `updates`. Test `EconomyMixedStoreTests` (InMemory and File; fails with `WriteBackUpgrades=false`, checked). Commit
+  `401c716`.
+- [x] T108 **m2** `AggregateMaintenanceHostTests.A_split_from_a_filtered_source_exits_1_with_its_line_in_every_store_host_mode`
+  (upgrade, census, provision; `StartupValidationTests.WalletSplitModule` made internal). Commit `1e8d879`.
+- [x] T109 **n1** `ClientStateFilters.CheckSplitSources` gives a `[client state filters] the split rule … could not be checked` line with
+  the reason and a Fix when a registration cannot be resolved and some aggregate is split (no line without a split). Test
+  `StartupValidationTests.Split_source_check_says_the_rule_could_not_be_checked_when_a_registration_fails`. Commit `9251ee8`.
+- [x] T110 **n2** `core.proto` `OutboxEntryView.payload_json` comment (027/BC-14); Unity `Runtime/Generated/gameserver/core/v1/Core.cs`
+  regenerated with WireGen (doc comment only); the SDK public-API pin and WireGen goldens are unchanged. Commit `d7c5cc6`.
+- [x] T111 **n3** 026 FR-065 lists the upgrade exit codes 0/1/3/4/5/6 (PCR platform §17, consumer guide §20.1). Commit `962435a`.
+- [x] T112 Verification: `dotnet build -c Release` 0 warnings; InMemory and `GAMESERVER_TEST_STORE=File` both: Platform.Tests 1082
+  (4 skipped), Platform.Web.Tests 1240 (4 skipped), SampleGame.Tests 642 (7 skipped), Client.Tests 402 (2 skipped), WireGen.Tests 121,
+  0 failed.
+
 ## Dependency summary
 
 Phase 0 → 1 → 2 → 3 → 4 → 5 → 7; phase 6 after checkpoint 4, parallel with 5. Inside phase 3: T033's error constant first, then T030,
