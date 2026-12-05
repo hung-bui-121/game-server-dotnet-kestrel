@@ -567,7 +567,7 @@ public sealed partial class CommandRunner(
             .Where(x => x.Descriptor is { ClientVisible: true })
             .ToArray();
         var set = AggregateReadSet.Create(registry.Splits, visible.Select(x => x.Descriptor!).ToArray(), receipt.PlayerId);
-        var documents = await set.ReadAsync(store, cancellationToken);
+        var documents = await set.ReadAsync(store, clock.UtcNow, cancellationToken);
 
         // Current state with rev >= committed newRev, full = true (CMD-04). An aggregate that cannot be read now is listed instead
         // (FG-029): the committed result is still the answer.

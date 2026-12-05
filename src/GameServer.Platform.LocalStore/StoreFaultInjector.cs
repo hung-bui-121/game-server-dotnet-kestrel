@@ -21,7 +21,8 @@ public enum StoreFault
 }
 
 /// <summary>
-/// Queue of faults consumed by the next transactions of <see cref="InMemoryDocumentStore"/>, and of interleaved reads consumed by
+/// Queue of faults consumed by the next transactions of <see cref="InMemoryDocumentStore"/> that stage a write (a read-only transaction
+/// takes none, 026 review r2 m2), and of interleaved reads consumed by
 /// its next non-transactional multi-key reads (<see cref="InterleaveNextGetMany"/>).
 /// </summary>
 public sealed class StoreFaultInjector

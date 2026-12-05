@@ -521,6 +521,10 @@ dotnet SampleHost.dll --upgrade-aggregates progress        # bắt buộc có id
   UI/REST, hoặc chờ vài phút sau khi instance code cũ cuối cùng dừng; local File/in-memory ghi ngay.
 - Chạy lại luôn an toàn (idempotent, mỗi document quyết định theo chính transaction của nó); Ctrl+C hoặc SIGTERM dừng giữa hai
   document, exit 6. Exit code ở bảng mục 6: script chạy lại khi exit 3 (lượt còn ghi), dừng ở 0 (xong) hoặc mã khác (đọc dòng lỗi).
+- Tín hiệu thứ hai (Ctrl+C hoặc SIGTERM lần nữa) **không** ép thoát: process vẫn chờ transaction của document đang chạy kết thúc. Grace
+  period của Kubernetes (`terminationGracePeriodSeconds`) phải dài hơn một transaction expiration (`GameServer:Transactions:ExpirationSeconds`,
+  mặc định 10 s) cộng thời gian dispose host; ngắn hơn thì SIGKILL cắt giữa transaction (Couchbase dọn transaction dở, lượt sau làm lại
+  document đó) và không có dòng `interrupted` hay exit 6 (026 review r2 m3).
 - Switch viết sai (`--aggregate-census=…`, `-…`, `/…`), hai lần, ghép với nhau hoặc với `--provision` / `--export-wire-contract` /
   `--check-config`, `--upgrade-aggregates` không có id → exit 1 một dòng `[aggregates] …`.
 

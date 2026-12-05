@@ -543,6 +543,20 @@ public sealed class ModuleRegistryTests
     }
 
     [Fact]
+    public void Transaction_expiration_above_sixty_seconds_is_refused()
+    {
+        var options = new GameServerOptions { GameId = "test", EnvironmentId = "dev" };
+        options.Transactions.ExpirationSeconds = 61;
+        options.Jobs.LeaseSeconds = 600;
+
+        Validate(Registry(TestModules.Identity()), options)
+            .ShouldContain(e => e.Contains("GameServer:Transactions:ExpirationSeconds is 61; it must be at most 60"));
+
+        options.Transactions.ExpirationSeconds = 60;
+        Validate(Registry(TestModules.Identity()), options).ShouldNotContain(e => e.Contains("ExpirationSeconds is"));
+    }
+
+    [Fact]
     public void Deletion_plan_lists_platform_collections_first_then_modules_in_registration_order()
     {
         var registry = Registry(TestModules.Identity(), TestModules.Counter(), TestModules.Probe());

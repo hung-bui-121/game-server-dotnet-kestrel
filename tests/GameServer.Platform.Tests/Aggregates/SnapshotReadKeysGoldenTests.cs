@@ -20,7 +20,7 @@ public sealed class SnapshotReadKeysGoldenTests
     {
         using var harness = new RunnerHarness(null, GoldenModule.Create());
         var store = new RecordingStore(harness.Store);
-        var reader = new PlayerSnapshotReader(harness.Registry, store, harness.Serializer);
+        var reader = new PlayerSnapshotReader(harness.Registry, store, harness.Serializer, harness.Clock);
         var lines = new List<string>();
 
         async Task Record(string member, Func<Task> read)

@@ -11,6 +11,7 @@ using GameServer.Platform.Tests.Infrastructure;
 using GameServer.Platform.Web.Auth;
 using GameServer.Platform.Web.Hosting;
 using GameServer.Tests.Shared;
+using GameServer.Time;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -182,7 +183,8 @@ public sealed class CouchbaseSplitConsistentReadTests(CouchbaseFixture fixture) 
         await _split.ProvisionSplitCollectionsAsync();
         using var h = _split.Harness(fixture.Store);
         var recording = new RecordingStore(fixture.Store);
-        var reader = new PlayerSnapshotReader(h.Registry, recording, h.Serializer);
+        // The wall clock, as in production: the upgrade host mode stamps updatedAtUtc with its own wall clock (torn window, review r2 M1).
+        var reader = new PlayerSnapshotReader(h.Registry, recording, h.Serializer, new SystemClock());
         var players = Enumerable.Range(0, Players).Select(_ => NewPlayer()).ToArray();
         foreach (var player in players)
         {
