@@ -3,8 +3,8 @@
 Framework `0.8.0` + slices 025–028 (unreleased; the version is not bumped by this slice). Input of the round note
 `docs/releases/v0.8.1.md` (task T084), written like the 024 draft (cross-slice ids `028/BC-n`). Branch `028-identity` from 026 @
 `a52cad3` with improve-r3 (025, 027) merged at `f3a70ba`; improve-r3 merged again at `248a04c` (`b24395f`) and `620c7ba` (`401c716`,
-r3 close verify). **Status:
-implemented** (T080, 2026-12-06; tech-lead review r1 fixed the same day, see "Implementation"): the names below are the shipped ones; commits, deviations and test totals are in "Implementation" and
+r3 close verify). **Status: implemented** (T080, 2026-12-06; tech-lead review r1 fixed the same day, review r2 APPROVE, see
+"Implementation"): the names below are the shipped ones; commits, deviations and test totals are in "Implementation" and
 "Verification". Dead Gate facts were re-read (read-only, `git show`) at `deadgate-server` `ba381cc` (HEAD of `develop` when read,
 2026-12-06): every cited file exists; the moved lines are corrected in the checklist below (T082).
 
@@ -50,7 +50,7 @@ Commits on `028-identity`:
 | `2efe92a` | review r1 m7 | `AdapterOutboxBatch` validates the player id |
 | `0d31350` | review r1 nit | no counterparty allocations for one-player commands |
 | `9fda4d9` | merge | improve-r3 @ `e9a6654` merged |
-| (this commit) | review r1 | `tasks.md` "Review r1", this draft updated |
+| `fb2bacc` | review r1 | `tasks.md` "Review r1", this draft updated |
 
 Deviations from the spec / tasks (each recorded in `tasks.md`):
 
@@ -112,7 +112,7 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   `gameserver.identity.link-conflict.v2`, application name `gameserver:{GameId}:{EnvironmentId}`, ≤ 1024 characters, expiry inside the
   payload, `Identity:LinkConflict:TicketSeconds` (default 300, 60..1800). The expiry is set once, at the 409, and is never extended:
   the summary re-binds the ticket to the holder's current epoch with the same expiry, so a ticket chain lives at most `TicketSeconds`
-  (review r1 M1; `.v1` tickets of a pre-release build no longer open → `expired`). The holder's id never appears in the envelope.
+  (review r1 M1; `.v1` tickets of a pre-release build no longer open → `LINK_NOT_CONFLICTED` `state=changed`, link again). The holder's id never appears in the envelope.
 - **Summary** `POST /api/v1/identity/link-conflict` (`identity.link_conflict`, Player, no receipt): `LinkConflictRequest{conflict_ticket}`
   → `QueryResponse` with `LinkConflictResult{pending_deletion_until_utc_ms, summary, conflict_ticket}` (the ticket re-bound to the
   holder's current epoch, same expiry as the one sent). Game hook `ILinkConflictSummaryProvider { Reads; IMessage? Summarize(LinkConflictHolder) }` (optional; ≤ 4096 bytes;
@@ -222,7 +222,7 @@ Server:
    as the game summary (GOLD, CASH, trophies) built by a new `ILinkConflictSummaryProvider` (`Reads` = `wallet`, `progress`; logic of
    `CloudSummaryReader.cs:56-62`), registered in `GameModule.ConfigureServices`. Its `PendingDeletionUntil` goes (framework field
    `pending_deletion_until_utc_ms`).
-4. `src/ZhPvp.Game/GameErrors.cs:111-125`, `:213-215`: retire `LINK_NOT_CONFLICTED` 50130, `CLOUD_ACCOUNT_SUSPENDED` 50131,
+4. `src/ZhPvp.Game/GameErrors.cs:107-125`, `:213-215`: retire `LINK_NOT_CONFLICTED` 50130, `CLOUD_ACCOUNT_SUSPENDED` 50131,
    `CLOUD_ACCOUNT_PURGING` 50132 (identity 14007–14009 replace them, same `state` details plus `expired`; keep the numbers reserved).
 5. `src/ZhPvp.Game.Adapters/Protos/zhpvp_game.proto:270-306` (section comment `:270`, messages `:273-306`; spec said `:273-305`):
    delete `AccountLinkCredential`, `CloudSummaryRequest`, `LinkTakeOverRequest`, `LinkTakeOverResult`; `CloudSummaryResult` loses
@@ -345,7 +345,7 @@ Class `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseLinkTakeOve
 **`docs/releases/v0.8.1.md` — 028 section (proposal):**
 
 > **Identity take-over (slice 028).** The framework owns the "keep this account, take the Google account from the other one" flow:
-> 409 `IDENTITY_CONFLICT` of `identity.link` carries a `conflict_ticket` (300 s); `POST /api/v1/identity/link-conflict` shows a game
+> 409 `IDENTITY_CONFLICT` of `identity.link` carries a `conflict_ticket` (300 s, never extended); `POST /api/v1/identity/link-conflict` shows a game
 > summary of the holder; `POST /api/v1/identity/link-take-over` (command `identity.take_over_link`, no credential, safe to resend) moves
 > the identity in one transaction and marks the former holder for deletion (`Identity:LinkTakeOver:FormerHolder`). New codes 14007–14009.
 > Commands may change one other player (`counterpartyTouches`, `ReassignClaimAsync`, `forPlayerId` outbox entries); game adapters get

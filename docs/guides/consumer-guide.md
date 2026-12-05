@@ -3071,6 +3071,9 @@ account on the player's confirmation. Nothing is merged. Contract: PCR identity 
    again; `self` — it is already this player's), `LINK_HOLDER_SUSPENDED` (the other account is banned), `LINK_HOLDER_PURGING` (the
    other account is being erased; the identity becomes free when the purge ends). The take-over also answers
    `PROVIDER_ALREADY_LINKED` and, when this player asked for its own deletion, `ACCOUNT_DELETED`.
+   Recovery for `changed`: from the take-over, read the summary again with the same ticket (it shows the new state and re-binds the
+   ticket to it; a login of the other account is not a veto, only a guard against acting on what the player did not see); from the
+   summary, link again with a new code. The ticket's expiry is never extended, so `expired` always means "link again".
 
 ### 21.2 Server hooks
 

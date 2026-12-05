@@ -60,7 +60,9 @@ moves to A in one atomic command, B's sessions end and B is put on the deletion 
    `LINK_NOT_CONFLICTED` `state=expired` resp. `changed`; claim held by someone other than the ticket's holder → `changed`.
 3. A already has another identity of the same provider → `PROVIDER_ALREADY_LINKED`.
 4. B's profile missing or B's purge started → `LINK_HOLDER_PURGING`.
-5. B's session epoch differs from the ticket's (B logged in, was taken over, ...) → `LINK_NOT_CONFLICTED` `state=changed`.
+5. B's session epoch differs from the ticket's (B logged in, was taken over, ...) → `LINK_NOT_CONFLICTED` `state=changed`. This is a
+   stale-view guard, not a veto for B: A reads the summary again with the same ticket (re-bound to B's current epoch, original expiry
+   kept) and may take over within the ticket's lifetime (review r2 m2).
 6. B has an active ban of any scope → `LINK_HOLDER_SUSPENDED`.
 7. A's own profile `Deleted` (a concurrent deletion request committed first) → `ACCOUNT_DELETED` (the caller's state).
 8. A game rule (`ILinkTakeOverRule`) answers a game code → that code.
