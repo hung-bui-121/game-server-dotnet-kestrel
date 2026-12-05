@@ -131,7 +131,8 @@ Rewritten by the orchestrator decision 2026-12-05: one unordered, streamed pass 
   Done when: green on in-memory and File. Effort M. Depends on T021.
   — 7 cases as listed (case 5 lives in `InMemoryDocumentStoreScanTests` and `CouchbaseKeyScanTests`, since the conformance base has no
   unprovisioned collection per store; expired case in `InMemoryDocumentStoreScanTests`). Inserts and removals go through virtual
-  `InsertKeysAsync` / `RemoveKeyAsync` so the Couchbase subclass writes with `PersistToMajority` (on-disk snapshot). Green on
+  `InsertKeysAsync` / `RemoveKeyAsync` so the Couchbase subclass waits until a scan sees the writes (`CouchbaseScanWrites` polls a
+  plain scan). Green on
   in-memory and File.
 - [x] T025 Lease-job example (FR-021): `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` — a test `ILeaseJob` that walks a
   collection with `IMaintenanceScanStore` and removes documents whose content says `orphan: true` (idempotent per key: a removed key is
@@ -140,11 +141,16 @@ Rewritten by the orchestrator decision 2026-12-05: one unordered, streamed pass 
   — `OrphanSweepJob` (public, registered by a test module; consumer guide §18.2 copies it verbatim — **deviation:** no separate
   `ConsumerGuideKeyScanExampleTests.cs`, this file is the compiled example) skips a key whose read returns null. Cancelled run via a
   `CancellingScans` decorator, then `LeaseJobRunner.RunOnceAsync` → Completed and only the kept keys remain. Green on in-memory and File.
-- [ ] T026 **Gate item** — Couchbase scan (V-CB11, V-CB12): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseKeyScanTests.cs`:
+- [x] T026 **Gate item** — Couchbase scan (V-CB11, V-CB12): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseKeyScanTests.cs`:
   conformance cases of T024 on Couchbase (`CouchbaseStoreConformanceTests`); expired document (expiry 2 s, wait until `GetAsync` reads
   missing) not yielded; runtime data-only identity can scan (`DataOnlyUser`); opt-in `GAMESERVER_PERF=1` measurement: 100 000 keys
   under one prefix, one full pass — wall time and keys/second (plus time to first key) — written into PCR platform §27 (T060). Done
   when: written and compiling; results recorded here or "not run: <reason>". Effort M. Depends on T022, T024.
+  — Gate run 2026-12-05 (EE 7.6.13 local node, `GAMESERVER_PERF=1`, `--parallel none`, Touch + Conformance + KeyScan classes):
+  **53 / 53 passed**. V-CB12 passed (expired document not yielded); data-only identity scans; unknown collection throws.
+  **V-CB11:** 100 000 keys under one prefix, 3 passes of 823–840 ms = ~120 000 keys/s, first key after 1–2 ms (PCR §27).
+  Writes wait in `CouchbaseScanWrites` by polling a plain scan: `PersistToMajority` writes still lagged the scan (first runs: 5
+  failures), and a `ConsistentWith(MutationState)` wait hung (`RangeScanCreate` no answer in 15 min for 2 500 and 100 000 tokens).
 
 Checkpoint 2: commit `feat(store): key scan for maintenance jobs (025, FG-061)`; Platform, Platform.Web, Architecture tests green on
 in-memory and File.

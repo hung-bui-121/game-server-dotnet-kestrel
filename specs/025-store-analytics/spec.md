@@ -171,8 +171,8 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
   skipped where the store knows it (in-memory, File; Couchbase skips what the server has expired — V-CB12). Cancellation stops the pass
   (`OperationCanceledException`). Enumerating the same result twice runs two passes. Resumption is the caller's concern: a lease job
   doing per-key work must make that work idempotent and may restart a pass after a crash or a lost lease. Not for the request path
-  (FR-016, FR-018). On Couchbase "exists for the whole pass" means "persisted before the pass starts" (implementation finding,
-  slice 025 gate: the KV range scan reads on-disk snapshots, FR-016); a job therefore skips a key whose `GetAsync` returns null.
+  (FR-016, FR-018). On Couchbase "exists for the whole pass" means "in the vbuckets' scan snapshot before the pass starts" (persisted,
+  plus a short lag; implementation finding, slice 025 gate, FR-016); a job therefore skips a key whose `GetAsync` returns null.
 - **FR-013** Order: unspecified **[orchestrator decision 2026-12-05]**. In-memory and File may yield ordinal order; tests and docs never rely
   on it. (The `CompareKeys` comparer of the earlier design is dropped.)
 - **FR-014** In-memory / File: at enumeration, under the lock, `EnsureCollection` (unprovisioned → `CollectionNotProvisionedException`)
@@ -189,8 +189,8 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
   `Data Reader` (the runtime identity has it). Fit for full passes over any collection — every `pa_*` collection (every player)
   included, the use slice 026 makes of it — from a lease job, never from the request path. Freshness (implementation finding,
   slice 025 gate): the scan reads each vbucket's on-disk snapshot, so writes and removals still in the disk write queue are not
-  reflected; documented in the XML doc, PCR platform §27 and consumer guide §18. The Couchbase gate tests write with
-  `PersistToMajority` so the documents they expect are on disk before the pass.
+  reflected (and a persisted write may lag a moment); documented in the XML doc, PCR platform §27 and consumer guide §18. The
+  Couchbase gate tests poll a plain scan until it shows their writes before the pass (research R2 item 6).
 - **FR-017** DI: `AddCouchbaseDocumentStore`, `AddInMemoryDocumentStore` and the File store registration remove and register
   `IMaintenanceScanStore` → the same store instance (as `IMaintenanceQueryStore`).
 - **FR-018** `ConstructorDependencies.Forbidden` (`src/GameServer.Platform/Registry/ConstructorDependencies.cs:36-59`) gains

@@ -1,4 +1,3 @@
-using Couchbase.KeyValue;
 using GameServer.Platform.Couchbase.IntegrationTests.Infrastructure;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Tests.Persistence;
@@ -20,15 +19,12 @@ public sealed class CouchbaseStoreConformanceTests(CouchbaseFixture fixture) : S
 
     /// <summary>
     /// Slice 025: KV range scans read the vbuckets' on-disk snapshots (measured on EE 7.6.13: right after a 100 000-document burst a
-    /// pass saw 56 % of them, the rest still in the disk write queue), so the scan cases write with persistence.
+    /// pass saw 56 % of them), so the scan cases write through <see cref="CouchbaseScanWrites"/>, which waits until the snapshot holds
+    /// the writes.
     /// </summary>
-    protected override async Task InsertKeysAsync(IEnumerable<string> keys) => await CouchbaseScanWrites.InsertPersistedAsync(fixture, Docs, keys);
+    protected override Task InsertKeysAsync(IEnumerable<string> keys) => CouchbaseScanWrites.InsertVisibleAsync(fixture, Docs, keys);
 
-    protected override async Task RemoveKeyAsync(string key)
-    {
-        var collection = await fixture.CollectionAsync(Docs);
-        await collection.RemoveAsync(key, new RemoveOptions().Durability(DurabilityLevel.PersistToMajority).Timeout(CouchbaseScanWrites.PersistTimeout));
-    }
+    protected override Task RemoveKeyAsync(string key) => CouchbaseScanWrites.RemoveVisibleAsync(fixture, Docs, key);
 
     /// <summary>
     /// Slice 019 review r1 M4: a reference query on a collection the scope does not have (N1QL 12003 "keyspace not found") is the

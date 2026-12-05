@@ -120,10 +120,15 @@ scan over every `pa_*` collection — every player — for a census / bulk upgra
    forbidden in query handlers / scope resolvers / grant resolvers (`ConstructorDependencies`), any collection may be scanned.
 6. Implementation finding (slice 025 gate, EE 7.6.13): the KV range scan reads each vbucket's **on-disk** snapshot. Right after
    a 100 000-document burst a pass saw 55 823 keys (the rest still in the disk write queue, drained at ~1 500 items/s on the test
-   machine); with a backlog in that queue, a pass right after plain inserts saw none of them. On Couchbase, "exists for the whole
-   pass" therefore means "persisted before the pass starts"; the contract, PCR §27 and the consumer guide say so, jobs skip a key
-   whose read returns null, and the gate tests write with `PersistToMajority`. No code change: the SDK scan offers no consistency
-   token or flush wait.
+   machine); with a backlog in that queue, a pass right after plain inserts saw none of them. A probe (200 keys) showed that even a
+   `PersistToMajority` write is not visible at once: the scans right after the acks saw 184, 191, 197, then 200; a scan
+   `ConsistentWith` the writes' mutation tokens waited until all were visible (45 s for 200 plain inserts on that disk), after
+   which every plain scan saw them. On Couchbase, "exists for the whole pass" therefore means "in the vbuckets' scan snapshot
+   before the pass starts" (persisted, plus a short lag); the contract, PCR §27 and the consumer guide say so, jobs skip a key
+   whose read returns null and rely on the next pass, and the gate tests write without durability and then poll a plain scan until
+   it shows their writes (`CouchbaseScanWrites`). A `ConsistentWith` wait is no option: with the 100 000 tokens of the V-CB11
+   burst its `RangeScanCreate` never answered (15 min timeout, disk queue drained after 2.5 min; SDK 3.10). No product change: the
+   store API takes no mutation state (a job has no tokens of other writers).
 
 **Superseded default (kept for the record): C [DEFAULT].** Same contract as `ReferenceQuery` (key order, `AfterKey`, `Limit` 1..1000), so a job pages the same way
 whichever query it uses and can persist its cursor; identical results on in-memory, File and Couchbase (testable in the conformance

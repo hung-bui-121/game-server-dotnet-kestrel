@@ -12,7 +12,7 @@ namespace GameServer.Platform.Couchbase.IntegrationTests;
 /// <c>CouchbaseStoreConformanceTests</c>): an unknown collection, an expired document, the runtime data-only identity, and the
 /// opt-in rate of a full pass over 100 000 keys (<c>GAMESERVER_PERF=1</c>; result written to
 /// <c>keyscan-perf.txt</c> next to the test assembly, for PCR platform §27). A KV range scan reads the vbuckets' on-disk snapshots,
-/// so the documents a case expects are written with persistence (<see cref="CouchbaseScanWrites"/>).
+/// so the documents a case expects are written through <see cref="CouchbaseScanWrites"/>, which waits until a scan sees them.
 /// </summary>
 public sealed class CouchbaseKeyScanTests(CouchbaseFixture fixture) : IClassFixture<CouchbaseFixture>
 {
@@ -44,7 +44,7 @@ public sealed class CouchbaseKeyScanTests(CouchbaseFixture fixture) : IClassFixt
     }
 
     private Task InsertAsync(IEnumerable<string> keys, TimeSpan expiry, int parallel = 100) =>
-        CouchbaseScanWrites.InsertPersistedAsync(fixture, Collection, keys, parallel, expiry);
+        CouchbaseScanWrites.InsertVisibleAsync(fixture, Collection, keys, parallel, expiry);
 
     [Fact]
     public async Task A_scan_of_an_unknown_collection_throws_collection_not_provisioned()
@@ -123,7 +123,7 @@ public sealed class CouchbaseKeyScanTests(CouchbaseFixture fixture) : IClassFixt
                 $"pass {pass}: {Count} keys in {watch.Elapsed.TotalMilliseconds:F0} ms = {Count / watch.Elapsed.TotalSeconds:F0} keys/s; first key after {firstKey!.Value.TotalMilliseconds:F0} ms"));
         }
 
-        lines.Insert(0, string.Create(CultureInfo.InvariantCulture, $"V-CB11 {DateTime.UtcNow:O}: insert {Count} keys persisted (500 in flight) {insertWatch.Elapsed.TotalSeconds:F1} s"));
+        lines.Insert(0, string.Create(CultureInfo.InvariantCulture, $"V-CB11 {DateTime.UtcNow:O}: insert {Count} keys (500 in flight) and wait until a scan sees them: {insertWatch.Elapsed.TotalSeconds:F1} s"));
         await File.WriteAllLinesAsync(Path.Combine(AppContext.BaseDirectory, "keyscan-perf.txt"), lines);
     }
 }

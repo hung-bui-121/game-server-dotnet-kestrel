@@ -53,9 +53,10 @@ public sealed record KeyScanQuery(string Collection, string Prefix = "")
 /// <para>
 /// Couchbase freshness: the range scan reads each vbucket's <b>on-disk</b> snapshot. A document written or removed shortly before or
 /// during the pass is seen as of its last persisted state: a write still in the disk write queue may be missing, a removal not yet
-/// persisted may still be yielded (EE 7.6.13, slice 025: right after a 100 000-document burst a pass saw 56 % of it). "Exists for the
-/// whole pass" therefore means "persisted before the pass starts". A job reads each key with <see cref="IKeyValueStore.GetAsync"/>,
-/// skips a null result, and relies on its next pass for documents written meanwhile.
+/// persisted may still be yielded (EE 7.6.13, slice 025: right after a 100 000-document burst a pass saw 56 % of it; even a durable
+/// <c>PersistToMajority</c> write may lag a moment). "Exists for the whole pass" therefore means "in the vbuckets' snapshot before
+/// the pass starts". A job reads each key with <see cref="IKeyValueStore.GetAsync"/>, skips a null result, and relies on its next
+/// pass for documents written meanwhile.
 /// </para>
 /// </summary>
 public interface IMaintenanceScanStore
