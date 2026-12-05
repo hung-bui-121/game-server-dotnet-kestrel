@@ -60,6 +60,7 @@ public static class SampleGameConfigRules
 
         var resources = ResourceReferences.Read(context);
         CheckTrophies(root, problems, resources);
+        CheckGoldCounter(problems, resources);
         var firstRow = new Dictionary<long, int>();
         var number = 0;
         foreach (var row in stages.EnumerateArray())
@@ -105,8 +106,34 @@ public static class SampleGameConfigRules
 
         var at = ConfigLocation.Path(ConfigJson.PathOf("trophies"));
         var cap = resources.TryGetMaxQuantity(EndBattleHandler.Trophy, out var max) ? max : long.MaxValue;
-        ConfigJson.RequiredInteger(trophies, "win", at, problems, 0, cap, "set the trophies a win grants, from 0 to the trophy maxQuantity");
+        var win = ConfigJson.RequiredInteger(trophies, "win", at, problems, 0, cap, "set the trophies a win grants, from 0 to the trophy maxQuantity");
         ConfigJson.RequiredInteger(trophies, "loss", at, problems, min: 0, fix: "set the trophies a loss takes, at least 0");
+
+        // 027 review r1 m1: a win grants trophies (GrantUpTo), which a retired trophy refuses: every won battle.end would be rejected.
+        // A loss only debits, which a retired resource allows.
+        if (win is > 0 && resources.IsRetired(EndBattleHandler.Trophy))
+        {
+            problems.Error(
+                at,
+                $"'win' grants '{EndBattleHandler.Trophy}', which is retired in resources.json: every won battle would be rejected",
+                "set \"retired\": false on trophy, or set trophies.win to 0 (FG-056)");
+        }
+    }
+
+    /// <summary>
+    /// 027 review r1 m1: every won battle counts its gold into <c>gold_earned</c> when <c>resources.json</c> has the row (the lifetime
+    /// counter recipe); a retired counter refuses the count, so every won battle with a gold reward would be rejected. A counter is
+    /// retired by deleting its row once nothing counts into it (consumer guide §19.3), never by <c>"retired": true</c>.
+    /// </summary>
+    private static void CheckGoldCounter(ConfigProblems problems, ResourceReferences resources)
+    {
+        if (resources.IsRetired(EndBattleHandler.GoldEarned))
+        {
+            problems.Error(
+                ConfigLocation.WholeFile,
+                $"won battles count their gold into '{EndBattleHandler.GoldEarned}', which is retired in resources.json: every won battle with gold would be rejected",
+                "set \"retired\": false on gold_earned, or delete its row to stop counting (FG-056)");
+        }
     }
 
     /// <summary>One line per missing stage; a single line when more than <see cref="MaxListedMissingStages"/> are missing.</summary>

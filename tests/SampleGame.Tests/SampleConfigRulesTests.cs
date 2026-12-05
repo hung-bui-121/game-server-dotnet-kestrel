@@ -231,6 +231,37 @@ public sealed class SampleConfigRulesTests
         Errors(battle: BattleWith("\"trophies\": {\"win\": 5000, \"loss\": 20},")).ShouldBeEmpty();
     }
 
+    /// <summary>027 review r1 m1: a won battle grants trophies, so a retired trophy with win ≥ 1 would reject every won battle.end.</summary>
+    [Fact]
+    public void A_retired_trophy_is_reported_when_a_win_grants_it_not_when_only_a_loss_takes_it()
+    {
+        var retiredTrophy = WithFlags.Replace(
+            "\"displayName\": \"Trophy\"}", "\"displayName\": \"Trophy\", \"retired\": true}", StringComparison.Ordinal);
+
+        Errors(battle: BattleWith("\"trophies\": {\"win\": 30, \"loss\": 20},"), resources: retiredTrophy).ShouldBe(
+        [
+            Battle + " at $.trophies: 'win' grants 'trophy', which is retired in resources.json: every won battle would be rejected. " +
+            "Fix: set \"retired\": false on trophy, or set trophies.win to 0 (FG-056).",
+        ]);
+        Errors(battle: BattleWith("\"trophies\": {\"win\": 0, \"loss\": 20},"), resources: retiredTrophy).ShouldBeEmpty();
+    }
+
+    /// <summary>027 review r1 m1: won battles count gold into gold_earned while its row exists; a retired counter would reject them.</summary>
+    [Fact]
+    public void A_retired_gold_counter_is_reported()
+    {
+        var retiredCounter = WithFlags.Replace(
+            "\"resources\": [",
+            "\"resources\": [{\"id\": \"gold_earned\", \"kind\": \"currency\", \"maxQuantity\": 1000, \"displayName\": \"E\", \"ledger\": false, \"retired\": true},",
+            StringComparison.Ordinal);
+
+        Errors(battle: BattleWith(string.Empty), resources: retiredCounter).ShouldBe(
+        [
+            Battle + ": won battles count their gold into 'gold_earned', which is retired in resources.json: every won battle with gold would be " +
+            "rejected. Fix: set \"retired\": false on gold_earned, or delete its row to stop counting (FG-056).",
+        ]);
+    }
+
     [Fact]
     public void A_battle_reward_or_drop_of_a_retired_resource_is_reported()
     {
