@@ -1,0 +1,235 @@
+# Tasks: 027 economy
+
+Spec: `spec.md`; research with file:line: `research.md`. Round decisions 2026-12-05 (`AgentMemories/features/improve-r3/00_summary.md`).
+027 runs **after 025 and 026 are merged** on `improve-r3`; phases run in order (phases 1–3 all touch `EconomyModel.cs` /
+`EconomyOperations.cs`; phase 6 docs may run in parallel with phase 5 once phase 4 is committed). Each phase ends with a commit and a
+green run of the projects it touches (checkpoint). Tests: `DOTNET_ROOT=$HOME/.dotnet10` (bash), in-memory and File
+(`GAMESERVER_TEST_STORE=File`). Couchbase items: T053, T072 (gate machine; local Couchbase EE 7.6.13 if still available, else they join
+the round gate list). No production code outside the files named; no change to `proto/`, `sdk/` or `gm-console/`.
+
+## Phase 0 — Baseline and pins (before any production change)
+
+- [ ] T001 Baseline on the `improve-r3` commit after 026 (+ this spec commit): `--no-incremental` Release build 0 warnings; full suite
+  totals on in-memory and File. Re-read every file:line of `research.md` R1/R2/R7 against that commit and note moved lines under this
+  task (025 may have changed `EconomyAnalytics` / `LedgerFields`, 026 the descriptor or compact check). Done when: totals and the line
+  delta list are written under this task. Effort S.
+- [ ] T002 Storage and section pins (SC-006, FR-018), new `tests/SampleGame.Tests/EconomyStatePinTests.cs` (the project that references the economy adapters and the Platform.Tests golden harness): (a) compact
+  serialization (`AggregateDocumentSerializer`, the descriptor of `EconomyAggregates.WalletDescriptor` / `InventoryDescriptor`) of
+  `WalletState { Balances = {gold: 5, gem: 2} }`, an empty `WalletState`, `InventoryState { Items = {potion: 3} }`, an empty
+  `InventoryState` equals fixtures `tests/SampleGame.Tests/Fixtures/economy-state-v080.*.json` byte for byte; (b) the `wallet` / `inventory` section payload bytes
+  from the registered mappers equal `Fixtures/economy-section-v080.*.bin`. Fixtures generated **at this commit** with `UPDATE_GOLDEN=1`
+  (`Infrastructure/GoldenFiles.cs` pattern of 024 T002) and committed. Done when: green on unmodified code; a one-byte fixture change
+  fails the test (checked once, reverted); the 024 goldens (`CommandReceiptGoldenTests`, `IapReceiptGoldenTests`) are green. Effort S.
+
+Checkpoint 0: commit `test(economy): pin stored wallet/inventory state and sections before 027 (T001-T002)`.
+
+## Phase 1 — Resource flags and config rules (US5, FR-001..FR-005, FR-040)
+
+- [ ] T010 `ResourceDefinition` init-only `ClientVisible` (= true), `Ledger` (= true), `Retired` (= false) with XML doc
+  (`src/GameServer.Modules.Economy/EconomyModel.cs:26`); module version `0.3.0` (`EconomyModuleDefinition.cs:16`). Done when: tests in
+  new `tests/SampleGame.Tests/ResourceCatalogFlagsTests.cs` — a row without the flags loads `true/true/false`; `clientVisible: false`,
+  `ledger: false`, `retired: true` load as written; `ClientVisible` spelled `ClientVisible` also loads (case-insensitive catalog,
+  documented); the 4-argument constructor still compiles in every existing test (no edit needed). Effort S.
+- [ ] T011 `ConfigJson.OptionalBoolean(owner, property, at, problems, fix)` in `src/GameServer.Core/Config/ConfigJson.cs` (absent → null,
+  no problem; true/false → value; null, string, number, object, array → `'{p}' must be a boolean, found {kind}` with the fix). Done when:
+  `tests/GameServer.Platform.Tests/Config/ConfigJsonTests.cs` covers each kind; Core references nothing new (Architecture.Tests green).
+  Effort S.
+- [ ] T012 Rule `economy.resources` (`src/GameServer.Modules.Economy/EconomyConfigRules.cs:17-44`): the three optional booleans (FR-002
+  lines, fixes `(FG-017)` / `(FG-056)`), no cross-flag rule (FR-003). Done when: `tests/GameServer.Platform.Web.Tests/EconomyConfigRulesTests.cs`
+  — one exact line per wrong flag (string, number, null), all three wrong in one row → three lines, valid combinations (retired+visible,
+  unledgered+visible, hidden+ledgered) → no line; `tests/GameServer.Platform.Tests/Config/ConfigReportLinesTests.cs` still green. Effort S.
+- [ ] T013 `ResourceReferences.IsRetired` and `CheckLine(…, string? retiredFix = null)` (`ResourceReferences.cs:12-102`, the lenient read
+  records `retired: true` of well-formed rows only); `IapConfigRules` grant lines pass `retiredFix` (`src/GameServer.Modules.Iap/IapConfigRules.cs:74`,
+  FR-040). Done when: tests — `ResourceReferences` unit (retired grant line with fix → line `resource '{id}' is retired in resources.json`;
+  without fix → none; non-boolean `retired` → not retired, the economy rule reports it once); `tests/GameServer.Platform.Web.Tests/IapConfigRulesTests.cs`
+  gains "`iap.json` grant of a retired resource → one line naming product, grant index and resource"; existing IAP rule tests unchanged.
+  Effort S.
+
+Checkpoint 1: commit `feat(economy): resource flags clientVisible, ledger, retired in resources.json (027 T010-T013)`; Platform,
+Platform.Web, SampleGame tests green in-memory and File.
+
+## Phase 2 — Hidden resources (US2, FR-010..FR-018)
+
+- [ ] T020 State members `WalletState.HiddenBalances`, `InventoryState.HiddenItems` (nullable, ordinal, XML doc FR-010) and
+  `WalletState.BalanceOf`, `InventoryState.QuantityOf` (FR-012; checked sum; 0 when absent). Done when:
+  `tests/GameServer.Platform.Web.Tests/StorageConformanceTests.cs` passes for both states with the members set; the host's compact startup
+  round trip has no line for `wallet` / `inventory`; T002 pins green unchanged (a null member is not written); unit tests of
+  `BalanceOf` / `QuantityOf` (visible only, hidden only, both, overflow of the sum → `OverflowException`). Effort S.
+- [ ] T021 Placement and normalization (FR-011, FR-013): internal `EconomyStates.With(...)` (new file
+  `src/GameServer.Modules.Economy/EconomyStates.cs`) used by `Apply` (`EconomyOperations.cs:130-139`); `Balance` and `Fits` read through
+  `BalanceOf` / `QuantityOf` (`:36-42`, `:108`). Done when: new `tests/SampleGame.Tests/EconomyPlacementTests.cs` (kit
+  `CommandContextDouble`, test catalog) — grant of a hidden currency lands in `HiddenBalances`, of a hidden item in `HiddenItems`; 0 removes
+  the key and an empty hidden member becomes null; a visible key of a now-hidden resource moves on the next write of **another** resource
+  of that aggregate (balance unchanged, ledger count = 1 for the written resource only); hidden → visible moves back; an unknown key is never
+  moved; a key in both members is merged; a merge overflow throws `InvalidOperationException` naming the resource; a state needing no move
+  is written with equal dictionaries (T002 pins and every existing economy test green). Effort M. Depends on T010, T020.
+- [ ] T022 Wire mappers declare the hidden members (`src/GameServer.Modules.Economy.Adapters/EconomyModule.cs:65-76`, FR-014). Done when:
+  `tests/GameServer.Platform.Web.Tests/WireConformanceTests.cs` and `WireMapperRegistrationTests.cs` green with the hidden paths; a
+  `TestHost` test (new `tests/SampleGame.Tests/EconomyHiddenSectionTests.cs`, theory in-memory + File, test config with a hidden currency
+  `stat` and a visible `gold`) — command `updates`, login sections and a replayed response carry `gold` and never `stat`; the `wallet`
+  section is still in `updates` when only `stat` changed (FR-017). Effort M. Depends on T021.
+- [ ] T023 Wire catalog export: `hiddenMembers` for `wallet` (`HiddenBalances`) and `inventory` (`HiddenItems`) (BC-8). Done when:
+  `tests/GameServer.Platform.Web.Tests/WireContractExportTests.cs` / `WireCatalogTests.cs` snapshots refreshed and reviewed (only these
+  two entries change); `sdk/unity/com.gameserver.client/Runtime/Generated/*` byte-identical after the WireGen verify step
+  (`tests/GameServer.WireGen.Tests` green; no proto change); consumer fixture (`tests/ConsumerFixture`) build green. Effort S.
+  Depends on T022.
+- [ ] T024 Other-player query strip (FR-015): test module in `tests/GameServer.Platform.Web.Tests/` (beside `QueryProbe.cs`) with an
+  `AnyPlayer` query reading `wallet`; the startup hidden-member check (`WireCatalogRules.cs:196-205`) has no line; over HTTP (TestHost,
+  in-memory + File) the handler of player B reading player A sees `HiddenBalances == null` and A's visible balances; A reading itself sees
+  both; `QueryContextDouble` gives the same (`QueryContextDoubleTests.cs`). Done when: those tests green. Effort M. Depends on T022.
+- [ ] T025 GM view (FR-016): `tests/GameServer.Gm.Tests/GmCompactStateViewTests.cs` gains "a player with a hidden currency → the view's
+  `wallet` state has `hiddenBalances`". Done when: green. Effort S. Depends on T021.
+
+Checkpoint 2: commit `feat(economy): hidden resources stored in a hidden state member, off the wire (027 T020-T025)`; Platform.Web,
+SampleGame, Gm, WireGen tests green in-memory and File.
+
+## Phase 3 — Unledgered resources, clamped operations, retired resources (US1, US3, US4, FR-020..FR-035)
+
+- [ ] T030 `Ledger = false` skips the `ledger` event in `Apply` (`EconomyOperations.cs:141-142`, FR-020). Done when: tests in
+  `tests/SampleGame.Tests/EconomyPlacementTests.cs` (or new `EconomyLedgerFlagTests.cs`) — grant / debit of an unledgered resource → no
+  `ledger` outbox entry, the ledgered one beside it → one; an account-initializer grant of an unledgered resource → no entry
+  (`CommandContextDouble` initializer double). Effort S. Depends on T021.
+- [ ] T031 `GrantUpTo`, `DebitUpTo`, `EconomyChange` (FR-021). Done when: new `tests/SampleGame.Tests/EconomyClampTests.cs` — partial,
+  full, zero-applied (no `Set`: `context.Written<WalletState>` null when nothing else wrote; no ledger entry), quantity 0 / negative →
+  `INVALID_QUANTITY`, unknown → `UNKNOWN_ITEM`, `GrantUpTo` on retired → `RESOURCE_RETIRED`, `DebitUpTo` on retired works, `GrantUpTo` with
+  the balance above a lowered cap → applied 0, `long.MaxValue` quantity → clamped without overflow; ledger record carries the applied delta
+  and the balance after; a hidden resource is placed per FR-013. Effort M. Depends on T030, T033 (error code) — implement T033's code
+  constant first.
+- [ ] T032 Debit never refused for `maxQuantity` (FR-024, BC-3): `Next` checks the cap for positive deltas only
+  (`EconomyOperations.cs:147-165`); `Fits` unchanged. Done when: test "balance 50, cap lowered to 10, `Debit 5` → 45; `Grant 1` →
+  `QUANTITY_LIMIT_EXCEEDED`"; grep of `tests/` for debits asserting `QUANTITY_LIMIT_EXCEEDED` finds none left (list any changed test in this
+  task). Effort S.
+- [ ] T033 Retired (FR-030..FR-034): `EconomyErrors.ResourceRetired` (11006) in `All`; `Apply` refuses positive deltas of a retired
+  resource after the unknown check; `Fits` false; `cheat.grant` inherits it. Done when: tests — `Grant` retired → `RESOURCE_RETIRED`, nothing
+  written; `Debit` retired → OK, key removed at 0; `Fits` with a retired grant → false; `cheat.grant` over HTTP (TestHost, Dev profile) →
+  `RESOURCE_RETIRED`; `EconomyErrors.All` range test green; retired + hidden stays hidden after a debit (FR-034). Effort S.
+- [ ] T034 GM (FR-045, FR-046): `economy.resource_options` labels (`EconomyModule.cs:45-49`); `economy.adjust` behaviour follows from
+  T030–T033. Done when: `tests/GameServer.Gm.Tests/GmOptionRoutesTests.cs` — labels `X`, `X (hidden)`, `X (retired)`, `X (hidden,
+  retired)`, still sorted by id; `GmAdjustTests.cs` — positive delta on retired → `RESOURCE_RETIRED`, negative → balance down + audit
+  before/after; unledgered resource → audit entry present, no ledger entry; adjust down from above a lowered cap → OK. GM OpenAPI
+  snapshot unchanged. Effort S. Depends on T030, T032, T033.
+
+Checkpoint 3: commit `feat(economy): ledger flag, GrantUpTo/DebitUpTo, retired resources, debit above a lowered cap (027 T030-T034)`;
+SampleGame, Gm, Platform.Web tests green in-memory and File.
+
+## Phase 4 — IAP paths (FR-041..FR-044)
+
+- [ ] T040 Read-only resolver returning a retired resource → `INTERNAL` with `the retired resource '{id}'`
+  (`src/GameServer.Modules.Iap/IapGrantResolver.cs:128-160`). Done when: `tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs` case,
+  nothing committed, claim free. Effort S. Depends on T033.
+- [ ] T041 Parked entry with a retired grant (FR-042): check in `IapDeliverParkedHandler` after the unknown check
+  (`IapParkedHandlers.cs:48-53`); `IIapReporter.ParkedResourceRetired` with empty default body (`IIapReporter.cs`); Warning in
+  `src/GameServer.Modules.Iap.Adapters/IapDiagnostics.cs` (FR-042 text). Done when: `tests/SampleGame.Tests/IapParkingHandlerTests.cs` —
+  entry kept, reporter called once per run, other entries still delivered; un-retiring the resource then delivers it; a `CapturedLog` test
+  of the Warning text. Effort S. Depends on T033.
+- [ ] T042 `iap.json` path with a retired grant in a hand-built catalog (FR-043): purchase parks (no `IapGrants.Apply` exception), delivery
+  keeps it. Done when: handler test green; the 024 IAP goldens unchanged. Effort S. Depends on T041.
+
+Checkpoint 4: commit `feat(iap): retired resources in resolver output and parked purchases (027 T040-T042)`.
+
+## Phase 5 — Sample game end to end (FR-050..FR-052)
+
+- [ ] T050 Sample config and code: `samples/SampleHost/config/base/resources.json` rows `gold_earned`, `trophy`, `old_key` (FR-050);
+  `battle.json` optional `trophies: {win, loss}`; `SampleGameConfigRules` (`samples/SampleGame/SampleGame/SampleGameConfigRules.cs`) checks
+  `trophies` and passes `retiredFix` for rewards/drops (`:123`) and shop grants (`:274`); rule `sample.account` (`:30`, `:150-154`) adds
+  "startingGold grants 'gold', which is retired in resources.json" via `ResourceReferences.IsRetired`; `EndBattleHandler`
+  (`samples/SampleGame/SampleGame/BattleHandlers.cs:120-170`) — win: `GrantUpTo("gold_earned")` per gold line when the catalog has it,
+  `GrantUpTo("trophy", win)`; loss: `DebitUpTo("trophy", loss)`; the battle catalog reads `trophies` (absent → no trophy change).
+  `tests/Shared/config` unchanged. Done when: `tests/SampleGame.Tests/SampleConfigRulesTests.cs` (trophies rule lines, retired reward →
+  line), `ConfigCatalogHostTests.cs`, `CatalogLoadAgreementTests.cs` green; handler tests in `tests/SampleGame.Tests/BattleTests.cs`
+  (double): win adds `gold_earned` hidden + trophies, ledger lines only for `gold`/`potion`/`trophy`; loss at 3 trophies with loss 5 → 0,
+  one ledger line `-3`; loss at 0 → no write of `wallet`. Effort M. Depends on phase 3.
+- [ ] T051 HTTP scenarios (new `tests/SampleGame.Tests/EconomyFlagsHttpTests.cs`, theory in-memory + File, `GameHttp.StartSampleHostAsync`
+  on the committed SampleHost config): win → `wallet` section has `gold`, `trophy`, no `gold_earned`; GM player view has
+  `hiddenBalances.gold_earned`; the analytics ledger JSONL has no `gold_earned` record; loss at 0 trophies; `cheat.grant old_key` →
+  `RESOURCE_RETIRED`; GM `economy.adjust old_key +1` → `RESOURCE_RETIRED`, seeded balance (test seam) then `-n` → 0. Done when: green on
+  both stores; existing SampleGame HTTP tests and config-version pins unchanged. Effort M. Depends on T050.
+- [ ] T052 Kit receipt parity of a battle with the hidden counter (`ReceiptParityTests` pattern): host and double measure the same receipt.
+  Done when: green. Effort S. Depends on T050.
+- [ ] T053 **Couchbase gate** (FR-052): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseEconomyTests.cs` — a hidden
+  balance written and read back (compact, `hiddenBalances` present; an account without hidden resources stores the T002 bytes); the T024
+  other-player query on Couchbase strips it. Done when: test compiles and skips without Couchbase like its neighbours; run results recorded
+  in T072. Effort S. Depends on T024, T050.
+
+Checkpoint 5: commit `feat(sample): hidden gold counter, clamped trophies, retired key (027 T050-T053)`.
+
+## Phase 6 — Docs (FR-055) — may run in parallel with phase 5 after checkpoint 4
+
+- [ ] T060 PCR economy (`docs/pcr/economy.md`): header (framework version line), aggregate table (hidden members, null when empty),
+  `resources.json` schema with `clientVisible` / `ledger` / `retired`, operations table (`GrantUpTo`, `DebitUpTo`, `EconomyChange`,
+  `BalanceOf` / `QuantityOf`, debit-above-cap, placement + normalization), error table 11006, config lines table (3 new lines), GM section
+  (labels, adjust rules), section table (Hidden column: `HiddenBalances` / `HiddenItems`), lifecycle of a retired resource, lifetime-counter
+  recipe, "Breaking (slice 027)" list. Done when: every FR-0xx of the spec that changes economy behaviour is findable in the PCR (checklist
+  under this task). Effort M.
+- [ ] T061 PCR iap (retired rows: rule line FR-040, resolver output FR-041, parked FR-042, self-granting FR-044); PCR sample-game (FR-050
+  config and battle behaviour); module-authoring l. 234 (`CheckLine` `retiredFix`). Done when: the three pages updated. Effort S.
+- [ ] T062 Consumer guide new §18 "Economy resources: hidden, unledgered, retired, clamped" (`docs/guides/consumer-guide.md`, after §17):
+  flags table, counter recipe (zh-pvp shape: classification in game code + `GrantUpTo` on a `ledger: false` row), `DebitUpTo` for
+  penalties vs `Debit` for prices, retire lifecycle, reading hidden balances (`BalanceOf`), kit test recipe; §11 bump checklist line for
+  027; example code compiled as a test (`tests/SampleGame.Tests/ConsumerGuideEconomyExampleTests.cs`, 023 T046 pattern). Done when: the
+  example test is green and the snippet in the guide equals the compiled one (existing doc-snippet check if any, else reviewed). Effort M.
+- [ ] T063 Doc sweep: `README.md`, `templates/module/README.md`, `docs/html/*.html`, `docs/pcr/platform.md` — grep `resources.json`,
+  `maxQuantity`, `EconomyOperations`, `Balances`; update any statement that says "every balance goes to the client", "every change writes a
+  ledger record" or "the floor/cap applies to debits". Done when: grep results listed under this task, each changed or marked "still true".
+  Effort S.
+
+Checkpoint 6: commit `docs(economy): resource flags, clamped operations, retired lifecycle (027 T060-T063)`.
+
+## Phase 7 — Release and verify
+
+- [ ] T070 `specs/027-economy/release-notes-draft.md` in the format of `specs/024-iap-grant-resolver/release-notes-draft.md`: status,
+  **Fixed** (FG-049, FG-017 visibility/floor — audit part was 019/DG-396 —, FG-056), **Unchanged** list (proto, SDK, Unity package, `ledger`
+  v1 fields, `payment`, receipts, collections, provisioning, descriptors, floor 0), Implementation (commits per phase, deviations),
+  sections per feature, Breaking changes table `027/BC-1..BC-8` with "how it surfaces" and fix, **zh-pvp migration checklist** (spec items
+  1–7) re-read read-only against the current `deadgate-server` HEAD (record the commit; every file:line verified or corrected), Decisions
+  taken without the owner ([DEFAULT] list of the spec), Verification (test totals), VERIFY table (T072 items), Known limitations (flip lag,
+  no automatic cleanup, initializer + retired). Done when: the draft exists and names only shipped types/files. Effort M. Depends on phases
+  1–6.
+- [ ] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; architecture tests and the Unity SDK public API pin
+  (`tests/GameServer.Client.Tests/TestData/sdk-public-api.txt`, expected unchanged) green. Done when: totals recorded in the draft and here.
+  Effort S.
+- [ ] T072 Couchbase / gate items (VERIFY V-027-1..3): T053 tests; `CouchbaseStoreConformanceTests` + `SampleHostFlavorTests` serial
+  (`-- --parallel none`); storage footprint measurement (`StorageFootprintMeasurement.cs`) unchanged for the sample account without hidden
+  resources. Done when: results (pass / not run + reason) in the draft's VERIFY table. Effort S.
+- [ ] T073 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or accepted by
+  the owner. Effort M.
+- [ ] T074 Hand-off to round close: the 027 section for `docs/releases/v0.8.1.md` (intro line, fixed FG ids, BC rows, zh-pvp items) and the
+  round summary row in `AgentMemories/features/improve-r3/00_summary.md`. Done when: both texts are ready (round close writes the release
+  page). Effort S.
+
+## Dependency summary
+
+Phase 0 → 1 → 2 → 3 → 4 → 5 → 7; phase 6 after checkpoint 4, parallel with 5. Inside phase 3: T033's error constant first, then T030,
+T031, T032, T034. T023/T024/T025 depend on T022/T021 and may run in any order.
+
+## Acceptance test map
+
+| Spec scenario | Test (task) |
+| --- | --- |
+| US1-1, US1-2 | `EconomyClampTests`, `EconomyLedgerFlagTests` (T030, T031) |
+| US1-3 | zh-pvp repository test after the bump (release checklist, T070) |
+| US2-1 | `EconomyPlacementTests` (T021), `EconomyHiddenSectionTests` (T022), `EconomyFlagsHttpTests` (T051) |
+| US2-2 | query strip tests (T024) |
+| US2-3 | `GmCompactStateViewTests` (T025), T051 |
+| US2-4 | `EconomyStatePinTests` (T002, T020) |
+| US2-5 | `EconomyPlacementTests` flip cases (T021) |
+| US3-1..US3-3 | `EconomyClampTests` (T031), existing debit tests |
+| US3-4 | debit-above-cap test (T032), `GmAdjustTests` (T034) |
+| US4-1 | T033, T034, T040, T051 |
+| US4-2 | T033, T034, T051 |
+| US4-3 | `IapConfigRulesTests` (T013) |
+| US4-4 | `IapParkingHandlerTests` (T041) |
+| US5-1 | `EconomyConfigRulesTests` (T012) |
+| US5-2 | `GmOptionRoutesTests` (T034) |
+
+## Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| 025/026 changed the same files (analytics fields, compact check, descriptors) | Med | T001 re-baselines lines; implement after both merges |
+| Normalization changes stored bytes of existing accounts | High (SC-003/SC-006 broken, receipts differ) | T002 pins before any change; normalization writes equal dictionaries when nothing moves (T021 Done when) |
+| Hidden resource leaks through a path not covered (replay, login, other-player query, replaced mapper) | High | T022 (updates, login, replay), T024 (query), 021 carry-over for `ReplaceWireMapper` covered by an added case in T022 |
+| Export snapshot / consumer fixture churn | Low | T023 limits the diff to the two `hiddenMembers` entries |
+| Sample changes move config-version pins | Med | sample features only in `samples/SampleHost/config`; `tests/Shared/config` untouched (T050, T051 Done when) |
+| Retired resource granted by an initializer stops account creation | High in a game | docs (T060, T062), sample rule passes `retiredFix` for starting grants (T050) |
+| Couchbase not available for the gate | Med | T053/T072 recorded as "not run" and carried to the round gate list |

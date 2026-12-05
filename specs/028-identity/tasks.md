@@ -1,0 +1,258 @@
+# Tasks: 028 identity (K — take-over, counterparty commands, default display name)
+
+Spec: `spec.md`; research with file:line: `research.md`. Branch `improve-r3`; 028 starts **after** 025, 026 and 027 are merged on it.
+Phases run in order except where marked. Phases 1, 2 and 4 touch `CommandRunner.cs` / `CommandContext.cs` / outbox files or the kit
+double and stay sequential; phase 5 tasks T050–T052 (Core error detail, middleware, SDK rules) touch no file of phases 3–4 and may run in
+a worktree in parallel with phase 4; T053 needs the proto of T040. Each phase ends with a commit and a green run of the projects it
+touches (checkpoint). Tests: `DOTNET_ROOT=$HOME/.dotnet10` (bash), in-memory and File (`GAMESERVER_TEST_STORE=File`). Release build
+0 warnings. Couchbase items are flagged **[CB]**: run them on the local Couchbase EE 7.6.13 if it is still available, else they join the
+round gate list (`docs/releases/v0.8.1.md`).
+
+## Phase 0 — Baseline, re-verification and pins (before any production change)
+
+- [ ] T001 Re-verify research on the 027 head: every file:line of `research.md` R2–R11 and of spec FR-003..FR-085 (025–027 moved runner,
+  context, outbox and analytics lines; 025 changed the analytics envelope — record its final actor / operation fields for FR-015).
+  Done when: `research.md` gains a section "R12 — Re-verification on <sha>" listing every moved reference with its new line, and any
+  decision that 025–027 already made obsolete is flagged (expected: none). Effort S.
+- [ ] T002 Baseline: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File at the 027 head. Done when:
+  numbers written under this task. Effort S.
+- [ ] T003 Golden pins of logins (SC-001, FR-051, FR-073), `tests/GameServer.Platform.Web.Tests/LoginGoldenTests.cs` with the 024 harness
+  (`tests/GameServer.Platform.Tests/Infrastructure/RecordingStore.cs`, `GoldenFiles.cs`): fixed clock / ids; (a) guest first login, (b) guest
+  returning login, (c) provider returning login — ordered read keys of every transaction and the stored `pa_profile` JSON. Fixtures
+  generated **before** any 028 change with `UPDATE_GOLDEN=1`. Done when: green on unmodified code; a one-byte fixture change fails the
+  test (checked once, reverted). Effort M.
+- [ ] T004 Confirm the 024 golden `CommandReceiptGoldenTests` (and IAP goldens in `tests/SampleGame.Tests/IapReceiptGoldenTests.cs`) are
+  green at the 027 head; they are the FR-009 guard of phases 1–2. Done when: run recorded under the task. Effort S.
+
+Checkpoint 0: commit `test(identity): login golden pins before 028 (T001-T004)`.
+
+## Phase 1 — Counterparty commands, claim reassign, per-entry outbox player (US4; FR-001..FR-016)
+
+- [ ] T010 Core types (FR-001, FR-002, FR-005, FR-010, FR-014): `CommandDescriptor` optional `counterpartyTouches` + property;
+  new `src/GameServer.Core/Commands/Counterparty.cs` (`ICounterpartyResolver<in TRequest>`, `ClaimReassignment` enum);
+  `CommandRegistration.CounterpartyResolverType`, virtual `ResolveCounterparty`, `WithCounterparty<T>()`, `WithHandler` keeps it;
+  `ICommandContext` default members `CounterpartyPlayerId`, `GetCounterparty`, `SetCounterparty`, `ReassignClaimAsync`,
+  `AddOutbox(kind, payload, forPlayerId)`; overloads `AnalyticsOutbox.AddAnalyticsEvent(..., forPlayerId)`, `AuditExtensions.AddAudit(...,
+  targetPlayerId)`. Done when: `tests/GameServer.Platform.Tests/Commands/CounterpartyRegistrationTests.cs` — `WithCounterparty` keeps
+  descriptor / handler, `WithHandler` keeps the type, default members throw `NotSupportedException` (or forward for the actor's own id),
+  the 2- and 3-argument registration constructors give null; Core references nothing new (architecture tests green). Effort M.
+- [ ] T011 Startup rules (FR-001, FR-002): `ModuleRegistry.ValidateCommands` + new `Registry/ModuleRegistryCounterparty.cs`: 0..2 distinct
+  known ids, total touches ≤ 4, counterparty touches ⇔ resolver, not scoped + counterparty, no 026 split target, resolver type implements
+  `ICounterpartyResolver<RequestType>`, constructor via `ConstructorDependencies`. Done when: `CounterpartyValidationTests` — one line each
+  (module, command, type, `Fix:`) for the 8 faults; a valid registration → none; `ReplaceHandler` keeps the type. Effort M. Depends T010.
+- [ ] T012 `OutboxEntry.PlayerId` + delivery (FR-013, FR-015): optional property (JSON `playerId`, `WhenWritingNull`), `ReceiptDocument`
+  round trip, `OutboxRelay` builds `OutboxDelivery.PlayerId = entry ?? receipt`; analytics consumer uses it and omits 025's actor field for
+  an overridden entry; projection consumer stores it. Done when: T004 goldens green **unchanged**; tests in
+  `tests/GameServer.Platform.Tests/Outbox/OutboxEntryPlayerTests.cs` — receipt JSON without override byte-identical, with override has
+  `playerId` on that entry only, delivery player per entry, analytics envelope `userID` = override and no actor field, gm_audit projection
+  `playerId` = override. Effort M. Depends T010.
+- [ ] T013 Runner + context (FR-003..FR-008, FR-010, FR-014): `CommandRunner` resolves the counterparty once per execution beside the scope
+  (`ResolveCounterparty`, one Error line + `ReportedFailure.Mark(INTERNAL)` on actor id / invalid id / non-`GameServerException`), appends
+  counterparty keys after the actor's and before the receipt, separate loaded dictionary, stages counterparty writes after the actor's;
+  `CommandContext` gets the counterparty view (DAT-09/11 wording, null for a missing document, no create), `ReassignClaimAsync` (owners in
+  {actor, counterparty}, counts toward `MaxClaimMarkers`, staged replace keeping fields + `reassignedAtUtc` + new `receiptId`, one
+  operation per key), `AddOutbox(..., forPlayerId)` validation. Done when: build green; T003/T004 goldens green unchanged; full Platform and
+  Platform.Web suites green. Effort L. Depends T011, T012.
+- [ ] T014 Runner tests, `tests/GameServer.Platform.Tests/Commands/CounterpartyRunnerTests.cs` (in-memory; File via the env switch):
+  one transaction read contains actor keys + counterparty keys + receipt in that order; counterparty write committed with actor write and
+  receipt (all or nothing on a forced failure after staging); missing counterparty document → `GetCounterparty` null, `SetCounterparty`
+  → 500 and nothing committed; Set outside `CounterpartyTouches` → 500; resolver runs once across `StaleRead` rounds and attempts, never on
+  the fast / in-transaction / `TryReplayAsync` replays; resolver returns actor id / garbage → 500 with one Error line; null → runs without
+  counterparty; receipt has no counterparty id and `SchemaVersions` / `updates` equal the actor-only run; reassign `Reassigned` / `Missing`
+  / `OtherOwner`, third owner → 500, reassign + insert same key → 500, `MaxClaimMarkers` counted; `AddAnalyticsEvent(forPlayerId: other)`
+  → 500; counterparty concurrently written by its own command → one re-run, final state has both changes. New golden
+  `Fixtures/receipt-golden-counterparty.json` + keys (FR-009). Effort L. Depends T013.
+- [ ] T015 Kit double (FR-016): `CommandContextDouble.WithCounterparty`, `SeedCounterparty`, `WrittenCounterparty`, `ReassignedClaims`,
+  `Outbox[i].PlayerId`; `CheckCommit` / `PreviewCommit` include counterparty sizes; same exception texts as the runner (shared helper).
+  Done when: `tests/GameServer.Platform.Web.Tests/CommandContextDoubleCounterpartyTests.cs` mirrors T014's context rules and a parity test
+  runs one handler on the double and on the host with equal writes, claims and receipt size; public allow-list updated. Effort M.
+  Depends T013.
+
+Checkpoint 1: commit `feat(platform): counterparty commands, claim reassign, per-entry outbox player (028 T010-T015)`; Platform,
+Platform.Web, SampleGame, Architecture green on in-memory and File.
+
+## Phase 2 — Adapter outbox (US5; FR-060..FR-064)
+
+- [ ] T020 `src/GameServer.Platform/Outbox/AdapterOutbox.cs` (+ `AdapterOutboxBatch`), DI registration: carrier id, insert-if-absent inside
+  the given transaction, rules of FR-061 (operation pattern, not a command, 1..16 entries, registered kinds, size, batch player only),
+  `RelayAsync` best effort. Done when: `tests/GameServer.Platform.Tests/Outbox/AdapterOutboxTests.cs` — staged + committed → delivered
+  once inline (consumer idempotent by entry id); inline relay off → sweeper delivers; transaction rolled back → nothing; attempt re-run
+  and retried batch id → one carrier; each rule violation throws before any write; carrier purged with the player (purge targets
+  receipts by `playerId`). Effort M. Depends phase 1.
+- [ ] T021 Ambiguous-commit test: `StoreFaultInjector` ambiguous-after-commit on the adapter transaction → the sweeper delivers;
+  ambiguous-before-commit → nothing delivered. Done when: green in-memory and File. **[CB]** carrier is returned by
+  `QueryPendingOutboxAsync` on Couchbase (receipts index) — VERIFY row V3. Effort S. Depends T020.
+- [ ] T022 Architecture: `AdapterOutbox` is the only public path that writes a `receipts` document outside the runner / account writer
+  (rule in `tests/GameServer.Architecture.Tests/ArchitectureTests.cs`); public allow-list entry. Done when: rule green, a deliberate
+  violation in a test assembly fails it (checked once). Effort S. Depends T020.
+
+Checkpoint 2: commit `feat(platform): at-least-once outbox for transaction adapters (028 T020-T022, FG-064 c)`.
+
+## Phase 3 — Identity foundations (FR-012, FR-050..FR-053, FR-070..FR-074, FR-083, FR-084)
+
+- [ ] T030 `IdentityMapping` + `IdentityMappings.GetAsync` (FR-012) in `src/GameServer.Modules.Identity.Adapters/IdentityMappings.cs`;
+  `ProviderLoginService.PlayerOf` uses it. Done when: tests read the login shape, the claim shape and a reassigned claim; missing → null;
+  existing provider login tests green. Effort S.
+- [ ] T031 `ProviderCredentials.FromWire` public (FR-083), `IdentityModule` uses it. Done when: `ProviderAdapterTests` /
+  `ProviderIdentityTests` cover every oneof case and the 400 cases unchanged; allow-list updated. Effort S.
+- [ ] T032 Login anchor check (FR-050, FR-051): `AccountLoginWrite.VerifyAnchorOnUpdate`, `AccountWriter` returning path bundle-reads the
+  anchor, `AggregateAnchorMovedException`; `LoginCompletion` provider path sets it, maps to `CONCURRENT_UPDATE` `reason=identity_moved`,
+  metric. Done when: T003 goldens (a)(b) unchanged, (c) updated in this commit with the extra key only (fixture diff = one key);
+  `tests/GameServer.Platform.Tests/Commands/AccountWriterAnchorTests.cs` — anchor moved / missing → exception, nothing staged; guest path
+  never reads it. Effort M.
+- [ ] T033 Default display name (FR-070..FR-074): `IDefaultDisplayName`, `NoDefaultDisplayName`, `TryAddSingleton`; `LoginCompletion`
+  `Mutate` fill + validation + Error-once + counter. Done when: `tests/GameServer.Platform.Web.Tests/DefaultDisplayNameTests.cs` — new
+  account snapshot has the name; existing empty name filled at next login; non-empty name untouched; invalid / throwing / policy-refused
+  default → empty name, login OK, one Error line for two logins, counter 2; no registration → T003 goldens unchanged. Effort M.
+- [ ] T034 Kit seams (FR-084): IVT identity adapters → `GameServer.TestKit`; `src/GameServer.TestKit/IdentityTestSeams.cs`. Done when:
+  `tests/GameServer.Platform.Web.Tests/IdentityTestSeamsTests.cs` pauses a login after the mapping read and after the profile write via the
+  kit, dispose clears the seam; `AccountCreationTests.cs:172` moved to the kit API; TestKit architecture test allows the new type. Effort S.
+- [ ] T035 Error codes + options: `LINK_NOT_CONFLICTED` 14007, `LINK_HOLDER_SUSPENDED` 14008, `LINK_HOLDER_PURGING` 14009 in
+  `IdentityErrors.All`; `IdentityOptions.LinkConflict.TicketSeconds` (60..1800, default 300) and `LinkTakeOver.FormerHolder`
+  (`RequestDeletion` | `Keep`) with validator; module version `0.10.0`. Done when: `ErrorCodeBandTests`, options validation tests (bad values
+  → one startup line each) green. Effort S.
+
+Checkpoint 3: commit `feat(identity): mapping reader, login anchor check, default display name, kit seams (028 T030-T035)`.
+
+## Phase 4 — Conflict ticket, summary, take-over (US1, US2, US3; FR-020..FR-049)
+
+- [ ] T040 Wire: `identity.proto` gains `LinkConflictRequest/Result`, `TakeOverLinkRequest/Result` and the `conflict_ticket` comment;
+  `IdentityRoutes.LinkConflict` (`RouteDeclaration.Query`) and `IdentityRoutes.TakeOverLink` (`RouteDeclaration.Command`) in `All`;
+  wire-contract export, WireGen fixtures, SDK `Runtime/Generated` and sample outputs regenerated (as 020 T012/T021). Done when: wire /
+  route catalog tests (`WireCatalogTests`, `RouteDeclarationTests`, `WireContractExportTests`, WireGen tests) green with the regenerated
+  fixtures in the commit. Effort M. Depends phase 3.
+- [ ] T041 `LinkConflictTickets` (FR-020): seal / open, payload fields, expiry from `IClock`, 1024-character cap. Done when:
+  `tests/GameServer.Platform.Web.Tests/LinkConflictTicketTests.cs` — round trip; edited byte, other purpose, other caller, other key → null;
+  expired detected with the fake clock; a ticket from instance 1 opens on instance 2 of the same deployment (shared key ring, two hosts on
+  one store) and not on another environment id. Effort M. Depends T035.
+- [ ] T042 `identity.link` ticket (FR-021, FR-022): endpoint filter (or wrapper) adds `conflict_ticket` to the 409 details; holder profile
+  missing → epoch 0; read failure → 409 without ticket + Warning. Done when: `ProviderIdentityTests` (or new `LinkConflictHttpTests`) —
+  409 has `provider` + ticket; the success path and `PROVIDER_ALREADY_LINKED` unchanged; no holder id in the envelope bytes. Effort M.
+  Depends T041.
+- [ ] T043 `LinkTakeOverRules` (FR-042, FR-043, FR-045, FR-046) public pure decision in `src/GameServer.Modules.Identity/LinkTakeOver.cs`
+  (+ `LinkTakeOverFacts`, `ILinkTakeOverRule`, policy enum). Done when: `tests/GameServer.Platform.Tests/Identity/LinkTakeOverRulesTests.cs`
+  covers each rule in order (US2 1–8), both policies (earlier `Deleted` kept / `Keep` leaves it), epoch + 1, self-heal, game rule code,
+  game rule returning a non-200 code → `InvalidOperationException`. Effort M. Depends T035.
+- [ ] T044 Take-over command (FR-040, FR-041, FR-044, FR-047..FR-049): `TakeOverLinkHandler` (counterparty profile, `ReassignClaimAsync`,
+  two `identity_link` events), `TakeOverCounterparty` resolver, mapper (ticket open, no credential), after hook (cache refresh of both),
+  log + metric, registration in `IdentityModule.Describe`. Done when: `tests/GameServer.Platform.Web.Tests/LinkTakeOverHttpTests.cs` (fake
+  provider, fake clock) — US1 3–5 (claim, both profiles, B `ACCOUNT_DELETED` with `purgeAfter` on this instance, provider login enters A,
+  replay, new id → `already_linked`, self-heal), US2 1–8 each with nothing written and no receipt, policy `Keep` (B logs in by guest, no G),
+  analytics: two records, own `userID`s, same `linkChangeId`, no subject, no actor id in B's record; ticket > 1024 → 400; banned caller's
+  `identity` command group → guard refusal. Effort L. Depends T043, T042, phase 1.
+- [ ] T045 Summary query (FR-030..FR-034): `ILinkConflictSummaryProvider`, `LinkConflictHolder`, `LinkConflictReader`, query registration
+  (or declared endpoint per FR-034 `[VERIFY]`), startup check of `Reads`, 4 KiB cap. Done when: `LinkConflictQueryTests` — every FR-031 branch,
+  fresh ticket with current epoch, summary bytes from a test provider reading a hidden + a visible aggregate of B pending deletion, no
+  provider → empty bytes, provider throws / oversize → 500 once-logged, unknown read id → startup line, no receipt written, no holder id /
+  name / ban in the response. Effort M. Depends T041.
+- [ ] T046 Race tests (US3; FR-045, FR-050..FR-053), `tests/GameServer.Platform.Web.Tests/LinkTakeOverRaceTests.cs` with `IdentityTestSeams`
+  and a commit gate (store fault injector / recording store hook): B login paused after mapping read + take-over commits → `ACCOUNT_DELETED`
+  (RequestDeletion) / `CONCURRENT_UPDATE identity_moved` (Keep), B never regains G; B login commits during take-over → `changed`; A1 / A2
+  same ticket in parallel → one move, loser not deleted; same request id twice in parallel → one move, one receipt; purge begin vs
+  take-over and GM ban vs take-over serialize; ambiguous commit → SDK-style resend same id → replay or run, never `IDENTITY_PROOF_INVALID`;
+  later real purge job of B keeps A's claim (FG-047 h). Done when: green in-memory and File, 20 consecutive runs without a flake (loop
+  recorded). **[CB]** login ↔ take-over write conflict and parallel take-overs on Couchbase — VERIFY rows V1, V2. Effort L. Depends T044.
+- [ ] T047 Kit test of the take-over handler with the double (counterparty seeded, claim seeded with `playerId`), as module-authoring
+  example. Done when: green; listed in the consumer guide snippet. Effort S. Depends T044, T015.
+
+Checkpoint 4: commit `feat(identity): link conflict ticket, summary query and identity.take_over_link (028 T040-T047, FG-047)`.
+
+## Phase 5 — Errors and Unity SDK (US7; FR-080..FR-085) — T050–T052 may run in parallel with phase 4
+
+- [ ] T050 Core `ErrorDetails` constants and `GameServerException.RetryWithNewRequestId`; `ExceptionMiddleware` merges `retry=new_request`;
+  identity sets it on `IDENTITY_PROOF_INVALID` of link and provider login. Done when: `ErrorContractTests` / `ExceptionMiddlewareTests` —
+  details merged with existing ones, absent otherwise; command responses unchanged; identity tests assert the detail. Effort S.
+- [ ] T051 SDK rules (FR-080, FR-082): `Notify` early return on `subject=target`; `GameServerError.RetryWithNewRequest`; retry loop never
+  resends it; `IsFinalAnswer` true for it. Done when: `tests/GameServer.Client.Tests` — `ACCOUNT_DELETED` + `subject=target` on a command
+  route keeps the session and raises nothing; same without the detail clears as before; `retry=new_request` after a `COMMIT_UNKNOWN_RETRY`
+  attempt → no resend, pending entry removed; old behaviour for every other code unchanged. Effort M.
+- [ ] T052 SDK pins and package hygiene: `SdkPublicApiTests` updated for every new member, `.meta` files (`UnityPackageMetaTests`), C# 9 /
+  netstandard2.1 build of the package sources. Done when: those tests green. Effort S. Depends T051 (and T053 for the final pin).
+- [ ] T053 SDK API (FR-085): `GetLinkConflictAsync`, `TakeOverLinkAsync`, `LinkConflicts.TicketOf`, three code constants with the
+  committed / retryable notes of `ErrorCodes`. Done when: `ProviderClientTests` — conflict → ticket → summary → take-over against the test
+  host; take-over resent after a dropped response replays; pins updated. Effort M. Depends T040, T044, T045.
+
+Checkpoint 5: commit `feat(sdk): link conflict and take-over calls, subject/retry details (028 T050-T053)`.
+
+## Phase 6 — Sample game (FR-090, SC-002)
+
+- [ ] T060 `samples/SampleGame`: `SampleLinkConflictSummary` (wallet + progression → `SampleLinkSummary` proto message), `SampleDefaultDisplayName`
+  (`HERO_` + 6 digits), registrations; `SampleHost` appsettings show both identity options commented. Done when: host starts in every flavor;
+  wire export regenerated. Effort S. Depends phase 4.
+- [ ] T061 `tests/SampleGame.Tests/LinkTakeOverSampleTests.cs`: HTTP flow with the test provider — guest A, guest B linked to G, A links G
+  → 409 ticket → summary shows B's gems / level → take-over → provider login with G enters A; new accounts get `HERO_…` names. Done when:
+  green in-memory and File (SC-002). Effort M. Depends T060.
+- [ ] T062 KestrelDemo / client demo (if it scripts identity flows) gains the conflict path; else a note in the sample PCR. Done when:
+  `docs/pcr/sample-game.md` lists the new hooks and test. Effort S. Depends T061.
+
+Checkpoint 6: commit `feat(sample): link take-over and default display name in the sample game (028 T060-T062)`.
+
+## Phase 7 — Docs (FR-053, FR-064, FR-091)
+
+- [ ] T070 PCR identity (`docs/pcr/identity.md`): new section "Chuyển liên kết (slice 028)" — flow, ticket, query, command, codes
+  14007-14009 with details, policy, analytics `identity_link`, races and the invariant "a move always writes the former holder's profile",
+  purge contract (FG-047 h), login `identity_moved`, default display name, `retry=new_request` on proof errors; endpoint table rows. Done
+  when: every FR-0xx of identity is cited in the section; no game name. Effort M.
+- [ ] T071 PCR platform + module-authoring: counterparty (rules, receipt contents, limiter / guards not applied), `ReassignClaimAsync`,
+  per-entry outbox player, `AdapterOutbox`, `subject` / `retry` details, constitution principle I note (counterparty touches count in the
+  4). Done when: sections link each other; module-authoring has the kit example of T047. Effort M.
+- [ ] T072 Consumer guide (`docs/guides/consumer-guide.md`): "Google account conflict (USE LOCAL / USE CLOUD)" end to end for a game (server
+  hooks, client calls, retry contract), "Default display name", "Durable analytics outside a command"; analytics guide event
+  `identity_link`. Done when: snippets compile against the sample (copied from it). Effort M.
+- [ ] T073 PCR unity-sdk: new calls, codes, `subject=target`, `RetryWithNewRequest` and pending-store rule. Done when: table rows for every
+  new SDK member pinned in T052. Effort S.
+- [ ] T074 PCR iap: FG-041 closed as support procedure (`granted_to`, GM `economy.adjust`), building blocks named (D-L). Done when: section
+  present, `v0.8.0` "planned with K" note superseded. Effort S.
+
+Checkpoint 7: commit `docs(identity): take-over, counterparty, adapter outbox, default name (028 T070-T074)`.
+
+## Phase 8 — Release and verify
+
+- [ ] T080 Full verification: `--no-incremental` Release build 0 warnings; full suite in-memory and File; T003/T004 goldens unchanged
+  except the intended T032 key; totals vs T002 recorded. Done when: numbers under the task. Effort S.
+- [ ] T081 **[CB]** Couchbase VERIFY rows: V1 login ↔ take-over write conflict on B's profile (T046 scenario 1 on Couchbase), V2 parallel
+  take-overs, V3 adapter carrier picked by the sweeper, V4 take-over transaction (4 documents) commit + replay, V5 provider returning login
+  with the anchor key in one bundle read. Done when: each row PASS with date, or listed for the round gate. Effort M.
+- [ ] T082 zh-pvp checklist re-read (read only) at the game's then-current commit: every file:line of spec "zh-pvp upgrade items" still
+  exists as written, corrections applied to `release-notes-draft.md`. Done when: commit sha of the game recorded. Effort S.
+- [ ] T083 `specs/028-identity/release-notes-draft.md` in the format of `specs/024-iap-grant-resolver/release-notes-draft.md`: header
+  (status, fixed FG-047 a/b/d/e/f/g/h/i/j/k, FG-064 c, FG-054, FG-041 closed by D-L), "Unchanged", "Implementation" (commits per phase),
+  sections per feature, "Breaking changes" (028/BC-1..6 with migration), "zh-pvp migration checklist — after the `v0.8.1` tag" (spec items
+  1–13), "Decisions taken without the owner ([DEFAULT])", "Verification" (totals, VERIFY table V1–V5), "Known limitations and follow-ups"
+  (counterparty not leased, B's pending giver event after purge, FG-041 future slice). Done when: file complete; every BC and default of
+  the spec appears once. Effort M. Depends T080–T082.
+- [ ] T084 Round bookkeeping: `AgentMemories/features/improve-r3/00_summary.md` slice map row 028 → done with commits; input for the round
+  note `docs/releases/v0.8.1.md` (combined checklist) handed to the round-close task. Done when: summary updated. Effort S.
+
+## Dependency summary
+
+Phase 0 → 1 → 2 → 3 → 4 → 6 → 7 → 8. Phase 5: T050–T052 in parallel with phase 4 (Core errors, middleware, SDK rules only); T053 after
+T040/T044/T045. Inside phase 4: T040 → T041 → {T042, T043, T045} → T044 → {T046, T047}.
+
+## Acceptance test map
+
+| Story / scenario | Tests |
+| --- | --- |
+| US1 1–6 | T042, T044, T045, T046 (ambiguous), T053, T061 |
+| US2 1–8 | T043 (pure order), T044 (HTTP, nothing written) |
+| US3 1–6 | T046 (+ [CB] T081 V1, V2) |
+| US4 1–6 | T014, T015, T012, T047 |
+| US5 | T020, T021 (+ [CB] V3) |
+| US6 1–4 | T033, T003 golden |
+| US7 1–4 | T051, T050, T031, T034 |
+| SC-001 | T003, T004, T080 |
+
+## Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Counterparty plumbing changes receipts or read keys of existing commands | high | goldens pinned before (T003/T004), separate loaded dictionary, receipt never stores counterparty data (FR-006) |
+| Login ↔ take-over race leaves G in B's profile under policy `Keep` | high | FR-050 anchor check + invariant "move writes B's profile"; race tests T046 in-memory, File and Couchbase (V1) |
+| Couchbase reads not conflict-detected → a race visible only on Couchbase | high | serialization relies on a write-write conflict on B's profile, not on reads; [CB] V1/V2 at the gate |
+| 025 envelope puts A's id (actor) in B's analytics record | med | FR-015 + T012 assertion; T001 reads 025's final envelope |
+| Conflict ticket replay / theft | med | bound to caller id + key + holder epoch, 5 min TTL, authenticated encryption; take-over still needs A's bearer session |
+| Summary needs B's data while B is pending deletion (query pipeline refuses unavailable players) | med | dedicated reader (FR-033/034) with the declared-endpoint fallback `[VERIFY]` at T045 |
+| SDK behaviour change on `retry=new_request` drops a pending command that a replay could still answer | low | only after a same-id resend reached the mapper (no receipt at the replay check); documented in PCR unity-sdk |
+| Default display name repairs old accounts at login and changes snapshots unexpectedly | low | opt-in registration; zh-pvp upgrade item 7 covers `persona.init`'s legacy-name rule |
+| Adapter outbox misused as a receipt writer | low | architecture rule T022, carrier has no aggregates and an id namespace of its own |
+| Flaky race tests on the full parallel run | med | commit gates instead of delays, 20-run loop in T046, File run separate |

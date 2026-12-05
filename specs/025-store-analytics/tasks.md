@@ -1,0 +1,271 @@
+# Tasks: 025 store-analytics
+
+Spec: `spec.md`; research with file:line: `research.md`. Owner decisions 2026-12-05 (round 3, `AgentMemories/features/improve-r3/00_summary.md`).
+Two file-disjoint tracks: the **store track** (phases 1 → 2: `KeyValueStore.cs`, `MaintenanceScans.cs`, the three stores, DI,
+conformance) and the **analytics track** (phases 3 → 4 share `AnalyticsRecordFormatter.cs`; phase 5 touches only the file sink and may run
+in parallel with 3–4). The tracks may run in parallel worktrees; phase 6 (docs) needs both. Each phase ends with a commit and a green run
+of the projects it touches (checkpoint). Tests: `DOTNET_ROOT=$HOME/.dotnet10` (bash), in-memory and File (`GAMESERVER_TEST_STORE=File`).
+Couchbase items (gate): T014, T026, T072 — run on the gate machine (Couchbase EE 7.6.13) if available, else they join the round gate list
+of `docs/releases/v0.8.1.md`.
+
+## Phase 0 — Baseline and pins (before any production change)
+
+- [ ] T001 Record the baseline at the spec commit: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File
+  (v0.8.0 end: 3 854 tests, 3 721 passed / 133 skipped / 0 failed on both, `docs/releases/v0.8.0.md:593`). Done when: numbers written
+  under this task (known flake: `TelemetryTests` timing cases under the full parallel run — rerun alone before calling it a failure).
+  Effort S.
+- [ ] T002 Line-parity pin for `ledger` and `dev_command` (FR-034, SC-003): `tests/GameServer.Platform.Web.Tests/AnalyticsLineParityTests.cs`
+  runs on a host with analytics files (fixed clock, ids): (a) a player `shop.buy`-style economy command (one `ledger` line), (b) the same
+  resource change run by a GM actor (`ledger` with `actorId`), (c) a Dev command run by the player and (d) by a GM (`dev_command`).
+  Each line is parsed and its **key → value set** (order-free; `eventId` kept) is compared with
+  `tests/GameServer.Platform.Web.Tests/Fixtures/analytics-lines-v080.json`, generated at this commit with `UPDATE_GOLDEN=1` (the
+  `GoldenFiles` helper of 024 T002). Done when: green on unmodified code; fixture committed; the expected **after-025** difference is only
+  the extra `operation` key (written as an explicit allow-list in the test, enabled in T032). Effort M.
+- [ ] T003 Confirm the receipt goldens hold no `actorId` / `dev_command` payload that 025 would change
+  (`tests/GameServer.Platform.Tests/Commands/Fixtures/receipt-golden-unscoped.json`, `tests/SampleGame.Tests/Fixtures/receipt-golden-iap-*.json`).
+  Done when: a note under this task lists the analytics payloads each golden holds and states "unchanged by 025" or names the one that
+  must be regenerated (then regenerate it in the phase that changes it, with the reason in the commit). Effort S.
+
+Checkpoint 0: commit `test(analytics): line parity pin of ledger and dev_command before 025 (T002-T003)`.
+
+## Phase 1 — Key-value touch (US1, FG-060, FR-001..FR-009)
+
+- [ ] T010 Interface and stores (FR-001..FR-007): `src/GameServer.Platform/Persistence/KeyValueStore.cs` adds
+  `Task<bool> TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken cancellationToken)` with the XML doc of FR-001/FR-002/FR-007;
+  shared argument check (`expiry <= TimeSpan.Zero` → `ArgumentOutOfRangeException`) as a static helper next to `KeyValueCollections`.
+  `src/GameServer.Platform.Couchbase/CouchbaseDocumentStore.cs` (explicit member after `:431`): `EnsureWritable`, argument check,
+  `collection.TouchAsync(key.Key, expiry ?? NoExpiry, new TouchOptions().CancellationToken(ct))`, `DocumentNotFoundException` → false.
+  `src/GameServer.Platform.LocalStore/InMemoryDocumentStore.cs` (explicit member after `:287`): `EnsureOpen`, `EnsureWritable`, argument
+  check, under `_lock`: `Live(key)` null → false, else `Write(key, entry.Content, ExpiresAt(expiry))`. Done when: Release build 0
+  warnings with every implementer of T011 updated. Effort S.
+- [ ] T011 Other implementers (FR-008): `tests/GameServer.Platform.Web.Tests/CountingStore.cs:164-198` (`counts.Wrote()` + forward),
+  `tests/GameServer.Gm.Tests/GateEvaluatorTests.cs:16` (`ScriptedStore`: scripted answer or `NotSupportedException` as its other
+  unused members do), `tests/SampleGame.Tests/StagingInMemoryStore.cs:14` (forward to `_keyValue`). Grep `: IKeyValueStore`,
+  `, IKeyValueStore` in `src/`, `tests/`, `samples/`, `templates/` = only these plus the two stores. Done when: build green. Effort S.
+- [ ] T012 Conformance (FR-004, FR-005, FR-009) in `tests/GameServer.Platform.Tests/Persistence/StoreConformanceTests.cs` (runs on
+  in-memory, File — with the reopen invariant — and Couchbase):
+  1. `Key_value_touch_keeps_the_content_and_reports_presence`: insert → touch(1 h) true, content equal; remove → touch false; never-written
+     key → touch false and still missing;
+  2. `Key_value_touch_changes_the_cas`: read → touch → `ReplaceAsync(read)` false, `RemoveAsync(read)` false; a fresh read replaces;
+  3. `Key_value_touch_is_refused_where_writes_are`: `receipts`, `pa_counter` → `InvalidOperationException`;
+  4. `Key_value_touch_refuses_a_zero_or_negative_expiry` (no store call: the key need not exist).
+  Store-specific expiry checks: `tests/GameServer.Platform.Tests/Persistence/InMemoryDocumentStoreTests.cs` (fake clock: touch(1 h) on
+  a document inserted with 1 min → alive after 30 min, gone after 61 min; touch(null) on one with 1 min → alive after a day; touch of an
+  expired entry → false), `tests/GameServer.Platform.Tests/Persistence/FileDocumentStoreTests.cs` (touch, reopen, expiry kept; touch
+  after expiry → false). Done when: green on in-memory and File. Effort M. Depends on T010, T011.
+- [ ] T014 **Gate item** — Couchbase touch (V-CB10): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseTouchTests.cs`
+  with `CouchbaseReceiptExpiryTests.ExpiryOfAsync` (`:68-69`): insert with 1 h → touch(90 days) → expiry read ≈ now + 90 days (the SDK's
+  > 30 days absolute-time path); touch(null) → no expiry; touch of a missing key → false; CAS changed (replace with the old handle false);
+  the conformance cases of T012 pass on Couchbase (`CouchbaseStoreConformanceTests`). Done when: written and compiling; result recorded
+  here or "not run: <reason>". Effort S. Depends on T012.
+
+Checkpoint 1: commit `feat(store): IKeyValueStore.TouchAsync (025, FG-060)`; Platform, Platform.Web, Gm, SampleGame tests green on
+in-memory and File.
+
+## Phase 2 — Key scan (US2, FG-061, FR-010..FR-022)
+
+- [ ] T020 Types (FR-010, FR-011, FR-013): new `src/GameServer.Platform/Persistence/MaintenanceScans.cs` with `IMaintenanceScanStore`,
+  `KeyScanQuery` (`Validate()`, `CompareKeys`), XML doc of FR-012/FR-016; reuse `MaintenanceQueryRules` (`MaintenanceQueries.cs:154-183`).
+  Done when: `tests/GameServer.Platform.Tests/Persistence/KeyScanQueryTests.cs` — invalid collection, `Prefix` null, prefix of 251 UTF-8
+  bytes (multi-byte characters counted as bytes), `AfterKey` "" and 251 bytes, limit 0 / 1001 → exceptions naming the part; empty prefix
+  valid; `CompareKeys` theory: `"a::1" < "a::10" < "a::2"`, `"" < "\U0001F600"` (UTF-8 order, the opposite of `string.CompareOrdinal`),
+  equal strings 0. Effort S.
+- [ ] T021 In-memory / File (FR-014, FR-017): `InMemoryDocumentStore` implements `IMaintenanceScanStore` (class declaration `:19-20`):
+  `EnsureOpen`, `Validate`, under `_lock` `EnsureCollection(new DocumentKey(collection, ""))`, live entries of the collection, prefix
+  (`StartsWith` ordinal), `CompareKeys(key, after) > 0`, ordered with `CompareKeys`, `Take(Limit)`. Register in
+  `src/GameServer.Platform.LocalStore/InMemoryServiceCollectionExtensions.cs:16-33` and
+  `src/GameServer.Platform.LocalStore/FileStore/FileStoreServiceCollectionExtensions.cs:61-72` (`RemoveAll` + `AddSingleton` → the store
+  instance). Done when: build green; a host on each flavor resolves `IMaintenanceScanStore` to the same instance as `IKeyValueStore`
+  (`tests/GameServer.Platform.Web.Tests/StorageConformanceTests.cs` or the DI test that checks `IMaintenanceQueryStore` today). Effort S.
+  Depends on T020.
+- [ ] T022 Couchbase (FR-015, FR-016, FR-017): `CouchbaseDocumentStore` implements `IMaintenanceScanStore` (declaration `:26-27`): scan type
+  per FR-015, `ScanOptions().IdsOnly(true).Token(ct)` (no `ItemLimit` tuning unless V-CB11 shows a need), bounded max-heap of `Limit` ids
+  (`PriorityQueue<string, string>` with a reversed `CompareKeys` comparer), filter `StartsWith(prefix)` and `> AfterKey` on the client,
+  sort, map to `DocumentKey`. `CollectionNotFoundException` → `CollectionNotProvisionedException`; `FeatureNotAvailableException` →
+  `NotSupportedException` with the FR-016 text and `Fix:`. Register in
+  `src/GameServer.Platform.Couchbase/CouchbaseServiceCollectionExtensions.cs:22-30`. Implementation-local `internal static` helper
+  `KeyScanTop.Select(IEnumerable<string>/IAsyncEnumerable<string>, KeyScanQuery)` with unit tests in
+  `tests/GameServer.Platform.Tests/Persistence/` (via `InternalsVisibleTo` if the Couchbase project already grants it to a test project;
+  else test it through the integration tests only and say so here). Done when: build green; `ArchitectureTests.Only_the_couchbase_adapter_uses_the_couchbase_sdk`
+  green. Effort M. Depends on T020.
+- [ ] T023 Constructor rule (FR-018): `src/GameServer.Platform/Registry/ConstructorDependencies.cs:36-59` adds
+  `typeof(IMaintenanceScanStore)`. Done when: a query-handler test in `tests/GameServer.Platform.Web.Tests/QueryStartupAndLimitTests.cs`
+  (pattern of `:244`) with a handler taking `IMaintenanceScanStore` gets the line `… takes IMaintenanceScanStore 'scans'…`; existing
+  dependency tests unchanged. Effort S. Depends on T020.
+- [ ] T024 Conformance (FR-012, FR-014, FR-020) in `StoreConformanceTests` (Couchbase subclass needs the scan — T022): collection
+  `conf_docs` (already provisioned by every subclass), keys inserted through `IKeyValueStore` with a per-test unique prefix
+  (`"s-" + Guid` + `::`), so parallel cases never see each other:
+  1. `Key_scan_pages_in_key_order_with_the_prefix` (US2-1: `a::1`, `a::2`, `a::10`, `b::1` under the unique prefix, `Limit` 2);
+  2. `Key_scan_returns_every_key_exactly_once` (2 500 keys, two sub-prefixes; paging with `Limit` 1000 and with `Limit` 7 over one
+     sub-prefix; union = inserted set, no duplicate, strictly ascending by `CompareKeys`);
+  3. `Key_scan_after_a_key_outside_the_prefix` (`AfterKey` lower and higher than the prefix);
+  4. `Key_scan_skips_removed_documents` (and, in-memory/File only — fake clock — expired ones; Couchbase expired case is V-CB12);
+  5. `Key_scan_of_an_unprovisioned_collection_throws` (`CollectionNotProvisionedException`);
+  6. `Key_scan_orders_by_utf8_bytes` (keys `…`, `…\U0001F600`).
+  Done when: green on in-memory and File. Effort M. Depends on T021.
+- [ ] T025 Lease-job example (FR-021): `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` — a test `ILeaseJob` that pages a
+  collection with `IMaintenanceScanStore` and removes documents whose content says `orphan: true`, stopping after N pages per run and
+  keeping its cursor in a KV document of its own; two runs clean everything; a run interrupted mid-way resumes from the cursor. Done
+  when: green on in-memory and File. Effort M. Depends on T024.
+- [ ] T026 **Gate item** — Couchbase scan (V-CB11, V-CB12): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseKeyScanTests.cs`:
+  conformance cases of T024 on Couchbase; expired document (expiry 2 s, wait until `GetAsync` reads missing) not returned; empty-prefix
+  scan; prefix-end encoding decision of FR-015 (record which scan type the code uses and why); runtime data-only identity can scan
+  (`CouchbaseProvisionerRolesTests` user); opt-in `GAMESERVER_PERF=1` measurement: 100 000 keys under one prefix, full paging with
+  `Limit` 1000 — wall time, ids read, per-page p50/p95 — written into PCR platform §27 (T060). Done when: written and compiling; results
+  recorded here or "not run: <reason>". Effort M. Depends on T022, T024.
+
+Checkpoint 2: commit `feat(store): key scan for maintenance jobs (025, FG-061)`; Platform, Platform.Web, Architecture tests green on
+in-memory and File.
+
+## Phase 3 — Envelope operation and actor (US3, FG-064 a, FR-030..FR-037)
+
+- [ ] T030 Envelope, consumer, formatter (FR-030..FR-033): `src/GameServer.Platform/Analytics/AnalyticsSinks.cs:51-57` adds
+  `string? Operation = null, string? ActorId = null` (param docs); `AnalyticsOutboxConsumer.cs:37-43` sets both (actor only when ≠
+  player, ordinal); `AnalyticsRecordFormatter.cs:70-75` writes `operation` then `actorId` after `receiptId`; `IsEnvelopeName`
+  (`:125-139`) treats `operation` / `actorId` as envelope names only when the envelope writes them for this record (the "logged once per
+  type" set unchanged). Class doc (`:29-33`) lists the new keys. Done when: build green. Effort S.
+- [ ] T031 Remove the duplicates (FR-034): `src/GameServer.Modules.Economy/EconomyAnalytics.cs:21-43` (`Fields(source, resource, delta,
+  balanceAfter)`, `LedgerFields` without `ActorId`; class doc), callers `EconomyOperations.cs:142`,
+  `src/GameServer.Modules.Economy.Adapters/LedgerAnalytics.cs:66-72`; `src/GameServer.Core/Analytics/DevCommandAnalytics.cs:17-37`
+  (`Fields(ActorType)`, `DevCommandFields(ActorType)`; class doc), callers `src/GameServer.Platform/Commands/CommandRunner.cs:390`,
+  `src/GameServer.TestKit/CommandContextDouble.cs:544`. Done when: build green; grep `DevCommandFields(` / `EconomyAnalytics.Fields(` show
+  only the new signatures. Effort S. Depends on T030.
+- [ ] T032 Tests (FR-035, FR-036, SC-003):
+  1. `tests/GameServer.Platform.Tests/Analytics/AnalyticsRecordFormatterTests.cs`: `Payment_reproduces_the_data_model_example_byte_for_byte`
+     (`:28`) gains `"operation":"iap.purchase"` after `receiptId`; new cases: actor written after operation; no operation → no key
+     (login shape unchanged, `:57`); a field `operation` on an outbox record → ignored + one Error; the same field on an emitted record
+     → kept; `actorId` field kept when the envelope has none;
+  2. `tests/GameServer.Platform.Tests/Analytics/` consumer test: player actor → no `actorId`; GM and `system:` actors → `actorId`;
+  3. T002 parity test switched to "after" mode: each line = the fixture's key/value set + `operation`; nothing else differs;
+  4. purge: `tests/GameServer.Platform.Web.Tests/AccountPurgeTests.cs` (existing late-payment case) asserts `userID` = `anon_…` and no
+     `actorId`;
+  5. fix every test that read `operation` / `actorId` from a `dev_command` or `ledger` **payload** (grep list in research R3 traps:
+     `DevProfileRunnerTests`, `DevEndpointEnvelopeTests`, `CommitPreviewTests`, `ReceiptParityTests`, `StagingCheatSwitchTests`,
+     `LegacyLedgerOutboxTests`, `GmAdjustTests`, …) — read the line instead where the test is about the record;
+  6. receipt goldens (T003) unchanged; `ReceiptParityTests` host vs kit still equal.
+  Done when: green on in-memory and File. Effort M. Depends on T031.
+
+Checkpoint 3: commit `feat(analytics): operation and actor in the envelope of command events (025, FG-064 a)`.
+
+## Phase 4 — Omit empty fields (US4, FG-064 b, FR-040..FR-046)
+
+- [ ] T040 Core (FR-040, FR-041): `src/GameServer.Core/Analytics/AnalyticsEvents.cs` — `AnalyticsFieldOmission`, `AnalyticsEventType.Omit`
+  (XML doc with the rule), `public static class AnalyticsFields { public static void Omit(JsonObject fields, AnalyticsFieldOmission omission) }`
+  (in place; recursive for `Empty`; array items kept in position). Done when: `tests/GameServer.Platform.Tests/Analytics/AnalyticsFieldsTests.cs`
+  covers the US4-1 case, nested arrays of objects, an object that empties to nothing (member dropped), top-level emptied to `{}`,
+  numbers 0 / 0.0 / -0 kept, `true` kept, strings `" "` kept, `Null` = only top-level nulls (nested null inside a passed `JsonObject` kept,
+  as today); Core references nothing new (`ArchitectureTests`). Effort S.
+- [ ] T041 Apply (FR-042, FR-043, FR-044): `AddAnalyticsEvent` (`AnalyticsEvents.cs:99-116`) calls `AnalyticsFields.Omit(node, type.Omit)`
+  instead of its loop (`:109-113`); `AnalyticsRecordFormatter.WriteFields` (`:82-123`): when `envelope.Type.Omit == Empty` and the fields
+  are not already a pruned outbox `JsonObject` (emitted path: `ReceiptId` null), serialize to a node, apply `Omit`, write the node.
+  Framework types untouched. Done when: build green; `AnalyticsOutboxTests` (`:43`, `:67`) and the receipt goldens unchanged. Effort S.
+  Depends on T040, T030.
+- [ ] T042 Tests (FR-045): `AnalyticsOutboxTests` — an `Empty` type stores the pruned payload (receipt `outbox[].payload.fields`), a
+  `Null` type is byte-identical to the v0.8.0 shape; formatter — emitted `Empty` event pruned; kit — `CommandContextDouble.Outbox` holds
+  the pruned payload (`tests/GameServer.Platform.Web.Tests/`, kit test file of `AddAnalyticsEvent` if one exists, else new
+  `KitAnalyticsOmitTests.cs`). Done when: green on in-memory and File. Effort S. Depends on T041.
+
+Checkpoint 4: commit `feat(analytics): per event type omission of empty fields (025, FG-064 b)`.
+
+## Phase 5 — Retention over every instance (US5, FG-064 d, FR-050..FR-056) — may run in parallel with phases 3–4
+
+- [ ] T050 Sink (FR-050..FR-054): `src/GameServer.Platform.Observability/Analytics/AnalyticsFileNames.cs` adds `GamePrefix`
+  (`Sanitize(gameId) + "-"`) and `IsGameDataFile(fileName, out DateOnly day)` (`TryParse` + owner starts with `GamePrefix`);
+  `AnalyticsFileSink.ApplyRetention` (`:212-235`) enumerates `GamePrefix + "*" + Extension`, deletes per file with its own `try/catch`,
+  logs one Information line (deleted total, of other instances) and at most one Warning per pass (failures, directory); class and ctor
+  docs (`:8-13`, `:32`); `src/GameServer.Platform/Analytics/AnalyticsOptions.cs:40-41` XML doc. Done when: build green. Effort S.
+- [ ] T051 Tests (FR-055): rewrite `tests/GameServer.Observability.Tests/AnalyticsFileSinkTests.cs:170-195` as
+  `Retention_deletes_old_files_of_every_instance_of_the_game`: own old file and `inst-2` old file deleted; boundary day (today −
+  `RetainLocalDays`) kept; file of game `other` kept; `.{game}-inst-2.lock` kept; `notes.txt` kept; day change re-runs the pass. New
+  `An_undeletable_file_does_not_stop_the_retention_pass` (a file held open with `FileShare.None` on Windows / read-only directory entry
+  on Linux — pick the mechanism that works on the CI OS, else inject a delete seam like `FlushFile` `:54`): the other old files are
+  deleted, one Warning. `Names_are_sanitized_and_parse_back_from_the_right` (`:60`) gains `GamePrefix` rows. Done when: green. Effort S.
+  Depends on T050.
+
+Checkpoint 5: commit `feat(analytics): retention over every instance of the game (025, FG-064 d)`; Observability tests green.
+
+## Phase 6 — Docs (FR-022, FR-037, FR-046, FR-056, FR-060..FR-062)
+
+- [ ] T060 PCR platform (`docs/pcr/platform.md`): §10 rows (`:274` store row adds `TouchAsync`; new row "Quét key cho job (slice 025)"
+  next to `:283`); §16 maintenance table (`:659-665`) new row `ScanKeysAsync(KeyScanQuery)` (no index, cost, Server 7.6+); §17 "Store"
+  bullet on touch (not durable, refusals, CAS change); §18 "Event và envelope" (`:980-1010`: `operation`, `actorId` rule, collision per
+  record), extension row `:1114` (`Omit`), "File" (`:1057-1060`, `:1065`: retention over every instance; one directory per deployment);
+  new **§27 "Store và analytics cho job (slice 025 — FG-060, FG-061, FG-064 a/b/d)"**: contracts of FR-001..FR-007, FR-010..FR-016
+  (with the V-CB11 numbers or "not measured yet"), FR-030..FR-034, FR-040..FR-044, FR-050..FR-054, test pointers, "### Breaking (slice 025
+  — so với v0.8.0)" table = spec BC table. Done when: each named section mentions the slice-025 behaviour; grep "chỉ dọn file của
+  \*\*chính\*\*" in `docs/` = 0. Effort M. Depends on phases 1–5.
+- [ ] T061 Consumer guide (`docs/guides/consumer-guide.md`): §11 step 7 (`:1165`) adds "a custom `IKeyValueStore` implements `TouchAsync`
+  (025/BC-1)" and the analytics bump notes (025/BC-3..BC-5); new §18 "Stores and analytics for jobs (slice 025, v0.8.1)": 18.1 renewing an
+  expiry, 18.2 paging a collection in a lease job (the T025 job as the example, compiled as a test:
+  `tests/GameServer.Platform.Web.Tests/ConsumerGuideKeyScanExampleTests.cs`, 023 T046 pattern), 18.3 game analytics events (`operation`,
+  `actorId`, `Omit = Empty` with the rule and the enum-serialization note), 18.4 analytics files on a reused volume (retention, one
+  directory per deployment, SSD / fsync — FG-064 e). Done when: the example test is green; the guide's table of contents (if any) lists
+  §18. Effort M. Depends on T025, phases 3–5.
+- [ ] T062 Data-team and operations docs: `docs/guides/analytics.md` §2 (retention over every instance; SSD line, FG-064 e), §3 (rows
+  `operation`, `actorId`; `receiptId` sentence `:48-49`), §5 (`ledger` / `dev_command`: same keys, now from the envelope, schema 1), §9
+  "Event của game" (`:209-217`: `operation` automatic, `Omit`); `docs/guides/environments-and-local-run.md` §7.2 (`:523-527`, `:535-537`);
+  `docs/html/03-deploy.html:693` (instance-id and retention bullets). Done when: no doc says retention covers only the current instance
+  (grep `RetainLocalDays` in `docs/`); `docs/html/01-gioi-thieu.html` / `02-them-command.html` checked and left unchanged (they only name
+  `AddAnalyticsEvent`). Effort S. Depends on phases 3–5.
+- [ ] T063 Doc sweep: `README.md`, `templates/module/README.md`, `docs/guides/module-authoring.md` (`:174`, `:181` analytics from commands:
+  mention `operation` is automatic, `Omit`) — any page that lists `IKeyValueStore` members or the analytics envelope keys. Done when: the
+  grep list is recorded here with "changed" / "nothing to change". Effort S. Depends on T060–T062.
+
+Checkpoint 6: commit `docs: store touch, key scan and analytics envelope (025)`.
+
+## Phase 7 — Release and verify
+
+- [ ] T070 `specs/025-store-analytics/release-notes-draft.md` (format of `specs/024-iap-grant-resolver/release-notes-draft.md`): status,
+  Fixed (FG-060, FG-061, FG-064 a/b/d; FG-064 c → 028, e → document only), Unchanged list, Implementation (commit table, deviations),
+  per-area sections, Breaking changes table (025/BC-1..BC-5 with "how it surfaces" and fix), zh-pvp upgrade checklist (spec section,
+  re-read read-only against `deadgate-server` — record its HEAD; every step names a game file:line), Decisions taken without the owner
+  (spec defaults), Verification (T071 totals), VERIFY table (V-CB10..V-CB12, below), Known limitations (scan cost, non-durable touch,
+  emitted events without operation until 028, lock files kept, prefix ambiguity). Done when: every BC has a row and a fix; every
+  checklist step names a game file; the draft is the input of `docs/releases/v0.8.1.md` at the round close. Effort S.
+- [ ] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests.
+  Done when: totals recorded here (baseline T001 + new tests, 0 failed, same skips + the new Couchbase / perf opt-in skips). Effort S.
+- [ ] T072 **Gate items** V-CB10..V-CB12 (T014, T026) on Couchbase EE 7.6.x if available, else "not run" with the reason; they then
+  join the round gate in `docs/releases/v0.8.1.md`. Done when: each row has a result or the reason. Effort M.
+- [ ] T073 tech-lead review on the slice range; fix; re-review until APPROVE. Done when: review sections appended here with every finding
+  fixed or owner-deferred. Effort M.
+
+### VERIFY rows (for the draft)
+
+| # | What | Procedure | Expected |
+| --- | --- | --- | --- |
+| V-CB10 | Touch on Couchbase | `CouchbaseTouchTests` + touch cases of `CouchbaseStoreConformanceTests` (`& "$HOME\.dotnet10\dotnet.exe" test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Release -- --parallel none`, environment of `docs/guides/local-real-env-testing.md` §2) | 0 failed; 90-day expiry read back; CAS changes |
+| V-CB11 | Key scan on Couchbase, contract and cost | `CouchbaseKeyScanTests`; `GAMESERVER_PERF=1` 100 000-key paging | 0 failed; exactly-once and order; cost numbers written in PCR platform §27 |
+| V-CB12 | Scan visibility and roles | expired document skipped; data-only runtime identity scans | as listed |
+
+## Dependency summary
+
+T001 → T002 → T003 → store track: T010 → T011 → T012 → T014; T020 → {T021, T022, T023} → T024 → T025, T026. Analytics track: T030 →
+T031 → T032 → T040 → T041 → T042; T050 → T051 (parallel with T030–T042). Docs: T060, T061, T062 (need both tracks) → T063 → T070 → T071 →
+T072 → T073.
+
+## Acceptance test map
+
+| Spec scenario | Task / test |
+| --- | --- |
+| US1-1..US1-5 touch | T012 (conformance 1–4, in-memory / File expiry), T014 (Couchbase) |
+| US1-6 File restart | T012 (`FileDocumentStoreTests`, reopen invariant of `FileStoreConformanceTests`) |
+| US2-1..US2-4 scan | T020, T024 (1–6), T026 |
+| US2-5 constructor rule | T023 |
+| US2-6 old server | T022 (mapping, unit-level), V-CB11 note |
+| US3-1..US3-6 envelope | T030–T032 (formatter, consumer, parity, purge) |
+| US4-1..US4-3 omission | T040–T042 |
+| US5-1, US5-2 retention | T050, T051 |
+
+## Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Couchbase scan cost grows with `N²/Limit`; a game uses it on a large collection or on a hot path | Med | Contract and numbers in XML doc and PCR §27 (V-CB11); `IMaintenanceScanStore` forbidden in query handlers / resolvers (T023); consumer guide shows it only in a lease job |
+| KV range scan semantics on Couchbase differ from the docs read here (order, expired docs, prefix-end term, permissions, server < 7.6) | Med | Contract does not depend on server order (client sorts); gate rows V-CB11/V-CB12 decide the scan-type detail; old server → clear `NotSupportedException` |
+| Adding `operation`/`actorId` changes data-team ingestion and could duplicate keys of existing events | Med | Line-parity pin before the change (T002) and after (T032); `ledger`/`dev_command` drop their own keys; collision rule logs once per type; BC-3 in the release notes |
+| `Omit = Empty` drops a meaningful `false`/`""` for an event type that opts in | Low | Opt-in per type; framework types keep `Null`; rule documented; numbers kept |
+| Retention deletes files another deployment / game still needs (shared directory, prefix ambiguity) | Low | Only files older than the operator's retention; "one directory per deployment" in every retention doc; lock files never deleted |
+| Non-durable Couchbase touch loses a renewal on failover | Low | Documented; callers renew periodically (Dead Gate daily); never a lock or commit point |
+| New abstract `TouchAsync` breaks game test decorators | Low | Listed as 025/BC-1 with the exact game file; one-line forward |
+| `AnalyticsEnvelope` positional change breaks custom sinks / tests compiled earlier | Low | Optional trailing parameters (source compatible for construction); BC-2 |
+| Phase 2 conformance cases interfere through the shared `conf_docs` collection (parallel tests, Couchbase leftovers) | Low | Unique per-test prefix; assertions only on that prefix |
