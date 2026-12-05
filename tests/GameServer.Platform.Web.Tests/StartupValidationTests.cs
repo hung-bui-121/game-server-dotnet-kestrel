@@ -216,6 +216,31 @@ public sealed class StartupValidationTests
         lines.ShouldHaveSingleItem().ShouldStartWith("[aggregate from_counter] is split from 'counter', which has a client state filter");
     }
 
+    /// <summary>
+    /// r3 close verify n1: a registration that cannot be resolved does not skip the split rule silently (a store host mode runs no
+    /// <see cref="ClientStateFilters.Check"/> that would report it); a host without a split needs no registration.
+    /// </summary>
+    [Fact]
+    public void Split_source_check_says_the_rule_could_not_be_checked_when_a_registration_fails()
+    {
+        var filters = new ClientStateFilters(() => throw new InvalidOperationException("filter registration boom."));
+        var plain = new PlayerAggregateDescriptor<CounterState>("plain", 2, false, () => new CounterState());
+        var split = new PlayerAggregateDescriptor<CounterState>("from_plain", 1, false, () => new CounterState())
+        {
+            SplitFrom = new AggregateSplit("plain", 1, state => state),
+        };
+        var withSplit = new Dictionary<string, PlayerAggregateDescriptor>(StringComparer.Ordinal) { ["plain"] = plain, ["from_plain"] = split };
+        var withoutSplit = new Dictionary<string, PlayerAggregateDescriptor>(StringComparer.Ordinal) { ["plain"] = plain };
+
+        var lines = filters.CheckSplitSources(withSplit);
+
+        lines.ShouldHaveSingleItem().ShouldBe(
+            "[client state filters] the split rule (FG-062: no split from an aggregate with a client state filter) could not be checked: an " +
+            "IClientStateFilter registration could not be resolved: InvalidOperationException: filter registration boom. Fix: correct that " +
+            "registration, or register the filter with AddClientStateFilter<TState>, whose registration resolves without game config or a catalog.");
+        filters.CheckSplitSources(withoutSplit).ShouldBeEmpty();
+    }
+
     /// <summary>Slice 019 FR-032: in the aggregated startup report with the other registration lines.</summary>
     [Fact]
     public async Task Compact_aggregate_with_a_required_member_fails()

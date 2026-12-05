@@ -163,7 +163,8 @@ public sealed class ClientStateFilters
     /// r3 close review M2: one startup line per aggregate whose <see cref="PlayerAggregateDescriptor.SplitFrom"/> names a source with a
     /// client state filter (the economy's <c>wallet</c> and <c>inventory</c>). The split state is built from the source's whole stored
     /// state, the part the filter keeps off the client included, and the target's own filters do not know that part. Creates no filter
-    /// function, so it runs in every host mode; a registration that cannot be resolved gives no line (<see cref="Check"/> reports it).
+    /// function, so it runs in every host mode. r3 close verify n1: when a registration cannot be resolved and some aggregate is split,
+    /// it gives one line saying the rule could not be checked (a store host mode runs no <see cref="Check"/> that would report it).
     /// </summary>
     public IReadOnlyList<string> CheckSplitSources(IReadOnlyDictionary<string, PlayerAggregateDescriptor> aggregates)
     {
@@ -175,7 +176,7 @@ public sealed class ClientStateFilters
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
         {
-            return [];
+            return aggregates.Values.Any(a => a.SplitFrom?.SourceAggregateId is not null) ? [SplitRuleNotChecked(ex)] : [];
         }
 
         return
@@ -224,6 +225,15 @@ public sealed class ClientStateFilters
         $"[aggregate {target}] is split from '{source}', which has a client state filter: the split state would copy what that filter keeps " +
         $"off the client into '{target}', which the filter does not cover (FG-062). Fix: keep that data in '{source}', or split an " +
         "aggregate without a client state filter.";
+
+    private static string SplitRuleNotChecked(Exception exception) =>
+        "[client state filters] the split rule (FG-062: no split from an aggregate with a client state filter) could not be checked: an " +
+        $"IClientStateFilter registration could not be resolved: {Reason(exception)}. Fix: correct that registration, or register the " +
+        "filter with AddClientStateFilter<TState>, whose registration resolves without game config or a catalog.";
+
+    private static string Reason(Exception exception) => exception is GameServerStartupException startup
+        ? string.Join("; ", startup.Violations).TrimEnd('.')
+        : $"{exception.GetType().Name}: {exception.Message.TrimEnd('.')}";
 
     private static string RegistrationFailed(Exception exception) =>
         "[client state filters] an IClientStateFilter registration could not be resolved: " +
