@@ -319,6 +319,24 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
         }
     }
 
+    Task<bool> IKeyValueStore.TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken cancellationToken)
+    {
+        EnsureOpen();
+        KeyValueExpiry.EnsureValidTouch(expiry);
+        KeyValueCollections.EnsureWritable(key, _transactionOnly);
+        lock (_lock)
+        {
+            if (Live(key) is not { } current)
+            {
+                return Task.FromResult(false);
+            }
+
+            // Same content instance, new version and expiry; the file store persists the document with its new expiresAtUtc.
+            Write(key, current.Content, ExpiresAt(expiry));
+            return Task.FromResult(true);
+        }
+    }
+
     public Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys, CancellationToken cancellationToken)
     {
         EnsureOpen();

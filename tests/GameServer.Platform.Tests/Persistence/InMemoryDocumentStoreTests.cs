@@ -97,3 +97,51 @@ public sealed class InMemoryDocumentStoreFaultTests
         await Should.ThrowAsync<TransactionFailedException>(() => Insert(new DocumentKey("receipts", "x")));
     }
 }
+
+/// <summary>Expiry instants of <see cref="IKeyValueStore.TouchAsync"/> on the in-memory store, on a fake clock (slice 025 T012).</summary>
+public sealed class InMemoryDocumentStoreTouchTests
+{
+    private readonly GameServer.Platform.Testing.FakeClock _clock = new();
+    private readonly IKeyValueStore _store;
+
+    public InMemoryDocumentStoreTouchTests() => _store = new InMemoryDocumentStore(_clock);
+
+    private static DocumentKey NewKey() => new("d", "k-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task A_touch_sets_a_new_expiry_from_now()
+    {
+        var key = NewKey();
+        await _store.InsertAsync(key, new() { ["v"] = 1 }, TimeSpan.FromMinutes(1), CancellationToken.None);
+
+        (await _store.TouchAsync(key, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeTrue();
+
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        (await _store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull();
+        _clock.Advance(TimeSpan.FromMinutes(31));
+        (await _store.GetAsync(key, CancellationToken.None)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_touch_without_expiry_makes_the_document_permanent()
+    {
+        var key = NewKey();
+        await _store.InsertAsync(key, new() { ["v"] = 1 }, TimeSpan.FromMinutes(1), CancellationToken.None);
+
+        (await _store.TouchAsync(key, null, CancellationToken.None)).ShouldBeTrue();
+
+        _clock.Advance(TimeSpan.FromDays(1));
+        (await _store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task An_expired_document_cannot_be_touched_back_to_life()
+    {
+        var key = NewKey();
+        await _store.InsertAsync(key, new() { ["v"] = 1 }, TimeSpan.FromMinutes(1), CancellationToken.None);
+        _clock.Advance(TimeSpan.FromMinutes(2));
+
+        (await _store.TouchAsync(key, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeFalse();
+        (await _store.GetAsync(key, CancellationToken.None)).ShouldBeNull();
+    }
+}

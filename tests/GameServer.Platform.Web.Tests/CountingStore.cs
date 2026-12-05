@@ -194,6 +194,12 @@ public sealed class CountingStore
             counts.Wrote();
             return inner.RemoveAsync(existing, cancellationToken);
         }
+
+        public Task<bool> TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken cancellationToken)
+        {
+            counts.Wrote();
+            return inner.TouchAsync(key, expiry, cancellationToken);
+        }
     }
 
     private sealed class Paged(CountingStore counts, IPagedQueryStore inner) : Aware, IPagedQueryStore

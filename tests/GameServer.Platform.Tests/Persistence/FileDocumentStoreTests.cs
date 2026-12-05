@@ -248,6 +248,30 @@ public sealed class FileDocumentStoreTests : IDisposable
         (await reopened.Store.GetAsync(new DocumentKey("sessions", "s2"), CancellationToken.None)).ShouldNotBeNull();
     }
 
+    /// <summary>Slice 025 T012: a touch rewrites the document's file with the new expiry, so a reopened store keeps it.</summary>
+    [Fact]
+    public async Task A_touched_expiry_survives_a_restart_and_an_expired_document_cannot_be_touched()
+    {
+        var session = new DocumentKey("sessions", "touched");
+        var other = new DocumentKey("sessions", "untouched");
+        using (var store = _folder.Open(_clock))
+        {
+            var kv = (IKeyValueStore)store.Store;
+            await kv.InsertAsync(session, FileStoreTestFolder.Doc(1), TimeSpan.FromHours(1), CancellationToken.None);
+            await kv.InsertAsync(other, FileStoreTestFolder.Doc(2), TimeSpan.FromHours(1), CancellationToken.None);
+            (await kv.TouchAsync(session, TimeSpan.FromHours(5), CancellationToken.None)).ShouldBeTrue();
+        }
+
+        JsonNode.Parse(File.ReadAllText(_folder.DocumentPath(session)))!["expiresAtUtc"]!.GetValue<string>().ShouldBe("2026-10-26T05:00:00.0000000Z");
+        _clock.Advance(TimeSpan.FromHours(2));
+        using var reopened = _folder.Open(_clock);
+        var reopenedKv = (IKeyValueStore)reopened.Store;
+
+        (await reopenedKv.GetAsync(session, CancellationToken.None))!.Content["value"]!.GetValue<int>().ShouldBe(1);
+        (await reopenedKv.GetAsync(other, CancellationToken.None)).ShouldBeNull();
+        (await reopenedKv.TouchAsync(other, TimeSpan.FromHours(5), CancellationToken.None)).ShouldBeFalse();
+    }
+
     [Fact]
     public async Task Documents_live_in_one_file_each_and_hand_edits_while_closed_are_loaded()
     {

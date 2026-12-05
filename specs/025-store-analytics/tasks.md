@@ -41,7 +41,7 @@ Checkpoint 0: commit `test(analytics): line parity pin of ledger and dev_command
 
 ## Phase 1 — Key-value touch (US1, FG-060, FR-001..FR-009)
 
-- [ ] T010 Interface and stores (FR-001..FR-007): `src/GameServer.Platform/Persistence/KeyValueStore.cs` adds
+- [x] T010 Interface and stores (FR-001..FR-007): `src/GameServer.Platform/Persistence/KeyValueStore.cs` adds
   `Task<bool> TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken cancellationToken)` with the XML doc of FR-001/FR-002/FR-007;
   shared argument check (`expiry <= TimeSpan.Zero` → `ArgumentOutOfRangeException`) as a static helper next to `KeyValueCollections`.
   `src/GameServer.Platform.Couchbase/CouchbaseDocumentStore.cs` (explicit member after `:431`): `EnsureWritable`, argument check,
@@ -49,11 +49,15 @@ Checkpoint 0: commit `test(analytics): line parity pin of ledger and dev_command
   `src/GameServer.Platform.LocalStore/InMemoryDocumentStore.cs` (explicit member after `:287`): `EnsureOpen`, `EnsureWritable`, argument
   check, under `_lock`: `Live(key)` null → false, else `Write(key, entry.Content, ExpiresAt(expiry))`. Done when: Release build 0
   warnings with every implementer of T011 updated. Effort S.
-- [ ] T011 Other implementers (FR-008): `tests/GameServer.Platform.Web.Tests/CountingStore.cs:164-198` (`counts.Wrote()` + forward),
+  — As written: `TouchAsync` on `IKeyValueStore` (XML doc: not durable on Couchbase, changes the CAS, same refusals as writes) and
+  `KeyValueExpiry.EnsureValidTouch` next to `KeyValueCollections`; explicit members in both stores. Release build 0 warnings.
+- [x] T011 Other implementers (FR-008): `tests/GameServer.Platform.Web.Tests/CountingStore.cs:164-198` (`counts.Wrote()` + forward),
   `tests/GameServer.Gm.Tests/GateEvaluatorTests.cs:16` (`ScriptedStore`: scripted answer or `NotSupportedException` as its other
   unused members do), `tests/SampleGame.Tests/StagingInMemoryStore.cs:14` (forward to `_keyValue`). Grep `: IKeyValueStore`,
   `, IKeyValueStore` in `src/`, `tests/`, `samples/`, `templates/` = only these plus the two stores. Done when: build green. Effort S.
-- [ ] T012 Conformance (FR-004, FR-005, FR-009) in `tests/GameServer.Platform.Tests/Persistence/StoreConformanceTests.cs` (runs on
+  — `CountingStore` counts a write then forwards, `GateEvaluatorTests.ScriptedStore` throws `NotSupportedException`,
+  `StagingInMemoryStore` forwards; the grep finds no other implementer.
+- [x] T012 Conformance (FR-004, FR-005, FR-009) in `tests/GameServer.Platform.Tests/Persistence/StoreConformanceTests.cs` (runs on
   in-memory, File — with the reopen invariant — and Couchbase):
   1. `Key_value_touch_keeps_the_content_and_reports_presence`: insert → touch(1 h) true, content equal; remove → touch false; never-written
      key → touch false and still missing;
@@ -64,11 +68,15 @@ Checkpoint 0: commit `test(analytics): line parity pin of ledger and dev_command
   a document inserted with 1 min → alive after 30 min, gone after 61 min; touch(null) on one with 1 min → alive after a day; touch of an
   expired entry → false), `tests/GameServer.Platform.Tests/Persistence/FileDocumentStoreTests.cs` (touch, reopen, expiry kept; touch
   after expiry → false). Done when: green on in-memory and File. Effort M. Depends on T010, T011.
-- [ ] T014 **Gate item** — Couchbase touch (V-CB10): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseTouchTests.cs`
+  — 4 conformance cases (case 4 a Theory, 0 and -1 s; `ParamName` "expiry"), `InMemoryDocumentStoreTouchTests` (3 cases, fake clock),
+  File `A_touched_expiry_survives_a_restart_and_an_expired_document_cannot_be_touched`. Green on in-memory and File.
+- [x] T014 **Gate item** — Couchbase touch (V-CB10): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseTouchTests.cs`
   with `CouchbaseReceiptExpiryTests.ExpiryOfAsync` (`:68-69`): insert with 1 h → touch(90 days) → expiry read ≈ now + 90 days (the SDK's
   > 30 days absolute-time path); touch(null) → no expiry; touch of a missing key → false; CAS changed (replace with the old handle false);
   the conformance cases of T012 pass on Couchbase (`CouchbaseStoreConformanceTests`). Done when: written and compiling; result recorded
   here or "not run: <reason>". Effort S. Depends on T012.
+  — EE 7.6.13 local, `--parallel none`: `CouchbaseTouchTests` 4/4 (90-day expiry read back within 30 s) and
+  `CouchbaseStoreConformanceTests` touch cases green (Touch + Conformance run 42/42). **V-CB10 passed.**
 
 Checkpoint 1: commit `feat(store): IKeyValueStore.TouchAsync (025, FG-060)`; Platform, Platform.Web, Gm, SampleGame tests green on
 in-memory and File.

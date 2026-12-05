@@ -460,6 +460,23 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         }
     }
 
+    async Task<bool> IKeyValueStore.TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken cancellationToken)
+    {
+        KeyValueExpiry.EnsureValidTouch(expiry);
+        KeyValueCollections.EnsureWritable(key, _transactionOnly);
+        var collection = await connection.GetCollectionAsync(key.Collection);
+        try
+        {
+            // TouchOptions has no durability level: the new expiry is not majority-durable (documented on the interface).
+            await collection.TouchAsync(key.Key, expiry ?? NoExpiry, new TouchOptions().CancellationToken(cancellationToken));
+            return true;
+        }
+        catch (CbDocumentNotFound)
+        {
+            return false;
+        }
+    }
+
     private static bool IsPendingCommit(JsonObject content, DateTimeOffset committedAt) =>
         ReceiptDocument.IsPending(content) && ReceiptDocument.IsCommittedAt(content, committedAt);
 

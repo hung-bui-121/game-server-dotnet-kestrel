@@ -224,6 +224,65 @@ public abstract class StoreConformanceTests
     }
 
     [Fact]
+    public async Task Key_value_touch_keeps_the_content_and_reports_presence()
+    {
+        var kv = (IKeyValueStore)Store;
+        var key = NewKey();
+        await kv.InsertAsync(key, Doc(1), TimeSpan.FromMinutes(5), CancellationToken.None);
+
+        (await kv.TouchAsync(key, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeTrue();
+        (await kv.GetAsync(key, CancellationToken.None))!.Content.ToJsonString().ShouldBe(Doc(1).ToJsonString());
+        (await kv.TouchAsync(key, null, CancellationToken.None)).ShouldBeTrue();
+        (await kv.GetAsync(key, CancellationToken.None))!.Content["value"]!.GetValue<int>().ShouldBe(1);
+
+        await kv.RemoveAsync(key, CancellationToken.None);
+        (await kv.TouchAsync(key, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeFalse();
+        var never = NewKey();
+        (await kv.TouchAsync(never, TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeFalse();
+        (await kv.GetAsync(never, CancellationToken.None)).ShouldBeNull("a touch never creates a document");
+        (await kv.GetAsync(key, CancellationToken.None)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Key_value_touch_changes_the_cas()
+    {
+        var kv = (IKeyValueStore)Store;
+        var key = NewKey();
+        await kv.InsertAsync(key, Doc(1), TimeSpan.FromHours(1), CancellationToken.None);
+        var before = (await kv.GetAsync(key, CancellationToken.None))!;
+
+        (await kv.TouchAsync(key, TimeSpan.FromHours(2), CancellationToken.None)).ShouldBeTrue();
+
+        (await kv.ReplaceAsync(before, Doc(2), TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeFalse();
+        (await kv.RemoveAsync(before, CancellationToken.None)).ShouldBeFalse();
+        var fresh = (await kv.GetAsync(key, CancellationToken.None))!;
+        fresh.Content["value"]!.GetValue<int>().ShouldBe(1);
+        (await kv.ReplaceAsync(fresh, Doc(3), TimeSpan.FromHours(1), CancellationToken.None)).ShouldBeTrue();
+        (await kv.GetAsync(key, CancellationToken.None))!.Content["value"]!.GetValue<int>().ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task Key_value_touch_is_refused_where_writes_are()
+    {
+        var kv = (IKeyValueStore)Store;
+
+        await Should.ThrowAsync<InvalidOperationException>(() => kv.TouchAsync(new DocumentKey("receipts", "x"), TimeSpan.FromHours(1), CancellationToken.None));
+        await Should.ThrowAsync<InvalidOperationException>(() => kv.TouchAsync(new DocumentKey("pa_counter", "x"), TimeSpan.FromHours(1), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task Key_value_touch_refuses_a_zero_or_negative_expiry(int seconds)
+    {
+        var kv = (IKeyValueStore)Store;
+
+        // Checked before any store call: the key need not exist.
+        var ex = await Should.ThrowAsync<ArgumentOutOfRangeException>(() => kv.TouchAsync(NewKey(), TimeSpan.FromSeconds(seconds), CancellationToken.None));
+        ex.ParamName.ShouldBe("expiry");
+    }
+
+    [Fact]
     public async Task InsertIfAbsent_is_idempotent()
     {
         var a = NewKey();

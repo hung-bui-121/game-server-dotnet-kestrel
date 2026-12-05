@@ -69,6 +69,8 @@ internal sealed class StagingInMemoryStore(InMemoryDocumentStore inner)
 
     public Task<bool> RemoveAsync(StoredDocument existing, CancellationToken cancellationToken) => _keyValue.RemoveAsync(existing, cancellationToken);
 
+    public Task<bool> TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken cancellationToken) => _keyValue.TouchAsync(key, expiry, cancellationToken);
+
     public Task<Page> QueryPageAsync(PagedQuery query, CancellationToken cancellationToken) => inner.QueryPageAsync(query, cancellationToken);
 
     public Task<IReadOnlyList<StoredDocument>> QueryDueAsync(DueQuery query, CancellationToken cancellationToken) => inner.QueryDueAsync(query, cancellationToken);

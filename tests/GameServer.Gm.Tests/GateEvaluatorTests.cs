@@ -46,6 +46,8 @@ public sealed class GateEvaluatorTests
         public Task RemoveAsync(DocumentKey key, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<bool> RemoveAsync(StoredDocument existing, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<bool> TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     private static readonly GateDocument Down = new() { Maintenance = new MaintenanceState { Enabled = true, Message = "down" } };
