@@ -514,3 +514,9 @@ T040 → T041 → T042 → T050 → T051, T052, T053; T060 (after T001; parallel
 | Snapshot interleaving shows a target's default at rev 0 for one response (FG-031 class) | Low | Closed in review r1 M1 (T086): an uncarried pair is read again in a read-only transaction; bounded to the torn window and every target of the source (review r2, T096, T097); PCR §4 |
 | Metric rename breaks a dashboard | Low | BC-1 row; no use found in framework or game (research R7) |
 | Kit needs Platform internals (`AggregateReadSet`, `AggregateSplits`) | Low | Allow-list or public `[EditorBrowsable(Never)]` (024 precedent), decided in T050/T053 |
+
+## Review r3 (APPROVE; minors fixed by the orchestrator)
+
+- [x] T101 m1 `GameServer:Transactions:ExpirationSeconds` > 60 refused at startup (`TransactionSettings.Validate`, in `ValidateBackgroundWork`); test `ModuleRegistryTests.Transaction_expiration_above_sixty_seconds_is_refused`; 026/BC-6; PCR platform config table.
+- [x] T102 m2 `AggregateReadSet.TornWindow` XML doc: expiration (≤ 60 s) + durable overtime (5 s) + cleanup window (60 s) ≈ 125 s, the rest covers skew.
+

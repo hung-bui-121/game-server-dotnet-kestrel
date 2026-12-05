@@ -687,6 +687,7 @@ leaseUntilUtc, nextRunAtUtc, acquiredAtUtc, renewedAtUtc, lastRun{startedAtUtc, 
 | Cấu hình (vận hành) | Mặc định | Giới hạn |
 | --- | --- | --- |
 | `GameServer:Jobs:Enabled` | true (TestHost: false) | — |
+| `GameServer:Transactions:ExpirationSeconds` | 10 | ≤ 60 (PERF-02; cửa sổ đọc dở của split read dựa vào nó, 026 review r3 m1) |
 | `GameServer:Jobs:LeaseSeconds` | 60 | 30..600, ≥ 3 × `Transactions:ExpirationSeconds` |
 | `GameServer:Jobs:RenewSeconds` | 20 | 1..LeaseSeconds/3 |
 | `GameServer:Jobs:PollSeconds` | 30 (± 20 %) | 5..LeaseSeconds — mỗi instance không giữ lease tốn 1 KV get/job/poll |

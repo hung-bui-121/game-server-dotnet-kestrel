@@ -16,9 +16,11 @@ internal sealed class AggregateReadSet
     /// <summary>
     /// How long after a source document was written a read outside a transaction may still see that write's commit half visible (026
     /// review r2 M1). The source's <c>updatedAtUtc</c> is the time of the attempt that wrote it; its commit completes within the transaction
-    /// expiration (<c>GameServer:Transactions:ExpirationSeconds</c>, 10 s); a writer that dies mid-commit leaves the rest to Couchbase's
-    /// lost-transaction cleanup, which finds the expired attempt within its cleanup window (60 s) after that expiration. With a 60 s
-    /// expiration that is 60 + 60 + 60 = 180 s; the remaining 2 minutes cover the clock skew between the writing and the reading host.
+    /// expiration (<c>GameServer:Transactions:ExpirationSeconds</c>, default 10 s, at most 60 s by startup validation) plus the KV
+    /// durable overtime of the commit step (5 s); a writer that dies mid-commit leaves the rest to Couchbase's lost-transaction cleanup,
+    /// which finds the expired attempt within its cleanup window (60 s, SDK default) after that expiration. At the 60 s maximum that is
+    /// 60 + 5 + 60 ≈ 125 s; the remaining ≈ 175 s cover the clock skew between the writing and the reading host (a writer clock more than
+    /// that far behind the reader can skip a needed re-read; a writer clock ahead only causes extra re-reads).
     /// A source written longer ago has no commit in flight: an uncarried target then reads as its default without a transaction.
     /// </summary>
     internal static readonly TimeSpan TornWindow = TimeSpan.FromMinutes(5);

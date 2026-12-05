@@ -93,6 +93,7 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
 | 026/BC-3 | `AggregateDocumentSerializer.Load` / `TryLoad` throw for an absent split target without its source | direct serializer callers (tests) | `InvalidOperationException` | read through host readers / kit |
 | 026/BC-4 | Optional fifth envelope field `splits` on a split source | raw `pa_*` readers | unknown field | ignore unknown envelope fields |
 | 026/BC-5 | `PlayerSnapshotReader` constructor takes an `IClock` (fourth parameter; review r2 M1) | code that constructs it directly (tests); DI resolution is unchanged | CS7036 | pass the host's clock (`IClock`), or resolve it from DI |
+| 026/BC-6 | `GameServer:Transactions:ExpirationSeconds` above 60 fails the start (review r3 m1; PERF-02, torn-read window of split reads) | deployments that raised it | `[deployment] GameServer:Transactions:ExpirationSeconds is {n}; it must be at most 60 …`, exit 1 | set it to 60 or less (default 10) |
 
 ## Dead Gate (zh-pvp) upgrade items — after the `v0.8.1` tag
 
@@ -201,7 +202,7 @@ Deviations from the plan (no design change unless stated):
 - An uncarried split pair is confirmed in a read-only transaction (3 s bound, near the 2.5 s KV timeout; review r2 m1) rather than by a
   second plain read (a second plain read can tear the same way).
 - The torn window (review r2 M1) is an internal constant, `AggregateReadSet.TornWindow` = 5 minutes (transaction expiration + 60 s
-  lost-transaction cleanup + clock skew; holds for `Transactions:ExpirationSeconds` up to 60 s), not an option: no operator needs to tune
+  lost-transaction cleanup + clock skew; holds for `Transactions:ExpirationSeconds` up to 60 s, which startup now enforces: 026/BC-6, review r3 m1), not an option: no operator needs to tune
   it, and a wrong value would show defaults; reads compare it with the source's `updatedAtUtc` on the reader's `IClock`.
 - A failed or expired read-only re-read is a `TimeoutException` (the transaction exception inside) rather than the store's own read
   exception: the local stores and Couchbase throw different read exceptions, and `TransactionFailedException` /
