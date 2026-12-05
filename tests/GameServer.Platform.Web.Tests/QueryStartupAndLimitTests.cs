@@ -247,6 +247,9 @@ public sealed class QueryStartupAndLimitTests
         ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.locator' handler LocatorHandler takes IServiceProvider 'services'{Rule}");
         ex.Violations.ShouldContain($"[module test.handler_shapes] query 'qhandler.scan' handler ScanHandler takes IMaintenanceScanStore 'scans'{Rule}");
         ex.Violations.ShouldContain(
+            "[module test.handler_shapes] query 'qhandler.scan' handler ScanHandler takes Lazy<IMaintenanceScanStore> 'deferredScans', " +
+            $"whose type argument reaches IMaintenanceScanStore{Rule}");
+        ex.Violations.ShouldContain(
             "[module test.handler_shapes] query 'qhandler.wrapped' handler WrappedHandler takes CardLookup 'lookup', which reaches " +
             $"ITransactionalDocumentStore through its constructor{Rule}");
         ex.Violations.ShouldNotContain(v => v.Contains("qhandler.fine", StringComparison.Ordinal), "a logger's category is not a dependency");
@@ -346,11 +349,11 @@ public sealed class QueryStartupAndLimitTests
             ValueTask.FromResult(QueryOutcome<string>.Ok($"{services}"));
     }
 
-    /// <summary>Slice 025 FR-018: the key scan is for lease jobs, never for a query.</summary>
-    public sealed class ScanHandler(IMaintenanceScanStore scans) : IQueryHandler<ProbeQuery, string>
+    /// <summary>Slice 025 FR-018: the key scan is for lease jobs, never for a query, also behind a wrapper (025 review r1 N4).</summary>
+    public sealed class ScanHandler(IMaintenanceScanStore scans, Lazy<IMaintenanceScanStore> deferredScans) : IQueryHandler<ProbeQuery, string>
     {
         public ValueTask<QueryOutcome<string>> HandleAsync(IQueryContext context, ProbeQuery request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(QueryOutcome<string>.Ok($"{scans}"));
+            ValueTask.FromResult(QueryOutcome<string>.Ok($"{scans}{deferredScans}"));
     }
 
     public sealed class WrappedHandler(CardLookup lookup) : IQueryHandler<ProbeQuery, string>
