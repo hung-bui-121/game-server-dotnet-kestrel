@@ -206,7 +206,8 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 8. **BC-13 (schema 2)** nothing in the game hard-codes the `wallet` / `inventory` schemaVersion at `ba381cc` (grep `schemaVersion`,
    `pa_wallet`, `pa_inventory`, `WalletDescriptor`, `InventoryDescriptor` in `src/` and `tests/`). The only stored-document helper,
    `tests/ZhPvp.Tests/Game/StoreIapPurchaseHttpTests.cs:184-189` (`PutInventoryAsync`), builds the envelope with
-   `AggregateDocumentSerializer.BuildDocument` from the descriptor, so it writes version 2 by itself. After the DB reset every document
+   `AggregateDocumentSerializer.BuildDocument` from the descriptor, so it writes version 2 by itself (its instance call becomes the
+   static one anyway, 019/BC-7). After the DB reset every document
    is written at version 2; do not roll a pod back to `v0.8.0` once `v0.8.1` served (it answers `AGGREGATE_VERSION_AHEAD`).
 9. **BC-14 (receipt payload)** the server repo reads no `ReceiptView.Outbox` / `PayloadJson` at `ba381cc`; check the Unity client
    (outside this repo) for `OutboxEntryView.PayloadJson` reads — the value is now empty.
