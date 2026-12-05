@@ -406,6 +406,20 @@ public sealed class AnalyticsFileSinkTests : IDisposable
         logs.Lines.Where(l => l.Level == LogLevel.Error).ShouldHaveSingleItem().Message.ShouldContain(".my_game.e.deployment");
     }
 
+    /// <summary>025 review r1 M1: a marker that cannot be written fails startup and releases the lock (a retry can take it).</summary>
+    [Fact]
+    public async Task A_deployment_marker_that_cannot_be_written_fails_startup_and_releases_the_lock()
+    {
+        // A directory where the marker goes: creating the file fails on every OS.
+        Directory.CreateDirectory(Path.Combine(Dir, ".g.e.deployment"));
+
+        var ex = await Should.ThrowAsync<GameServerStartupException>(() => Sink().StartingAsync(CancellationToken.None));
+
+        ex.Message.ShouldContain(".g.e.deployment");
+        ex.Message.ShouldContain("GameServer:Analytics:Directory");
+        new FileStream(Path.Combine(Dir, ".g-inst-1.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+    }
+
     /// <summary>025 review r1 m1: the pass runs off the write lock: a write goes through while a deletion of the pass is blocked.</summary>
     [Fact]
     public async Task A_write_is_not_blocked_by_a_slow_retention_delete()

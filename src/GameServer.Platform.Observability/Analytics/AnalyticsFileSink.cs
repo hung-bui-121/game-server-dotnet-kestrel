@@ -188,11 +188,6 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
             {
                 // Single writer per (game, instance, directory): held for the process lifetime, released by the OS on a crash.
                 _lock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-
-                // Rewritten at each start: its write time is the instance's last start, which tells retention a dead instance's lock.
-                _lock.SetLength(0);
-                _lock.Write(Encoding.UTF8.GetBytes(_instanceId + "\n"));
-                _lock.Flush();
             }
             catch (UnauthorizedAccessException ex)
             {
@@ -208,6 +203,11 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
 
             try
             {
+                // The lock is rewritten at each start: its write time is the instance's last start, which tells retention a dead
+                // instance's lock. The marker keeps another deployment's retention off this deployment's files.
+                _lock.SetLength(0);
+                _lock.Write(Encoding.UTF8.GetBytes(_instanceId + "\n"));
+                _lock.Flush();
                 _retention.WriteMarker();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -215,8 +215,8 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
                 _lock.Dispose();
                 _lock = null;
                 throw new GameServerStartupException(
-                    $"[analytics] {AnalyticsOptions.DirectoryKey}: the deployment marker '{_retention.MarkerFile}' cannot be written in '{DirectoryPath}' " +
-                    $"({ex.GetType().Name}: {ex.Message}). Fix: grant write access; the marker keeps another deployment's retention off this one's files.");
+                    $"[analytics] {AnalyticsOptions.DirectoryKey}: the lock {_names.LockFile} or the deployment marker {_retention.MarkerFile} cannot be " +
+                    $"written in '{DirectoryPath}' ({ex.GetType().Name}: {ex.Message}). Fix: grant write access and free space on the volume.");
             }
 
             _day = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
@@ -258,8 +258,8 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
     }
 
     /// <summary>
-    /// Runs a retention pass for <see cref="_day"/> in the background (review r1 m1: never under <see cref="_gate"/>; a pass only
-    /// touches days before today − <c>RetainLocalDays</c>, at least yesterday, never an open handle). Called under the gate.
+    /// Runs a retention pass for <see cref="_day"/> in the background (review r1 m1: never under <see cref="_gate"/>). Safe beside the
+    /// writes: a pass deletes only days before today − <c>RetainLocalDays</c> (≥ 1), never a file this sink holds open. Called under the gate.
     /// </summary>
     private void StartRetention()
     {
