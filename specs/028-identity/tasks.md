@@ -99,18 +99,27 @@ Platform.Web, SampleGame, Architecture green on in-memory and File.
 
 ## Phase 2 — Adapter outbox (US5; FR-060..FR-064)
 
-- [ ] T020 `src/GameServer.Platform/Outbox/AdapterOutbox.cs` (+ `AdapterOutboxBatch`), DI registration: carrier id, insert-if-absent inside
+- [x] T020 `src/GameServer.Platform/Outbox/AdapterOutbox.cs` (+ `AdapterOutboxBatch`), DI registration: carrier id, insert-if-absent inside
   the given transaction, rules of FR-061 (operation pattern, not a command, 1..16 entries, registered kinds, size, batch player only),
   `RelayAsync` best effort. Done when: `tests/GameServer.Platform.Tests/Outbox/AdapterOutboxTests.cs` — staged + committed → delivered
   once inline (consumer idempotent by entry id); inline relay off → sweeper delivers; transaction rolled back → nothing; attempt re-run
   and retried batch id → one carrier; each rule violation throws before any write; carrier purged with the player (purge targets
   receipts by `playerId`). Effort M. Depends phase 1.
-- [ ] T021 Ambiguous-commit test: `StoreFaultInjector` ambiguous-after-commit on the adapter transaction → the sweeper delivers;
+  — done (checkpoint 2): AdapterOutbox + AdapterOutboxBatch (separate files), singleton in GameServerBuilder; carrier actorId 'adapter',
+  actorType system, requestId = batchId, config version of the host; the forPlayerId rule throws at Add (earlier than StageAsync). 12
+  tests in AdapterOutboxTests; purge test added to AccountPurgeTests (both stores): the carrier is anonymized with the player. Kinds =
+  module projections + IOutboxConsumer kinds (IOutboxRelay unchanged).
+- [x] T021 Ambiguous-commit test: `StoreFaultInjector` ambiguous-after-commit on the adapter transaction → the sweeper delivers;
   ambiguous-before-commit → nothing delivered. Done when: green in-memory and File. **[CB]** carrier is returned by
   `QueryPendingOutboxAsync` on Couchbase (receipts index) — VERIFY row V3. Effort S. Depends T020.
-- [ ] T022 Architecture: `AdapterOutbox` is the only public path that writes a `receipts` document outside the runner / account writer
+  — done: AdapterOutboxHostTests, after-commit delivered by the sweeper, before-commit nothing; green in-memory and File. [CB] V3 row: run
+  in phase 8 (Couchbase gate).
+- [x] T022 Architecture: `AdapterOutbox` is the only public path that writes a `receipts` document outside the runner / account writer
   (rule in `tests/GameServer.Architecture.Tests/ArchitectureTests.cs`); public allow-list entry. Done when: rule green, a deliberate
   violation in a test assembly fails it (checked once). Effort S. Depends T020.
+  — done: rule Only_the_runner_the_account_writer_the_stores_and_the_adapter_outbox_write_receipts (types depending on ReceiptDocument and
+  ITransactionContext); the deliberate violator DeliberateReceiptWriter stays in the architecture test assembly so the negative check runs
+  every time; the namespace rule names AdapterOutbox. No public allow-list exists for Platform types (TestKit list unchanged).
 
 Checkpoint 2: commit `feat(platform): at-least-once outbox for transaction adapters (028 T020-T022, FG-064 c)`.
 

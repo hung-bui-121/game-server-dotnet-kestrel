@@ -197,6 +197,7 @@ public static class GameServerBuilderExtensions
         services.TryAddSingleton<IPlayerStatusSource, ProfileDocumentStatusSource>();
         services.TryAddSingleton<IHiddenStateMembers, WireMapperHiddenMembers>();
         services.AddSingleton<IOutboxRelay, OutboxRelay>();
+        services.AddSingleton<AdapterOutbox>();
         AddAnalytics(services);
         services.AddSingleton<OutboxSweeper>();
         services.AddHostedService(sp => sp.GetRequiredService<OutboxSweeper>());

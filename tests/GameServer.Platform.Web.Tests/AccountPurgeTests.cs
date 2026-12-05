@@ -330,6 +330,37 @@ public abstract class AccountPurgeTests
     }
 
     /// <summary>
+    /// Slice 028 T020 (FR-063): an adapter outbox carrier is a receipt of its batch player, so the purge anonymizes it with the
+    /// player's other receipts and the purged id survives nowhere.
+    /// </summary>
+    [Fact]
+    public async Task An_adapter_outbox_carrier_is_anonymized_with_its_player()
+    {
+        await using var host = await StartAsync();
+        var leaver = await LeaverAsync(host);
+        var outbox = host.Services.GetRequiredService<GameServer.Platform.Outbox.AdapterOutbox>();
+        var batch = new GameServer.Platform.Outbox.AdapterOutboxBatch(leaver.PlayerId, "adapter.purge_link", Guid.NewGuid().ToString("N"));
+        batch.AddOutbox(Sample.Counter.IncrementHandler.LogKind, new { by = 1, note = "adapter" });
+        await host.Services.GetRequiredService<ITransactionalDocumentStore>().RunTransactionAsync(
+            async tx =>
+            {
+                await outbox.StageAsync(tx, batch);
+                return 0;
+            },
+            new TransactionRunOptions(TimeSpan.FromSeconds(10)));
+        await outbox.RelayAsync(batch, CancellationToken.None);
+        var before = Measure(host, leaver.PlayerId);
+        host.Clock.Advance(Grace + TimeSpan.FromSeconds(1));
+
+        (await RunPurgeAsync(host)).ShouldBe(JobRunResult.Completed);
+
+        var anonymousId = ShouldBePurged(host, leaver, before);
+        var carrier = host.Store.Peek(GameServer.Platform.Outbox.AdapterOutbox.CarrierKeyOf(batch)).ShouldNotBeNull();
+        carrier["playerId"]!.GetValue<string>().ShouldBe(anonymousId);
+        carrier["requestId"]!.GetValue<string>().ShouldBeEmpty();
+    }
+
+    /// <summary>
     /// Slice 019 FR-004: the purge rewrites receipts in a transaction, which writes no expiry; a receipt that was already relayed
     /// gets its expiry back (commit + retention), so the anonymized receipt still goes away on schedule.
     /// </summary>

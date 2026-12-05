@@ -476,6 +476,9 @@ public sealed partial class ModuleRegistry
     [GeneratedRegex("^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$")]
     private static partial Regex OperationPattern();
 
+    /// <summary>True when <paramref name="operation"/> has the shape of a command operation, <c>&lt;module&gt;.&lt;name&gt;</c>.</summary>
+    internal static bool IsOperationName(string operation) => OperationPattern().IsMatch(operation);
+
     [GeneratedRegex("^[A-Z][A-Z0-9_]*$")]
     private static partial Regex ErrorNamePattern();
 }
