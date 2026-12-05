@@ -8,6 +8,59 @@ breaking change with impact and migration, configuration keys, gate results, upg
 The framework version is declared once in `Directory.Build.props` (`GameServerFrameworkVersion`); the Unity package
 `com.gameserver.client` and the `gm-console` packages carry the same version, and the tag is `vX.Y.Z`.
 
+## [0.8.1] — 2026-12-06
+
+Full note: [`docs/releases/v0.8.1.md`](docs/releases/v0.8.1.md). Slices 025–028: improvement round 3 from the zh-pvp friction log
+("clear every outstanding item", 11 FG entries; FG-017, FG-047 and FG-064 complete earlier parts). `0.8.0` had no consumer; a game on `v0.7.0`
+upgrades straight to `0.8.1` with the combined checklist in the full note.
+
+### Upgrade first (read before deploying)
+
+- Everything under `0.8.0` below still applies when coming from `v0.7.0`.
+- **No mixed fleet and no rollback below `0.8.1` once it has served**: `wallet` and `inventory` are stored at `schemaVersion: 2`
+  (027/BC-13); an older pod answers `AGGREGATE_VERSION_AHEAD` for them.
+- **`GameServer:Transactions:ExpirationSeconds` above 60 fails the start** (026/BC-6; default 10).
+- **The first release that declares a `SplitFrom` deploys with recreate or blue/green**, never rolling (026, consumer guide §20).
+- Metric `aggregate_upgrades_total` is renamed `aggregate_upgrade_reads_total` (026/BC-1).
+
+### Added
+
+- **Stores and analytics for jobs (025).** `IKeyValueStore.TouchAsync`; `IMaintenanceScanStore.ScanKeysAsync` (one unordered
+  streamed pass of a collection's keys; on Couchbase the on-disk snapshot, so jobs are idempotent and finish after a pass that found
+  no work); analytics envelope `operation` / `actorId`; `AnalyticsEventType.Omit = AnalyticsFieldOmission.Empty`; `RetainLocalDays`
+  cleans every instance of the game, guarded by a `.{gameId}.{environmentId}.deployment` marker.
+- **Aggregate evolution (026).** `SplitFrom` seeds a new aggregate from part of another, carried in the source until the target is
+  stored, in every read path (FG-062, FG-063); `ICommandContext.Presence`; write-back of upgraded documents on touch
+  (`GameServer:Aggregates:WriteBackUpgrades`, default on); host modes `--aggregate-census` / `--upgrade-aggregates` with exit codes
+  0/1/3/4/5/6 and SIGTERM handling; split and upgrade metrics; consumer guide §20.
+- **Economy (027).** `resources.json` flags `clientVisible`, `ledger`, `retired`; hidden balances and items never reach a client
+  (platform client state filters `AddClientStateFilter<TState>`); `EconomyOperations.GrantUpTo` / `DebitUpTo` (lifetime counters,
+  penalties with floor 0); `RESOURCE_RETIRED` 11006; consumer guide §19.
+- **Identity (028).** Commands with one counterparty, claim reassign, per-entry outbox player; framework account-link take-over
+  (`identity.link_conflict`, `identity.take_over_link`, sealed `conflict_ticket` of 300 s that is never extended, codes 14007–14009,
+  `Identity:LinkConflict:TicketSeconds`, `Identity:LinkTakeOver:FormerHolder`); `AdapterOutbox` (at-least-once entries from an adapter's
+  own transaction, FG-064 c); `IDefaultDisplayName` (FG-054); error details `subject=target` and `retry=new_request` honoured by the
+  SDK; kit `IdentityTestSeams`; consumer guide §21.
+
+### Changed
+
+- The player receipt lookup sends outbox entries without their payload (027/BC-14); the GM receipt view keeps it.
+- An analytics record of an outbox entry that names its own player has that player as `userID` and no `actorId` (028/BC-7, changes
+  the 025 rule).
+- A split from an aggregate that has a client state filter is refused at startup in every host mode.
+
+### Breaking changes
+
+32 entries, each with impact and migration in the full note: 025/BC-1…5, 026/BC-1…6, 027/BC-1…14, 028/BC-1…7.
+
+### Fixed
+
+- The write-back planner ran for every command once any `SplitFrom` existed (+1.8 KB per command); it now runs only when a touched
+  aggregate can need a write-back.
+- The bulk upgrade did not see SIGTERM inside a page when transactions were slower than its pace.
+- Couchbase integration tests that depended on test order (collection drop lag; one shared Data Protection key ring written with
+  another flavor's master key).
+
 ## [0.8.0] — 2026-12-05
 
 Full note: [`docs/releases/v0.8.0.md`](docs/releases/v0.8.0.md). Slices 017–024: the GM tool track (GM-1, GM-2) and the
@@ -130,6 +183,7 @@ Full note: [`docs/releases/v0.7.0.md`](docs/releases/v0.7.0.md). Slices 013–01
 
 No changelog entry; see the git history up to `v0.6.0`.
 
+[0.8.1]: https://github.com/hung-bui-121/game-server-dotnet-kestrel/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/hung-bui-121/game-server-dotnet-kestrel/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/hung-bui-121/game-server-dotnet-kestrel/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hung-bui-121/game-server-dotnet-kestrel/releases/tag/v0.6.0
