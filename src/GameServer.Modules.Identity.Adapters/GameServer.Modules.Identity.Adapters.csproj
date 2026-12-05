@@ -16,6 +16,8 @@
   <ItemGroup>
     <!-- LoginCompletion.AfterMappingRead: test seam for the login-versus-purge race (research R9). -->
     <InternalsVisibleTo Include="GameServer.Platform.Web.Tests" />
+    <!-- Slice 028 FR-084: the kit's IdentityTestSeams set the two login seams for game tests. -->
+    <InternalsVisibleTo Include="GameServer.TestKit" />
     <InternalsVisibleTo Include="GameServer.Platform.Couchbase.IntegrationTests" />
   </ItemGroup>
 </Project>

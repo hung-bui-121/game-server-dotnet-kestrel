@@ -125,27 +125,45 @@ Checkpoint 2: commit `feat(platform): at-least-once outbox for transaction adapt
 
 ## Phase 3 — Identity foundations (FR-012, FR-050..FR-053, FR-070..FR-074, FR-083, FR-084)
 
-- [ ] T030 `IdentityMapping` + `IdentityMappings.GetAsync` (FR-012) in `src/GameServer.Modules.Identity.Adapters/IdentityMappings.cs`;
+- [x] T030 `IdentityMapping` + `IdentityMappings.GetAsync` (FR-012) in `src/GameServer.Modules.Identity.Adapters/IdentityMappings.cs`;
   `ProviderLoginService.PlayerOf` uses it. Done when: tests read the login shape, the claim shape and a reassigned claim; missing → null;
   existing provider login tests green. Effort S.
-- [ ] T031 `ProviderCredentials.FromWire` public (FR-083), `IdentityModule` uses it. Done when: `ProviderAdapterTests` /
+  — done (checkpoint 3): IdentityMappings (singleton) + IdentityMapping; LinkedAtUtc = reassignedAtUtc ?? linkedAtUtc;
+  ProviderLoginService reads through IdentityMappings.From (constructor unchanged); IdentityMappingsTests (Web.Tests: the adapters are not
+  referenced by Platform.Tests).
+- [x] T031 `ProviderCredentials.FromWire` public (FR-083), `IdentityModule` uses it. Done when: `ProviderAdapterTests` /
   `ProviderIdentityTests` cover every oneof case and the 400 cases unchanged; allow-list updated. Effort S.
-- [ ] T032 Login anchor check (FR-050, FR-051): `AccountLoginWrite.VerifyAnchorOnUpdate`, `AccountWriter` returning path bundle-reads the
+  — done: Providers/ProviderCredentials.cs, IdentityModule's private ToDomain removed; ProviderCredentialsTests covers the three cases and
+  the 400 cases; no identity public allow-list exists.
+- [x] T032 Login anchor check (FR-050, FR-051): `AccountLoginWrite.VerifyAnchorOnUpdate`, `AccountWriter` returning path bundle-reads the
   anchor, `AggregateAnchorMovedException`; `LoginCompletion` provider path sets it, maps to `CONCURRENT_UPDATE` `reason=identity_moved`,
   metric. Done when: T003 goldens (a)(b) unchanged, (c) updated in this commit with the extra key only (fixture diff = one key);
   `tests/GameServer.Platform.Tests/Commands/AccountWriterAnchorTests.cs` — anchor moved / missing → exception, nothing staged; guest path
   never reads it. Effort M.
-- [ ] T033 Default display name (FR-070..FR-074): `IDefaultDisplayName`, `NoDefaultDisplayName`, `TryAddSingleton`; `LoginCompletion`
+  — done: AccountLoginWrite.VerifyAnchorOnUpdate (init property, positional constructor unchanged); Mutate runs before the anchor check so
+  a deletion or ban committed meanwhile keeps its own code; AggregateAnchorMovedException in Platform.Commands;
+  LoginCompletion.CompleteAsync gains optional verifyMapping (provider login passes true). Golden (c) gains exactly
+  identities/golden:golden-subject-0028; (a)(b) and all profiles unchanged. AccountWriterAnchorTests (5) + IdentityTestSeamsTests HTTP
+  case (409 CONCURRENT_UPDATE reason=identity_moved).
+- [x] T033 Default display name (FR-070..FR-074): `IDefaultDisplayName`, `NoDefaultDisplayName`, `TryAddSingleton`; `LoginCompletion`
   `Mutate` fill + validation + Error-once + counter. Done when: `tests/GameServer.Platform.Web.Tests/DefaultDisplayNameTests.cs` — new
   account snapshot has the name; existing empty name filled at next login; non-empty name untouched; invalid / throwing / policy-refused
   default → empty name, login OK, one Error line for two logins, counter 2; no registration → T003 goldens unchanged. Effort M.
-- [ ] T034 Kit seams (FR-084): IVT identity adapters → `GameServer.TestKit`; `src/GameServer.TestKit/IdentityTestSeams.cs`. Done when:
+  — done: IDefaultDisplayName / NoDefaultDisplayName (identity business), DefaultDisplayNames checker (adapters) asked at most once per
+  login via Lazy; an empty string means no default (not counted); Error line once per process names the provider type only.
+  DefaultDisplayNameTests 6, both stores; initializer Touches doc points to IDefaultDisplayName (FR-074).
+- [x] T034 Kit seams (FR-084): IVT identity adapters → `GameServer.TestKit`; `src/GameServer.TestKit/IdentityTestSeams.cs`. Done when:
   `tests/GameServer.Platform.Web.Tests/IdentityTestSeamsTests.cs` pauses a login after the mapping read and after the profile write via the
   kit, dispose clears the seam; `AccountCreationTests.cs:172` moved to the kit API; TestKit architecture test allows the new type. Effort S.
-- [ ] T035 Error codes + options: `LINK_NOT_CONFLICTED` 14007, `LINK_HOLDER_SUSPENDED` 14008, `LINK_HOLDER_PURGING` 14009 in
+  — done: IVT identity adapters -> GameServer.TestKit; IdentityTestSeams (one pause of each kind per host, dispose clears);
+  AccountCreationTests moved to the kit API; TestKit architecture rule lists the four LoginCompletion seam accessors.
+- [x] T035 Error codes + options: `LINK_NOT_CONFLICTED` 14007, `LINK_HOLDER_SUSPENDED` 14008, `LINK_HOLDER_PURGING` 14009 in
   `IdentityErrors.All`; `IdentityOptions.LinkConflict.TicketSeconds` (60..1800, default 300) and `LinkTakeOver.FormerHolder`
   (`RequestDeletion` | `Keep`) with validator; module version `0.10.0`. Done when: `ErrorCodeBandTests`, options validation tests (bad values
   → one startup line each) green. Effort S.
+  — done: codes 14007-14009 (HTTP 200), FormerHolderPolicy enum in identity business LinkTakeOver.cs, IdentityOptions.LinkConflict /
+  LinkTakeOver + validator lines, module 0.10.0; IdentityLinkOptionsTests (defaults + 3 bad values, one line each); ErrorCodeBandTests
+  green.
 
 Checkpoint 3: commit `feat(identity): mapping reader, login anchor check, default display name, kit seams (028 T030-T035)`.
 

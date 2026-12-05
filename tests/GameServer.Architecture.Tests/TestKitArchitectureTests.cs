@@ -175,6 +175,22 @@ public sealed class TestKitArchitectureTests
     }
 
     [Fact]
+    public void The_kit_uses_only_the_login_seams_of_the_identity_internals()
+    {
+        // Slice 028 FR-084: IdentityTestSeams sets and clears LoginCompletion's two test seams; nothing else of the identity internals.
+        var used = InternalsUsedByKit(typeof(GameServer.Modules.Identity.LoginCompletion).Assembly);
+
+        used.ShouldBe(
+            [
+                "GameServer.Modules.Identity.LoginCompletion::get_AfterMappingRead",
+                "GameServer.Modules.Identity.LoginCompletion::get_AfterProfileWritten",
+                "GameServer.Modules.Identity.LoginCompletion::set_AfterMappingRead",
+                "GameServer.Modules.Identity.LoginCompletion::set_AfterProfileWritten",
+            ],
+            "GameServer.TestKit may use only the login seams of the identity module's internals (IdentityTestSeams); anything else needs a review");
+    }
+
+    [Fact]
     public void The_kit_uses_only_the_startup_failure_marker_of_the_web_platform_internals()
     {
         var used = InternalsUsedByKit(PlatformWeb);

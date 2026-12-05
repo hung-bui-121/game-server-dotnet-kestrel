@@ -37,6 +37,12 @@ public sealed class IdentityOptions
     /// <summary>Account deletion (PRIV-01, section <c>Identity:Deletion</c>).</summary>
     public DeletionSettings Deletion { get; set; } = new();
 
+    /// <summary>Link conflict tickets (slice 028 FR-020, section <c>Identity:LinkConflict</c>).</summary>
+    public LinkConflictSettings LinkConflict { get; set; } = new();
+
+    /// <summary>Link take-over (slice 028 FR-045, section <c>Identity:LinkTakeOver</c>).</summary>
+    public LinkTakeOverSettings LinkTakeOver { get; set; } = new();
+
     internal byte[] PepperBytes(GameServerOptions gameServer) =>
         Encoding.UTF8.GetBytes(string.IsNullOrEmpty(GuestPepper) && gameServer.AllowsDevelopmentTools ? DevelopmentPepper : GuestPepper);
 }
@@ -51,9 +57,27 @@ public sealed class DeletionSettings
     public int GraceDays { get; set; } = 30;
 }
 
+/// <summary>Link conflict ticket settings (slice 028 FR-020).</summary>
+public sealed class LinkConflictSettings
+{
+    public const int MinTicketSeconds = 60;
+    public const int MaxTicketSeconds = 1800;
+
+    /// <summary>How long a conflict ticket of <c>identity.link</c> or <c>identity.link_conflict</c> opens a take-over.</summary>
+    public int TicketSeconds { get; set; } = 300;
+}
+
+/// <summary>Link take-over settings (slice 028 FR-045).</summary>
+public sealed class LinkTakeOverSettings
+{
+    /// <summary>What happens to the former holder's account; default <see cref="FormerHolderPolicy.RequestDeletion"/>.</summary>
+    public FormerHolderPolicy FormerHolder { get; set; } = FormerHolderPolicy.RequestDeletion;
+}
+
 /// <summary>
-/// Fails startup when no pepper is configured outside Development/Test, the cache TTL exceeds 60 s (PERF-08), or the
-/// deletion grace period is outside 1..90 days.
+/// Fails startup when no pepper is configured outside Development/Test, the cache TTL exceeds 60 s (PERF-08), the
+/// deletion grace period is outside 1..90 days, the link conflict ticket lifetime is outside 60..1800 s or the former holder policy
+/// is unknown.
 /// </summary>
 internal sealed class IdentityOptionsValidator(GameServerOptions gameServer) : IValidateOptions<IdentityOptions>
 {
@@ -75,6 +99,18 @@ internal sealed class IdentityOptionsValidator(GameServerOptions gameServer) : I
             errors.Add($"[module identity] Identity:Deletion:GraceDays must be {DeletionSettings.MinGraceDays}..{DeletionSettings.MaxGraceDays} (PRIV-01, FR-010).");
         }
 
+        if (options.LinkConflict.TicketSeconds is < LinkConflictSettings.MinTicketSeconds or > LinkConflictSettings.MaxTicketSeconds)
+        {
+            errors.Add(
+                $"[module identity] Identity:LinkConflict:TicketSeconds must be {LinkConflictSettings.MinTicketSeconds}..{LinkConflictSettings.MaxTicketSeconds} " +
+                "(slice 028 FR-020).");
+        }
+
+        if (!Enum.IsDefined(options.LinkTakeOver.FormerHolder))
+        {
+            errors.Add("[module identity] Identity:LinkTakeOver:FormerHolder must be RequestDeletion or Keep (slice 028 FR-045).");
+        }
+
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
 }
@@ -91,6 +127,7 @@ public sealed class IdentityMetrics : IDisposable
     private readonly Counter<long> _deletionRequests;
     private readonly Counter<long> _deletionCancellations;
     private readonly Counter<long> _resumeTrackerResets;
+    private readonly Counter<long> _defaultNameRejected;
 
     public IdentityMetrics()
     {
@@ -100,6 +137,9 @@ public sealed class IdentityMetrics : IDisposable
         _deletionRequests = _meter.CreateCounter<long>("account_deletion_requests_total");
         _deletionCancellations = _meter.CreateCounter<long>("account_deletion_cancellations_total");
         _resumeTrackerResets = _meter.CreateCounter<long>("login_resume_tracker_resets_total", description: "Resume trackers cleared at GameServer:Analytics:ResumeTrackerCapacity");
+        _defaultNameRejected = _meter.CreateCounter<long>(
+            "identity_default_display_name_rejected_total",
+            description: "Logins whose IDefaultDisplayName result was rejected (slice 028 FR-072)");
     }
 
     public void Login(string result) => _logins.Add(1, new KeyValuePair<string, object?>("result", result));
@@ -113,6 +153,8 @@ public sealed class IdentityMetrics : IDisposable
     public void DeletionCancelled() => _deletionCancellations.Add(1);
 
     public void ResumeTrackerReset() => _resumeTrackerResets.Add(1);
+
+    public void DefaultDisplayNameRejected() => _defaultNameRejected.Add(1);
 
     public void Dispose() => _meter.Dispose();
 }

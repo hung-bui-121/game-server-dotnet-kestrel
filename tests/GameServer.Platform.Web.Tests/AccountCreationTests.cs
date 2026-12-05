@@ -168,14 +168,11 @@ public sealed class AccountCreationTests
         var (localId, secret) = (IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
         var before = Counts(host);
         var anchor = new DocumentKey(IdentityCollections.Identities, GuestCredentials.MappingKey(localId));
-        var completion = host.Services.GetRequiredService<LoginCompletion>();
-        completion.AfterMappingRead = async _ =>
+        HttpResponseMessage refused;
+        using (IdentityTestSeams.PauseAfterMappingRead(host.Services, _ => ((IKeyValueStore)host.Store).RemoveAsync(anchor, CancellationToken.None)))
         {
-            completion.AfterMappingRead = null;
-            await ((IKeyValueStore)host.Store).RemoveAsync(anchor, CancellationToken.None);
-        };
-
-        var refused = await host.Client().PostLoginAsync(localId, secret);
+            refused = await host.Client().PostLoginAsync(localId, secret);
+        }
 
         refused.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         (await refused.ReadErrorAsync()).Code.ShouldBe("ACCOUNT_DELETED");

@@ -32,7 +32,10 @@ public sealed class AccountInitializerRegistration
 
     public Type InitializerType { get; }
 
-    /// <summary>Aggregates the initializer may read and write, in declaration order; never <c>profile</c>.</summary>
+    /// <summary>
+    /// Aggregates the initializer may read and write, in declaration order; never <c>profile</c> (a starting display name comes from the
+    /// identity module's <c>IDefaultDisplayName</c>, slice 028 FR-074).
+    /// </summary>
     public IReadOnlyList<string> Touches { get; }
 
     /// <summary>Claim markers the initializer may reserve (0..2; the sum over every initializer is at most 2).</summary>
