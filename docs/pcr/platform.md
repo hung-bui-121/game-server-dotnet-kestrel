@@ -145,8 +145,14 @@ cần snapshot thứ hai.
 danh sách, login, query của chính player và player khác, GM player view, `Get` của command, replay) với state split từ source
 (mục 6), `rev = 0`, cùng payload byte ở mọi nơi. Reader đọc source trong cùng `GetManyAsync` (đọc ẩn: không bao giờ là section,
 không vào context của handler). Lần ghi đầu của target là `SectionUpdate` bình thường, base rev 0 → 1; wire mapper, catalog, SDK
-không đổi, không có alias section. Couchbase: snapshot trộn (FG-031 ở trên) có thể cho một response thấy target ở rev 0 với state
-mặc định khi một command lưu target giữa hai key; SDK thay nó ở rev kế tiếp, dữ liệu lưu không bị ảnh hưởng.
+không đổi, không có alias section. **Không reader nào thấy mặc định của target đã có dữ liệu** (026 review r1 M1): Couchbase cho
+thấy commit của một transaction từng document một, nên một lần đọc ngoài transaction có thể thấy source đã ghi lại không còn entry
+cho target trong khi target mà cùng commit insert vẫn chưa có. Khi target được hỏi chưa có document và source của nó ở version >
+`SourceSchemaVersion` (không vượt code) mà không mang entry cho nó, `AggregateReadSet` đọc lại cặp key đó trong một transaction chỉ
+đọc (transaction đọc thấy document staged của commit đã qua điểm commit): source trước, target sau. Chi phí: game không có split và
+mọi lần đọc không gặp trường hợp này không thêm gì; một player có target chưa lưu với state mặc định (source đã qua split, không có
+entry: player mới, hoặc state split là mặc định) trả thêm một transaction chỉ đọc (hai lần đọc tuần tự) mỗi lần đọc target đó, cho
+tới khi target được lưu. In-memory và File đọc nhiều key nguyên tử nên lần đọc lại chỉ xác nhận mặc định.
 
 ## 5. Ngân sách aggregate (semantic — DAT-09)
 
@@ -203,7 +209,10 @@ Khi ghi một source: target có document hoặc được ghi trong transaction 
 nó ở version code (field thứ năm của envelope, sau `state`, target theo thứ tự ordinal; không còn entry → không có field). Entry của
 target đã lưu bị bỏ ở lần ghi source kế tiếp (`pruned`). Writer không probe (`PlayerAggregateWriter`, `AccountWriter`, tạo tài
 khoản) giữ mọi entry và thêm entry của source trước split. Carry không dựng được → lần ghi đó thất bại với `split_failed` của target
-(không bao giờ bỏ phần đã chuyển). Target chưa lưu được command ghi thì được insert; "trước" của nó là state split. Tool đọc `pa_*`
+(không bao giờ bỏ phần đã chuyển). **Entry của target không còn khai báo** (`SplitFrom` gỡ khi source còn mang entry, review r1 m3) →
+mọi lần ghi source đó thất bại với `split_failed` của target bị gỡ (một dòng log, `aggregate_read_failures_total`, không commit gì:
+command trả `AGGREGATE_UNREADABLE`; write-back bị bỏ với lý do `split_failed`; bulk upgrade đếm `skipped`), thay vì bỏ entry — bản
+sao duy nhất của phần đó. Sửa: khai lại `SplitFrom`, chạy `--upgrade-aggregates <source>` tới khi census thấy `carrying none`, rồi gỡ. Target chưa lưu được command ghi thì được insert; "trước" của nó là state split. Tool đọc `pa_*`
 thô bỏ qua field envelope lạ (hợp đồng chỉ là `schemaVersion`, `rev`, `updatedAtUtc`, `state`). `ICommandContext.Presence(id)` →
 `AggregatePresence(Exists, Rev, FromSplit)` của state trước các `Set` của lần chạy (default member ném `NotSupportedException`).
 
@@ -213,9 +222,9 @@ thô bỏ qua field envelope lạ (hợp đồng chỉ là `schemaVersion`, `rev
 | --- | --- | --- |
 | `aggregate_upgrade_reads_total` | `aggregateId` | lần đọc đã chạy upgrader chain (một mỗi lần đọc, không mỗi document); tên cũ `aggregate_upgrades_total` (BC-1) |
 | `aggregate_upgrade_writes_total` | `aggregateId`, `writer` = `command` \| `write_back` \| `writer` \| `bulk` | document lưu ở version code mà version lưu trước đó cũ hơn |
-| `aggregate_split_reads_total` | `aggregateId` | lần đọc mà state lấy từ source hoặc entry (không đếm mặc định) |
+| `aggregate_split_reads_total` | `aggregateId` | lần đọc mà state lấy từ source hoặc entry (không đếm mặc định, không đếm việc dựng carry khi ghi source, review r1 m5) |
 | `aggregate_split_writes_total` | `aggregateId` (target), `kind` = `materialized` \| `carried` \| `pruned` | target lấy từ source lưu lần đầu; entry được ghi; entry bị bỏ |
-| `aggregate_upgrade_writes_skipped_total` | `aggregateId`, `reason` = `too_large` \| `receipt_limit` | write-back bị bỏ để không đổi kết quả |
+| `aggregate_upgrade_writes_skipped_total` | `aggregateId`, `reason` = `too_large` \| `receipt_limit` \| `split_failed` | write-back bị bỏ để không đổi kết quả (`split_failed`: carry của source không dựng được hoặc source mang entry của target không còn khai báo, review r1) |
 
 **Census và nâng hàng loạt (FR-060..FR-065, host mode ở mục 17):** `--aggregate-census [ids]` đếm document theo `schemaVersion` và
 entry `splits` (chỉ envelope, không ghi). `--upgrade-aggregates <ids>` ghi lại mọi document cũ hơn code hoặc mang entry, mỗi document
@@ -235,9 +244,15 @@ không phát hiện được).
 
 **Luật deploy giữ nguyên:** deploy code đọc được `schemaVersion` mới lên mọi instance **trước** khi bất kỳ instance nào ghi nó.
 Với write-back, instance mới ghi version mới ngay ở command đầu chạm document, nên `version_ahead` trên instance cũ đến sớm hơn: deploy
-hết rồi mới mở traffic (hoặc `WriteBackUpgrades=false` trong lúc rolling deploy). Split giữ cùng luật: code khai `SplitFrom` lên mọi
-instance trước khi một instance ghi source ở version mới. Suy giảm chỉ giữ cho các section khác và login chạy trong khoảng deploy;
-cảnh báo theo `aggregate_read_failures_total{reason="version_ahead"}`.
+hết rồi mới mở traffic (hoặc `WriteBackUpgrades=false` trong lúc rolling deploy). Suy giảm chỉ giữ cho các section khác và login chạy
+trong khoảng deploy; cảnh báo theo `aggregate_read_failures_total{reason="version_ahead"}`.
+
+**Luật deploy của split (review r1 M2) — mạnh hơn:** không instance nào của code trước split được phục vụ khi đã có một instance
+khai `SplitFrom` phục vụ. Deploy bản đầu khai split bằng **recreate** (dừng hết rồi khởi động bản mới) hoặc **blue/green** (chuyển hết
+traffic một lần), không rolling; không rollback về code trước split sau khi bản mới đã phục vụ (roll forward). Lý do: instance mới
+insert target T (lần ghi đầu của T, một command chỉ chạm T) trong khi source S vẫn ở version cũ; instance cũ đọc S cũ và đổi phần đã
+chuyển ngay trong S; mọi reader từ đó chỉ đọc T (target có document, FR-012) → thay đổi đó mất im lặng, không lỗi, không metric.
+`WriteBackUpgrades=false` không giúp: insert T là lần ghi của handler, không phải write-back.
 
 ## 7. Outbox (semantic — JOB-02, OPS-05)
 
@@ -1009,10 +1024,10 @@ file store khoá/hỏng/sai format/không đọc-ghi được, thiếu collectio
 | Quét | mỗi aggregate một pass `ScanKeysAsync` trên `pa_<id>`, `PageSize` key mỗi `GetManyAsync`, stream (không giữ danh sách key); Couchbase cần 7.6+ và quyền Data Reader (upgrade: thêm Data Writer, như runtime) |
 | Output census | `census {id}: {n} documents; schemaVersion {v}={count}[, …]; carrying {target}={count}[, …]; unreadable {k}` (`none` khi rỗng; `unreadable` = envelope hỏng, vẫn tính trong n), rồi một dòng nhắc luật thời điểm (mục 6) |
 | Output upgrade | `upgrade {id}: scanned {n}; written {w}; materialized {target}={m}[, …]; current {c}; unreadable {u}; conflict {k}; skipped {s}`; id là split target → thêm một dòng: target chưa lưu chỉ đến từ source, chạy `--upgrade-aggregates <source>`. Dòng cuối: `upgrade: complete: …` chỉ khi lượt không ghi gì và sạch; ngược lại `upgrade: not complete: …` (chạy lại) |
-| Phân loại | `unreadable`: envelope hỏng, upgrader/split ném, hoặc document **mới hơn** code; `skipped`: player đang bị purge, không có `profile` khi phải insert target, hoặc một write-back vượt `HardBytes` (`too_large`, phần còn lại vẫn ghi, entry giữ dữ liệu) |
-| Tốc độ | tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` document bắt đầu mỗi giây (theo `IClock`; sau khi store chậm lịch bắt đầu lại, không dồn) |
-| Exit code | census: 0, 1 cấu hình/id sai, lỗi store hoặc Ctrl+C. Upgrade: 0 khi `unreadable + conflict + skipped = 0`, ngược lại 1; 1 cho cấu hình/id sai, lỗi store, Ctrl+C (chạy lại an toàn) |
-| Giới hạn | Mỗi trang upgrade giữ KV range scan dừng tối đa `PageSize / MaxDocumentsPerSecond` giây (mặc định 500 / 100 = 5 s). Đo trên EE 7.6.13 (V-CB19, 120 000 key): scan dừng 90 s chạy tiếp đủ; dừng 330 s thì `RangeScanContinue` hết hạn sau KV timeout 75 s → pass dừng một dòng `stopped, the store failed`, exit 1, chạy lại tiếp tục phần còn cũ (không bao giờ kết thúc sớm im lặng). Giữ `PageSize / MaxDocumentsPerSecond` ≤ 60 s (không kiểm lúc khởi động) |
+| Phân loại | `unreadable`: envelope hỏng, upgrader/split ném, hoặc document **mới hơn** code; `skipped`: player đang bị purge, không có `profile` khi phải insert target, hoặc một write-back bị bỏ: vượt `HardBytes` (`too_large`, phần còn lại vẫn ghi, entry giữ dữ liệu) hoặc carry không dựng được / entry của target không còn khai báo (`split_failed`, không ghi document đó) |
+| Tốc độ | upgrade: tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` (100) document bắt đầu mỗi giây; census: tối đa `MaxCensusDocumentsPerSecond` (1000) document đọc mỗi giây, mỗi trang chờ tới lượt trước khi đọc (review r1 m6). Theo `IClock`; sau khi store chậm lịch bắt đầu lại, không dồn |
+| Exit code (`HostExitCodes`, review r1 m2) | 0 xong (census; upgrade: lượt không ghi gì và sạch); 1 cấu hình/id sai; 3 `UpgradeIncomplete`: lượt upgrade đã ghi document, chạy lại (vòng `until exit 0` tiếp tục); 4 `UpgradeDocumentsFailed`: lượt không ghi gì nhưng còn document `unreadable`/`conflict`/`skipped`, sửa nguyên nhân hoặc chờ rồi chạy lại; 5 `MaintenanceStoreFailed`: store lỗi giữa lượt (dòng `stopped, the store failed: …`); 6 `MaintenanceInterrupted`: Ctrl+C hoặc SIGTERM (Kubernetes Job) giữa hai document, dòng `interrupted (Ctrl+C or SIGTERM)`. Mọi lượt chạy lại an toàn (idempotent) |
+| Giới hạn | Mỗi trang giữ KV range scan dừng `PageSize / rate` giây (mặc định upgrade 500 / 100 = 5 s, census 500 / 1000 = 0,5 s). Đo trên EE 7.6.13 (V-CB19, 120 000 key): scan dừng 90 s chạy tiếp đủ; dừng 330 s thì `RangeScanContinue` hết hạn sau KV timeout 75 s → pass dừng một dòng `stopped, the store failed`, exit 5, chạy lại tiếp tục phần còn cũ (không bao giờ kết thúc sớm im lặng). **Kiểm lúc khởi động** (review r1 m1): `PageSize / MaxDocumentsPerSecond` và `PageSize / MaxCensusDocumentsPerSecond` ≤ 30 s (một nửa 60 s, phần còn lại cho latency và vòng xung đột); vượt → một dòng `[deployment] GameServer:Aggregates:Maintenance: PageSize … / … keeps the key scan paused … s per page; allowed at most 30 s … Fix: …` |
 
 ### Chạy local (vận hành)
 
@@ -1809,7 +1824,8 @@ và nhận cùng mã.
 | --- | --- | --- | --- |
 | `GameServer:Aggregates:WriteBackUpgrades` | `true` | bool | write-back khi chạm (mục 6) |
 | `GameServer:Aggregates:Maintenance:PageSize` | 500 | 1..5000 | key mỗi `GetManyAsync` của census và upgrade |
-| `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` | 100 | 1..10000 | document upgrade bắt đầu mỗi giây (traffic thật dùng chung store) |
+| `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` | 100 | 1..10000 | document upgrade bắt đầu mỗi giây (traffic thật dùng chung store); `PageSize / giá trị` ≤ 30 s |
+| `GameServer:Aggregates:Maintenance:MaxCensusDocumentsPerSecond` | 1000 | 1..10000 | document census đọc mỗi giây (review r1 m6); `PageSize / giá trị` ≤ 30 s |
 
 ### Ví dụ: bao nhiêu ledger entry vừa một receipt (đo, slice 016 T072)
 

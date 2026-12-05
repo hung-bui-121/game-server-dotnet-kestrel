@@ -34,7 +34,9 @@ public static PlayerAggregateDescriptor<MyState> Descriptor { get; } =
   `SplitFrom = new AggregateSplit("source", sourceSchemaVersion: n, initialState: s => …)` (`initialState` thuần, nhận state source
   tại version n, null = mặc định). Khi target chưa có document, mọi reader và command thấy state split ở rev 0; command của target
   không cần chạm/đọc source. Không chuỗi split, không split `profile`. Gỡ `SplitFrom` chỉ khi census không còn source ở version ≤ n
-  và không còn entry `splits` (luật gỡ, consumer guide §20.2).
+  và không còn entry `splits` (luật gỡ, consumer guide §20.2); gỡ sớm thì mọi lần ghi source còn mang entry thất bại `split_failed`
+  (không mất entry). Bản đầu khai split deploy bằng recreate hoặc blue/green, không rolling, không rollback về code trước split
+  (luật deploy của split, PCR platform mục 6).
 - `ICommandContext.Presence(id)` → `AggregatePresence(Exists, Rev, FromSplit)` cho aggregate trong Touches/Reads (trạng thái trước
   các `Set` của lần chạy); context không hỗ trợ ném `NotSupportedException`.
 - Client-visible thì adapter phải đăng ký wire mapper **kèm kiểu message** (mục 5.2):

@@ -373,6 +373,64 @@ Checkpoint 7: commit `docs: aggregate split, write-back, census and bulk upgrade
   — T083 / T084 open: the tech-lead review runs outside the implementing agent (coordinator); the draft's sections (Fixed, BC table,
   zh-pvp items, VERIFY, defaults, Verification) are ready to paste once it approves.
 
+## Review r1 (tech-lead, CONDITIONAL; fixed 2026-12-06)
+
+- [x] T085 Step 0: merge `improve-r3` (025 review fixes, 027 economy) into `026-aggregate-evolution`. Done when: conflicts resolved, the
+  027 filters still apply on every 026 read path, build and both stores green.
+  — `ccdb850`. Two conflicts: `GameServerApplicationExtensions.cs` (kept 026's extracted `ConfigureStore(IServiceProvider,
+  ModuleRegistry)` and 027's `ValidateServices(…, configFailed)` with `ClientStateFilters.Check(…, createFilters: !configFailed)`);
+  `consumer-guide.md` (027 keeps §19 Economy, 026 becomes **§20** "Evolving an aggregate", 20.1/20.2; §11 bump bullets both kept;
+  cross-references renumbered in the guide, `environments-and-local-run.md`, `module-authoring.md`, `02-them-command.html`,
+  `GuideAggregateSplitTests`, this draft). Re-grep: `ToPayload` goes through `AggregateWireMapperRegistry.ToPayload(aggregateId, state)`
+  (027 filters applied; `SectionWriter`), `new QueryContext(…, hidden, filters)` in `QueryRunner`, split-aware reads through
+  `PlayerSnapshotReader`.
+- [x] T086 **M1** reads outside a transaction can show a split target's default during a torn commit (Couchbase makes a transaction's
+  documents visible one by one: source rewritten without the entry, target still absent).
+  — `c8a36ef`. `AggregateReadSet.ReadAsync` reads again, inside a read-only transaction (sources then targets), only the pairs where the
+  target is absent and the source is past `SourceSchemaVersion` with no entry for it (`AggregateDocumentSerializer.IsUncarriedSplit`,
+  allocation-free); no split → no extra work. Replay reads through the read set too. Tests `SplitTornReadTests` (in-memory interleaved
+  read = the torn state; snapshot / GM / single reader show `[a,b,w]` rev 1; an uncarried default is confirmed once; no transaction for a
+  pre-split source, a carried entry, a stored target, no source, a game without a split); they fail with the re-read disabled. Couchbase
+  gate V-CB24 (`CouchbaseSplitConsistentReadTests`): 8 reader loops over 60 players during `--upgrade-aggregates stats` passes.
+- [x] T087 **M2** (docs) rolling-deploy rule for a split: no pre-split instance serves once a split-aware one serves; recreate or
+  blue/green; never roll back across the split; `WriteBackUpgrades=false` does not help.
+  — Docs commit (T095): PCR `platform.md` §6 "Luật deploy của split", consumer guide §20 "Deploy rule for a split", `03-deploy.html`
+  deploy step 4 + rollback row, `module-authoring.md`, release notes "## Deploy".
+- [x] T088 **m1** startup check of `PageSize / MaxDocumentsPerSecond` ≤ 30 s.
+  — `5f0dece`. `AggregateSettings.Validate` (also for the census rate): one `[deployment] GameServer:Aggregates:Maintenance: …` line with
+  its Fix; PCR §17 "Giới hạn" row says checked. Test `AggregateSettingsStartupTests`.
+- [x] T089 **m2** exit codes of the maintenance runner; SIGTERM like Ctrl+C.
+  — `5f0dece`. `HostExitCodes.UpgradeIncomplete` 3 (a pass wrote documents), `UpgradeDocumentsFailed` 4, `MaintenanceStoreFailed` 5,
+  `MaintenanceInterrupted` 6 (line `interrupted (Ctrl+C or SIGTERM); run again …`); `RunInterruptibleAsync` uses
+  `PosixSignalRegistration` for SIGINT and SIGTERM (also `--provision`, exit code unchanged). Table in environments guide §6.2, PCR §17,
+  `03-deploy.html`. Tests `AggregateMaintenanceHostTests` (3 → 0, 3 → 4, 6, 5). SIGTERM itself not unit-tested (signalling the test
+  process is unsafe).
+- [x] T090 **m3** a carried entry whose target is no longer declared fails loudly.
+  — `638b3ce`. `AggregateWritePlanner.Pruned` throws `UndeclaredCarry` → `split_failed` / `AGGREGATE_UNREADABLE`, nothing committed; a
+  write-back of such a source is dropped `split_failed`. Removal procedure (consumer guide §20, module-authoring, PCR §6) says so. Tests
+  `SplitCarryReviewTests` (command fails, document unchanged, no receipt, read-failure metric; write-back dropped and counted).
+- [x] T091 **m4** per-command allocations without splits.
+  — `638b3ce` (+ the read set's lazy probe array in `c8a36ef`). `WithWriteBacks` early exit (`MayWriteBack`: no split and no stale
+  touched document) in a separate `Plan` method so the closure is not allocated on the exit path; `Changes` builds no sets without splits;
+  `TryReadCarried` → `LoadedAggregate.NoCarriedSplits`; runner `NoProbes`. Measured (`NoSplitAllocationTests`, `GAMESERVER_PERF=1`,
+  in-memory, 500 increments after 50): 24 660 → ~22 384 B/command; planner 3 624 → 1 616 B; `WithWriteBacks` 0 B (asserted).
+- [x] T092 **m5** planning a carry is not a split read.
+  — `638b3ce`. `Carry` → `Serializer.LoadCarry` (no `aggregate_split_reads_total`); readers still count. Test
+  `Planning_the_carry_of_a_source_write_is_not_a_split_read`.
+- [x] T093 **m6** census rate limit.
+  — `5f0dece`. `MaxCensusDocumentsPerSecond` 1..10000 (1000); `AggregateUpgradePacer.WaitAsync(documents)` before each census page.
+  Documented in PCR §17 + settings table, consumer guide §20, environments guide, `03-deploy.html`. Test
+  `The_census_reads_each_page_only_when_its_documents_are_due`.
+- [x] T094 **nit** a write-back dropped because its carry cannot be built records `split_failed`.
+  — `638b3ce`. `SkippedWriteBack.SplitFailed`; dropped like an oversize write-back, the rest re-planned. Test
+  `A_write_back_whose_carry_cannot_be_built_is_counted_as_split_failed`.
+- [x] T095 Docs, release notes, verification.
+  — Docs commit. `--no-incremental` Release build 0 warnings; in-memory 4 250 / 4 088 / 162 skipped / 0 failed; File 4 250 / 4 088 /
+  162 / 0; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100. Couchbase (`--parallel none`, EE 7.6.13): `CouchbaseAggregateEvolutionTests` + `CouchbaseSplitConsistentReadTests` 4 / 4
+  passed (a first run on older binaries timed out in the scan-visibility wait, flusher lag on the shared node; rerun on the final build
+  green). V-CB24 alone: 1 094 715 reads over 2 passes (exit 3 wrote 180 documents, then exit 0), 7 read-only transaction attempts (the
+  torn window hit 7 times, each read showed `[a,b]` / best 9), 0 defaults.
+
 ## Dependency summary
 
 025 merged → T001 → T002, T003 → T010 → T011, T012 → T020 → T021, T026 → T022, T023 → T024, T025 → T030 → T031 → T032, T033, T035 → T034 →
@@ -412,6 +470,6 @@ T040 → T041 → T042 → T050 → T051, T052, T053; T060 (after T001; parallel
 | `SplitFrom` removed before the census is clean → un-materialized split states read as default | Med | Removal rule (FR-067) in PCR and guide; census counts carries; bulk upgrade completes the split; release-notes "Known limitations" |
 | Bulk upgrade races live commands or an account purge | Med | CAS rounds, profile creation anchor + deletion-record skip (FR-064), tests T063, V-CB16 |
 | 025 scan API differs from the assumed name or is late | Low | Phase 6 isolated; T001 pins the merged API; nothing else depends on it |
-| Snapshot interleaving shows a target's default at rev 0 for one response (FG-031 class) | Low | SDK replaces rev 0 at the next rev; documented PCR §4; no stored data affected |
+| Snapshot interleaving shows a target's default at rev 0 for one response (FG-031 class) | Low | Closed in review r1 M1 (T086): an uncarried pair is read again in a read-only transaction; PCR §4 |
 | Metric rename breaks a dashboard | Low | BC-1 row; no use found in framework or game (research R7) |
 | Kit needs Platform internals (`AggregateReadSet`, `AggregateSplits`) | Low | Allow-list or public `[EditorBrowsable(Never)]` (024 precedent), decided in T050/T053 |

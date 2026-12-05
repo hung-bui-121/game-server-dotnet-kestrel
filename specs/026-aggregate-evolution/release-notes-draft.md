@@ -30,7 +30,13 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
 - `ICommandContext.Presence(id)` → `AggregatePresence(Exists, Rev, FromSplit)` (default interface member throws `NotSupportedException`;
   the runner's context and the kit double implement it).
 - A split failure (an `initialState` that throws, a damaged `splits` entry) is read-failure reason `split_failed` →
-  `AGGREGATE_UNREADABLE`; a carry that cannot be built fails the source write (never drops the moved data).
+  `AGGREGATE_UNREADABLE`; a carry that cannot be built fails the source write (never drops the moved data). A carried entry whose target
+  is no longer a split target of the source (its `SplitFrom` removed too early) also fails the write `split_failed`, nothing committed: the
+  entry is the only copy of the part (review r1 m3; removal procedure in consumer guide §20).
+- Reads outside a transaction (snapshot, login, query, GM view, replay) never show a split target's default while the commit that inserted
+  it is half visible (Couchbase makes a transaction's documents visible one by one): a source past `sourceSchemaVersion` without an entry
+  for an absent target is read again with its target inside a read-only transaction (review r1 M1). Cost: none without a split or when
+  nothing is uncarried; one read-only transaction per read of such a player until its target is stored.
 
 ## Upgrade write-back, metrics, census, bulk upgrade (FG-030)
 
@@ -40,22 +46,40 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
 - Metrics: `aggregate_upgrade_reads_total` (renamed), `aggregate_upgrade_writes_total{writer}`, `aggregate_split_reads_total`,
   `aggregate_split_writes_total{kind}`, `aggregate_upgrade_writes_skipped_total{reason}`.
   Labels: `writer` = `command` | `write_back` | `writer` | `bulk`; `kind` = `materialized` | `carried` | `pruned`; `reason` = `too_large` |
-  `receipt_limit`.
+  `receipt_limit` | `split_failed` (a write-back whose carry cannot be built, review r1 nit). `aggregate_split_reads_total` counts reads that
+  show a split state, not the carry a writer plans (review r1 m5).
 - Host modes (`GameServerCommandLine` → `HostMode.AggregateCensus` / `HostMode.UpgradeAggregates`, `AggregateMaintenanceRunner`, guide
   `environments-and-local-run.md` §6.2): `--aggregate-census [ids]` (no ids = every aggregate; one line per aggregate
-  `census <id>: N documents; schemaVersion v=n, …; carrying <target>=n, …; unreadable n`; read-only, no hosted service, no endpoint) and
+  `census <id>: N documents; schemaVersion v=n, …; carrying <target>=n, …; unreadable n`; read-only, no hosted service, no endpoint;
+  paced at `GameServer:Aggregates:Maintenance:MaxCensusDocumentsPerSecond` 1..10000 (1000) documents read per second, review r1 m6) and
   `--upgrade-aggregates <ids>` (one transaction per document: rewrites old documents at the code version, materializes absent split targets
   next to the profile creation anchor, prunes carries; skips players with an `account_deletions` record or without a profile; 3 rounds on a
   conflict; `GameServer:Aggregates:Maintenance:PageSize` 1..5000 (500) keys per `GetManyAsync`, `MaxDocumentsPerSecond` 1..10000 (100) on
-  `IClock`). Last line `upgrade: complete: this pass wrote nothing (…)`, or `upgrade: not complete: this pass wrote N documents; run it again …`
-  (exit 0), or `upgrade: not complete: N documents unreadable, in conflict or skipped; …` (exit 1); a store failure (e.g. a scan that
-  timed out) is one `stopped, the store failed: …` line, exit 1. Unknown id, mode combinations, misspellings: one `[aggregates]` line each, exit 1. Built on 025's
+  `IClock`). Last line `upgrade: complete: this pass wrote nothing (…)` (exit 0), or `upgrade: not complete: this pass wrote N documents;
+  run it again …` (exit 3), or `upgrade: not complete: N documents unreadable, in conflict or skipped; …` (exit 4); a store failure (e.g. a
+  scan that timed out) is one `stopped, the store failed: …` line, exit 5; Ctrl+C or SIGTERM prints `interrupted (Ctrl+C or SIGTERM); run
+  again …`, exit 6 (review r1 m2: new `HostExitCodes` `UpgradeIncomplete` 3, `UpgradeDocumentsFailed` 4, `MaintenanceStoreFailed` 5,
+  `MaintenanceInterrupted` 6; a script loops while the exit is 3). Unknown id, mode combinations, misspellings, invalid settings: one line
+  each, exit 1. `--provision` also handles SIGTERM like Ctrl+C now (its line reads `interrupted (Ctrl+C or SIGTERM)`, exit code
+  unchanged). Startup refuses `PageSize / MaxDocumentsPerSecond` or `PageSize / MaxCensusDocumentsPerSecond` above 30 s (one `[deployment]`
+  line with its Fix, review r1 m1). Built on 025's
   `IMaintenanceScanStore.ScanKeysAsync` (one unordered streamed pass; Couchbase reads the on-disk snapshot).
 - Completeness rule (environments guide §6.2, PCR §6, consumer guide §20.1): a pass proves the upgrade done only when it wrote nothing and
   started after every server ran the new code and the store had persisted its writes (Couchbase: the scan reads the on-disk snapshot).
 - Removal rule: remove `SplitFrom` / an upgrader only after the census shows nothing left for it.
 - Kit: `CommandContextDouble.SeedDocument(id, schemaVersion, state)`, `.Presence(id)`, `.WithAggregateSettings(…)`, `PreviewCommit` parity
   with the runner (write-back, carry), `AggregateEvolutionCheck.Split(source, storedVersion, state, modules…)` → `Source` / `Targets`.
+
+## Deploy (review r1 M2)
+
+- Rule for the first release with a `SplitFrom`: no instance of the code before the split may serve once any split-aware instance
+  serves. Ship it by **recreate** (stop every old instance, then start the new ones) or **blue/green** (all traffic switched at once), not by
+  a rolling deploy, and never roll back across the split once the new code has served (roll forward). Why: a new instance stores the target
+  (a command touching only the target) while the source is still at the pre-split version; an old instance then changes the moved part
+  inside the old source; every reader from then on reads the stored target only, so that change is lost silently.
+  `WriteBackUpgrades=false` does not help: storing the target is the handler's write, not a write-back. PCR `platform.md` §6 "Luật deploy
+  của split", consumer guide §20 "Deploy rule for a split", `docs/html/03-deploy.html` deploy step 4 and rollback row. Releases without a new
+  `SplitFrom` keep the existing rule (new `schemaVersion` readable everywhere before anything writes it).
 
 ## Breaking changes
 
@@ -100,8 +124,12 @@ Commits on `026-aggregate-evolution` (from `improve-r3` @ `5d39850`; not pushed)
 | `23f77f7` | Phases 2–4 (T020–T042): `AggregateReadSet` split-aware reads in every reader, carry / prune / materialize in every writer, `Presence`, upgrade write-back, metrics |
 | `de7a1f1` | Phase 5 (T050–T053): kit `SeedDocument`, `Presence`, preview parity, `AggregateEvolutionCheck.Split`; kit architecture allow-list |
 | `c379663` | Phase 6 (T060–T063): `--aggregate-census` / `--upgrade-aggregates` host modes, `AggregateCensus`, `AggregateUpgrader`, pacer |
-| `c21569b` | Phase 7 (T070–T073): PCR platform §4/5/6/13/17/22, consumer guide §5.1/§11/§19 (+ `GuideAggregateSplitTests`), module-authoring §2, html 01/02/03, environments guide §6.2 |
-| (phase 8) | T080–T082: this draft, `CouchbaseAggregateEvolutionTests` (V-CB14..V-CB17), tasks ticks |
+| `c21569b` | Phase 7 (T070–T073): PCR platform §4/5/6/13/17/22, consumer guide §5.1/§11/§19 (§20 after the merge; + `GuideAggregateSplitTests`), module-authoring §2, html 01/02/03, environments guide §6.2 |
+| `4f7b216` | Phase 8 (T080–T082): this draft, `CouchbaseAggregateEvolutionTests` (V-CB14..V-CB17), scan pause rule, tasks ticks |
+| `ccdb850` | T085: merge `improve-r3` (025 review fixes, 027 economy); 027 keeps consumer guide §19 (Economy), 026's section is now **§20** "Evolving an aggregate" (cross-references renumbered) |
+| `c8a36ef` | T086 review r1 M1: consistent re-read of an uncarried split pair (`AggregateReadSet`, `IsUncarriedSplit`), replay through the read set |
+| `638b3ce` | T090–T092, T094 review r1 m3, m4, m5, nit: undeclared carry fails `split_failed`; no-split planner early exit and shared empties; `LoadCarry` not counted; write-back dropped `split_failed` |
+| `5f0dece` | T088, T089, T093 review r1 m1, m2, m6: pause rule checked at startup, exit codes 3–6 and SIGTERM, census pacer |
 
 Deviations from the plan (no design change unless stated):
 
@@ -127,6 +155,11 @@ Deviations from the plan (no design change unless stated):
 - `--no-incremental` Release build: 0 warnings, 0 errors.
 - Full suite in-memory: 4 067 tests, 3 910 passed, 157 skipped, 0 failed; File (`GAMESERVER_TEST_STORE=File`): 4 067 / 3 910 / 157 / 0.
   Baseline T001 3 936 / 3 783 / 153 / 0: +127 tests passing, +4 skipped = the phase 8 Couchbase gate tests (skipped without Couchbase).
+- After the `improve-r3` merge and review r1 (2026-12-06): `--no-incremental` Release build 0 warnings; in-memory 4 250 / 4 088 passed /
+  162 skipped / 0 failed; File the same 4 250 / 4 088 / 162 / 0; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100.
+- Allocation (review r1 m4, opt-in `GAMESERVER_PERF=1` `NoSplitAllocationTests`, in-memory, counter increment, 500 commands after 50
+  warm-up): 24 660 → ~22 384 B per no-split command (−9 %); planner `Changes` + `WithWriteBacks` 3 624 → 1 616 B (−55 %);
+  `WithWriteBacks` on current documents without a split 0 B (asserted).
 - `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100 (99 + `SplitReadPathTests`); `SdkPublicApiTests` unchanged (no SDK change);
   ConsumerFixture builds, Fixture.Tests green.
 - Golden: 024 command receipts and the T002 snapshot read keys unchanged (byte-identical, no `UPDATE_GOLDEN` after T002).
@@ -147,9 +180,14 @@ Deviations from the plan (no design change unless stated):
 - `Presence` default body throws `NotSupportedException`.
 - No split in the sample game; GM view and `QueryContextDouble` unchanged.
 - Bulk upgrade counts a document stored at a version ahead of the code as `unreadable` (rolling deploy: run the upgrade after every server
-  runs the new code), and a write that would exceed the aggregate budget as `skipped`; either makes the pass "not complete" (exit 1).
+  runs the new code), and a write that would exceed the aggregate budget as `skipped`; either makes the pass "not complete" (exit 4).
 - "Complete" = a pass that wrote nothing; valid only when it started after every server ran the new code and the store persisted its writes.
-- The host modes' failure exit code reuses `HostExitCodes.InvalidConfiguration` (1) for every failure (no new exit code).
+- Host-mode exit codes (review r1 m2): 0 complete, 1 invalid command line / settings, 3 a pass that wrote documents, 4 documents failed
+  with nothing written, 5 store failure, 6 interrupted (additive `HostExitCodes`); the census returns 0, 5 or 6.
+- Census rate default 1 000 documents/s (10 × the upgrade's 100: it only reads); the pause limit checked at startup is 30 s (half the 60 s
+  documented after V-CB19, the rest for latency and conflict rounds).
+- An uncarried split pair is confirmed in a read-only transaction (10 s timeout) rather than by a second plain read (a second plain read
+  can tear the same way).
 - The bulk upgrade reads the profile (creation anchor) only when the aggregate has split targets; the census never reads it.
 
 ## VERIFY (T082; Couchbase EE 7.6.13 local node of the 0.8.0 gate)
@@ -167,17 +205,20 @@ and `CouchbaseAggregateMaintenanceTests`, the latter on its own scope because th
 | V-CB16 | Census and bulk upgrade on Couchbase (025 KV range scan) | `CouchbaseAggregateMaintenanceTests`: 6 players (2 × v2, 2 × v1, v3 carrying `streak`, v3 clean); `--aggregate-census stats` through `GameServerCommandLine.Parse` + `RunGameServerAsync`; `--upgrade-aggregates stats` passes until `complete` while a `split.badges` and 10 `split.stats` commands run on the same players; census of the three ids after | `census stats: 6 documents; schemaVersion 1=2, 2=2, 3=2; carrying streak=1`; final pass `complete` exit 0; `stats` 3=6 carrying none, `badges` 2, `streak` 5; live writes kept (`[a,b,live]`, xp 11) | **passed** (rerun alone after the assertion fix: exact census before, passes until `complete` exit 0 next to the live commands, exact census after) |
 | V-CB17 | Write-back on Couchbase | `A_touched_old_document_is_written_back_at_the_code_version`: raw v1 `stats`, `split.stats_noop` | stored v3, rev + 1, state unchanged | **passed** |
 | V-CB18 | No performance change for unsplit commands | `tools/local/start-hosts.ps1 -Count 2` + LoadTest `burst` as gate G9 / G28, analytics on SSD | p50/p95/p99 within the G9 numbers (6.1 / 9.3 / 11.2 ms) ± noise | **passed** (3 runs, `start-hosts.ps1 -Count 2`, analytics on `%TEMP%`): run 1 burst commands p50 / p95 / p99 **5.9 / 9.1 / 12.7 ms**, 9 000 OK, verify 20 / 20; run 2 collapsed (p95 14.5 s, client saturated, KV `Add` timeouts at 2.5 s with 12 retries in the host logs, a Couchbase-side stall right after the 1 h integration suite dropped its scopes, as in G28 run 1); run 3 **6.0 / 9.2 / 10.7 ms**, 9 001 OK, verify 20 / 20 — within G9 (6.1 / 9.3 / 11.2) and G28 (6.0 / 9.4 / 11.7) |
-| V-CB19 | Range-scan lifetime under a slow upgrade pass | opt-in `GAMESERVER_PERF=1` `CouchbaseScanPauseTests`: 120 000 keys (~117 per vbucket), the 025 key scan paused after 1 000 keys for 90 s, then for 330 s (a page of the upgrade pauses the scan `PageSize / MaxDocumentsPerSecond` s) | a paused scan either continues or fails loudly (never ends early) | **measured**: 90 s → 120 000 / 120 000 keys, completed; 330 s → `UnambiguousTimeoutException` (`RangeScanContinue` timed out after the 75 s KV timeout) after 51 200 keys — loud, the upgrade prints `stopped, the store failed` exit 1; rule documented: `PageSize / MaxDocumentsPerSecond` ≤ 60 s (defaults 5 s) |
+| V-CB19 | Range-scan lifetime under a slow upgrade pass | opt-in `GAMESERVER_PERF=1` `CouchbaseScanPauseTests`: 120 000 keys (~117 per vbucket), the 025 key scan paused after 1 000 keys for 90 s, then for 330 s (a page of the upgrade pauses the scan `PageSize / MaxDocumentsPerSecond` s) | a paused scan either continues or fails loudly (never ends early) | **measured**: 90 s → 120 000 / 120 000 keys, completed; 330 s → `UnambiguousTimeoutException` (`RangeScanContinue` timed out after the 75 s KV timeout) after 51 200 keys — loud, the upgrade prints `stopped, the store failed` (exit 1 then; exit 5 since review r1 m2); rule documented: `PageSize / MaxDocumentsPerSecond` ≤ 60 s (defaults 5 s), since review r1 m1 checked at startup at ≤ 30 s for both rates |
+| V-CB24 | No read shows a split target's default during a torn commit (review r1 M1) | `CouchbaseSplitConsistentReadTests` (own scope): 60 players with `profile` and `stats` v2; 8 reader loops (`ReadAvailableAsync` / `ReadAllAvailableAsync`) while `--upgrade-aggregates stats` passes run until exit 0 | every read shows `badges` `[a,b]` and `streak` best 9; final pass exit 0; badges stored | **passed** (2026-12-06, EE 7.6.13, alone): 1 094 715 reads during 2 passes (exit 3 wrote 180 documents, exit 0 wrote nothing), 7 read-only transaction attempts = the torn window seen 7 times and resolved; with `CouchbaseAggregateEvolutionTests` 4 / 4 passed |
 
 ## Known limitations and follow-ups
 
 - A page of the bulk upgrade holds the KV range scan open for up to `PageSize / MaxDocumentsPerSecond` seconds (defaults 500 / 100 = 5 s).
   Measured (V-CB19): a scan paused 90 s continues; paused 330 s it fails (`RangeScanContinue` timed out after the 75 s KV timeout) and
-  the pass stops with exit 1 (rerun continues). Keep `PageSize / MaxDocumentsPerSecond` at or below 60 s (PCR §17, environments §6.2); not
-  validated at startup (owner decision whether to refuse larger ratios).
+  the pass stops with exit 5 (rerun continues). Startup refuses `PageSize / rate` above 30 s for the upgrade and the census (review r1 m1).
 - On Couchbase a stored state's member order can differ from the in-memory store's for the same write (seen on a materialized target:
   `{"best":4,"current":4}`); readers deserialize by name, golden files are in-memory only.
 - Removing `SplitFrom` before the census is clean loses un-materialized split states (configuration error; the census is the gate).
 - A source document plus its carried entries counts against the 64 KiB budget; run `--upgrade-aggregates <source>` early after a split.
-- A snapshot can show a target's default at rev 0 for one response when it interleaves with a prune (FG-031 class); the SDK replaces it.
+- In a game with a split, a read of a player whose source is past the split without an entry and whose target is absent (the target's
+  default) pays one read-only transaction per read until the target is stored (`--upgrade-aggregates <source>` materializes it); no cost
+  without a split or when nothing is uncarried (review r1 M1).
+- The SIGTERM path of the host modes is not unit-tested (signalling the test process is unsafe); Ctrl+C / cancellation is.
 - Section alias, chained splits, aggregate merge: not built.

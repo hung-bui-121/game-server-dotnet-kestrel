@@ -2887,12 +2887,17 @@ with `SplitFrom`. Contract: PCR platform §6 (rules, metrics, removal rule) and 
 4. Count what is left: `<host> --aggregate-census progress` prints
    `census progress: 1200 documents; schemaVersion 1=40, 2=1160; carrying none; unreadable 0`. Rewrite the rest without waiting
    for players: `<host> --upgrade-aggregates progress` (rate `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond`, default
-   100/s; safe next to live traffic; skips players being purged). Both run as separate processes on the deployment's flavor and
-   configuration, like `--provision` (docs/guides/environments-and-local-run.md §6.2).
+   100/s; safe next to live traffic; skips players being purged). The census is paced too (`MaxCensusDocumentsPerSecond`, default
+   1000/s). A page may keep the store's key scan paused `PageSize / rate` seconds; the host refuses to start when that passes 30 s for
+   either rate. Both run as separate processes on the deployment's flavor and configuration, like `--provision`
+   (docs/guides/environments-and-local-run.md §6.2), and stop cleanly on Ctrl+C or SIGTERM (a Kubernetes Job).
 5. Remove the upgrader from version v only when a census shows no document at v. **When the count is final**: the scan reads what
    the store has persisted (Couchbase: the on-disk snapshot), so run the census, or the upgrade pass whose last line says
    `upgrade: complete`, after every server runs the new code and the store has written its queue to disk (a few minutes after the
-   last old server stopped). The upgrade says `complete` only after a pass that wrote nothing; run it again until it does.
+   last old server stopped). The upgrade says `complete` only after a pass that wrote nothing; run it again until it does. Exit
+   codes: 0 complete (census: done); 3 the pass wrote documents, run it again (a loop `until exit 0` keeps going); 4 the pass wrote
+   nothing but left documents unreadable, in conflict or skipped (fix or wait, then run again); 5 the store failed; 6 interrupted
+   (Ctrl+C or SIGTERM); 1 invalid configuration or an unknown id. Every pass is safe to repeat.
 
 ### 20.2 Split an aggregate
 
@@ -2987,7 +2992,11 @@ This example is compiled and run as written in `tests/SampleGame.Tests/GuideAggr
 - **Every reader shows the target from the first login.** While `guide` has no document, snapshot, login, queries (own player and
   others), the GM player view, a command's `Get` and a replay all show its split state at rev 0, read from `progress` in the same
   store call; the section is a normal section and the first write of `guide` is a normal update (base rev 0 → 1). No client fallback,
-  no copy in the source section.
+  no copy in the source section. A read never shows the default of a `guide` that has data, even while a commit storing it becomes
+  visible document by document on Couchbase: when `guide` is absent and `progress` (at v2) carries no entry for it, the read checks
+  the pair again in a read-only transaction. That check costs one extra read-only transaction per read of a player whose `guide` is
+  absent with its default state (new players, players who had nothing to move) until `guide` is stored; a game without a split pays
+  nothing.
 - **Nothing is lost or read twice.** Once `progress` is written at v2 (it no longer holds `guideSeen`) while `guide` is still absent,
   the moved state is **carried** in the `progress` document (envelope field `splits`) until `guide` is stored; a command touching
   `progress` stores the absent targets by write-back and drops their entries. A stored `guide` never looks at `progress` again.
@@ -2997,13 +3006,24 @@ This example is compiled and run as written in `tests/SampleGame.Tests/GuideAggr
 - **Commands need no change.** A command on the target touches only the target; a command on the source touches only the source.
   `ICommandContext.Presence(id)` says whether the aggregate exists, its rev and whether its state came from the split.
 
-The rollout: deploy the code (the deploy rule of 20.1 holds for the source's new version); count with
+**Deploy rule for a split.** No instance of the code before the split may serve once any instance with the `SplitFrom` serves: ship
+the first release with the split by **recreate** (stop every old instance, then start the new ones) or **blue/green** (switch all
+traffic at once), not by a rolling deploy, and never roll back to the code before the split once the new one has served (roll
+forward). Why: a new instance stores `guide` (a command that touches only `guide`) while `progress` is still at v1; an old instance then
+changes `guideSeen` inside `progress` v1; every reader from then on reads the stored `guide` only, so that change is lost silently.
+`WriteBackUpgrades=false` does not help: storing `guide` there is the handler's write, not a write-back.
+
+The rollout: deploy the code (the deploy rule above, and the one of 20.1 for the source's new version); count with
 `--aggregate-census progress,guide` (`carrying guide=…` is the number of `progress` documents still carrying the part); complete
 the split with `<host> --upgrade-aggregates progress` — it stores every absent `guide` that has data, writes `progress` at v2 without
 entries and skips players being purged. `--upgrade-aggregates guide` upgrades only stored `guide` documents: absent ones are found
 only from their source, and the line printed says so. **Removal rule:** remove `SplitFrom` and the source's upgrader from v1 only
 when a census (timed as in 20.1) shows no `progress` document at v1 and `carrying none` for `guide`; removing them earlier reads every
-un-stored split state as the default — data lost by configuration, and nothing at startup can see it.
+un-stored split state as the default — data lost by configuration, and nothing at startup can see it. A source document that still
+carries an entry for a target whose `SplitFrom` was removed is never rewritten without it: a command writing that source fails
+`AGGREGATE_UNREADABLE` (`split_failed` on the removed target, one log line, nothing committed), a write-back of it is skipped
+(`aggregate_upgrade_writes_skipped_total{reason="split_failed"}`) and the bulk upgrade counts it `skipped` (exit 4). Fix: declare the
+`SplitFrom` again, run `--upgrade-aggregates progress` until the census shows `carrying none`, then remove it.
 
 **Old clients.** A client built before the split reads the moved fields from the source section and does not know the new section.
 There is no section alias: raise the minimum client version (`gm.ops_gate_min_client_version`, PCR platform §15) when the new
