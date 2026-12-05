@@ -39,6 +39,9 @@ internal sealed class AggregateUpgradePacer
     public async Task WaitAsync(int documents, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(documents, 1);
+
+        // r3 close review m2: a run behind its schedule (documents slower than 1 / rate) never reaches the delay, which alone saw the token.
+        cancellationToken.ThrowIfCancellationRequested();
         var now = _clock.UtcNow;
         if (_started < 0)
         {

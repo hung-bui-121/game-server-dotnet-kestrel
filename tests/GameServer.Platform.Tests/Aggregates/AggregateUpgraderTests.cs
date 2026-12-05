@@ -217,6 +217,55 @@ public sealed class AggregateUpgraderTests
         waits.ShouldBe([TimeSpan.FromMilliseconds(250)]);
     }
 
+    /// <summary>
+    /// r3 close review m2: with transactions slower than 1 / rate the pacer never waits, so the token was seen only between pages. A
+    /// cancellation during a document's (slow) commit now stops the pass before the next document of the same page; the transaction in
+    /// flight completes (never torn), the other documents stay as they were, and the runner reports exit 6 for the cancellation.
+    /// </summary>
+    [Fact]
+    public async Task A_cancellation_inside_a_page_stops_before_the_next_document_and_tears_no_transaction()
+    {
+        using var split = SplitDocs.Open(file: false);
+        split.Harness.Options.Aggregates.Maintenance.PageSize = 10;
+        var players = new[] { Me, Old, Carrying };
+        foreach (var player in players)
+        {
+            await ProfileAsync(split, player);
+            await split.PutAsync(SplitProbe.Stats, SplitDocs.Doc(2, 6, SplitDocs.StatsV2()), player);
+        }
+
+        split.Store.Faults.OnlyWhenWritingCollection = "pa_stats";
+        split.Store.Faults.CommitDelay = TimeSpan.FromMilliseconds(200);
+        split.Store.Faults.Enqueue(StoreFault.DelayCommit);
+        using var cancellation = new CancellationTokenSource();
+
+        // The pacer never delays (the schedule is behind): only the per-document check can see the token.
+        var upgrade = Upgrader(split).RunAsync(Stats(split), cancellation.Token);
+        await cancellation.CancelAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => upgrade);
+        var upgraded = players.Where(p => split.Peek(SplitProbe.Stats, p)!["schemaVersion"]!.GetValue<int>() == 3).ToArray();
+        var done = upgraded.ShouldHaveSingleItem("the document in flight committed; the next one was never started");
+        split.Peek(SplitProbe.Badges, done).ShouldNotBeNull("its transaction committed whole: the source and its targets");
+        split.Peek(SplitProbe.Streak, done).ShouldNotBeNull();
+        foreach (var player in players.Where(p => p != done))
+        {
+            split.Peek(SplitProbe.Stats, player)!["schemaVersion"]!.GetValue<int>().ShouldBe(2);
+            split.Peek(SplitProbe.Badges, player).ShouldBeNull();
+        }
+    }
+
+    [Fact]
+    public async Task The_pacer_sees_a_cancelled_token_even_when_no_wait_is_due()
+    {
+        var clock = new GameServer.Platform.Testing.FakeClock();
+        var pacer = new AggregateUpgradePacer(clock, 1, (_, _) => Task.CompletedTask);
+        await pacer.WaitAsync(CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(30));
+
+        await Should.ThrowAsync<OperationCanceledException>(() => pacer.WaitAsync(new CancellationToken(canceled: true)));
+    }
+
     [Fact]
     public async Task The_census_reads_each_page_only_when_its_documents_are_due()
     {

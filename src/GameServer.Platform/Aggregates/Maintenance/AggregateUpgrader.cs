@@ -62,6 +62,8 @@ internal sealed class AggregateUpgrader(
                     continue;
                 }
 
+                // r3 close review m2: Ctrl+C / SIGTERM stops the pass here, between two documents' transactions, also inside a page.
+                cancellationToken.ThrowIfCancellationRequested();
                 await pacer.WaitAsync(cancellationToken);
                 Add(result, aggregate, await UpgradeAsync(aggregate, document.Key.Key));
             }
