@@ -330,21 +330,37 @@ Checkpoint 7: commit `docs(identity): take-over, counterparty, adapter outbox, d
 
 ## Phase 8 — Release and verify
 
-- [ ] T080 Full verification: `--no-incremental` Release build 0 warnings; full suite in-memory and File; T003/T004 goldens unchanged
+- [x] T080 Full verification: `--no-incremental` Release build 0 warnings; full suite in-memory and File; T003/T004 goldens unchanged
   except the intended T032 key; totals vs T002 recorded. Done when: numbers under the task. Effort S.
-- [ ] T081 **[CB]** Couchbase VERIFY rows: V-CB30 login ↔ take-over write conflict on B's profile (T046 scenario 1 on Couchbase), V-CB31 parallel
+  — At 620c7ba (improve-r3 401c716 merged): --no-incremental Release build 0 warnings / 0 errors. Full suite 4445 tests: in-memory 4283
+  passed / 162 skipped / 0 failed; File 4283 / 162 / 0 (T002: 4250, 4088 / 162; +195 tests, same skips). Goldens green in both runs:
+  CommandReceiptGoldenTests, IapReceiptGoldenTests, LoginGoldenTests (a)/(b) unchanged, (c) differs only by the T032 anchor key read.
+- [x] T081 **[CB]** Couchbase VERIFY rows: V-CB30 login ↔ take-over write conflict on B's profile (T046 scenario 1 on Couchbase), V-CB31 parallel
   take-overs, V-CB32 adapter carrier picked by the sweeper, V-CB33 take-over transaction (4 documents) commit + replay, V-CB34 provider returning login
   with the anchor key in one bundle read. Done when: each row PASS with date, or listed for the round gate. Effort M.
-- [ ] T082 zh-pvp checklist re-read (read only) at the game's then-current commit: every file:line of spec "zh-pvp upgrade items" still
+  — 2026-12-06, local EE 7.6.13, serial: CouchbaseLinkTakeOverTests 8/8 pass (V-CB30..V-CB34); full project 205 tests, 198 passed / 5
+  skipped / 2 failed — SampleHostFlavorTests Dev + Beta (key ring master key k1, pre-existing: same failure on improve-r3 e9a6654 with the
+  class alone; release-notes Known limitations)
+- [x] T082 zh-pvp checklist re-read (read only) at the game's then-current commit: every file:line of spec "zh-pvp upgrade items" still
   exists as written, corrections applied to `release-notes-draft.md`. Done when: commit sha of the game recorded. Effort S.
-- [ ] T083 `specs/028-identity/release-notes-draft.md` in the format of `specs/024-iap-grant-resolver/release-notes-draft.md`: header
+  — Game HEAD ba381cc (unchanged since the spec), read with git show only. Every cited file exists. Corrections applied in
+  release-notes-draft.md: item 1 route mappings GameModule.cs:181-184 (spec :178-180); item 2 route declarations ZhPvpRoutes.cs:90-94,
+  templates :40-41, All list :123; item 5 proto :273-306 (section comment :270); item 9 LoginPause :284-311 (spec :286-310). Confirmed as
+  written: markers LinkTakeOverWriter :23 / :220, CloudSummaryReader :19 and :56-62, AccountLinkMapping :21, GameModule DI :134-136,
+  AccountLinkHandlers :14 / :50, GameModuleDefinition :64-65, GameErrors :111-125 / :213-215, PersonaInitHandler :34-44 marker :41,
+  GhostOwnerIdentity :21, docs/pcr/game.md lines, docs/KNOWN_LIMITATIONS.md:111 (empty-name row), FRICTION_LOG FG-047 :849, FG-054 :947,
+  FG-064 :1059.
+- [x] T083 `specs/028-identity/release-notes-draft.md` in the format of `specs/024-iap-grant-resolver/release-notes-draft.md`: header
   (status, fixed FG-047 a/b/d/e/f/g/h/i/j/k, FG-064 c, FG-054, FG-041 closed by D-L), "Unchanged", "Implementation" (commits per phase),
   sections per feature, "Breaking changes" (028/BC-1..6 with migration), "zh-pvp migration checklist — after the `v0.8.1` tag" (spec items
   1–13), "Decisions taken without the owner ([DEFAULT])", "Verification" (totals, VERIFY table V-CB30–V-CB34), "Known limitations and follow-ups"
   (counterparty not leased, B's pending giver event after purge, FG-041 future slice). Done when: file complete; every BC and default of
   the spec appears once. Effort M. Depends T080–T082.
-- [ ] T084 Round bookkeeping: `AgentMemories/features/improve-r3/00_summary.md` slice map row 028 → done with commits; input for the round
+  — specs/028-identity/release-notes-draft.md (027 format; BC-1..BC-7, zh-pvp items 1-13 re-read at ba381cc, VERIFY table, Known
+  limitations)
+- [x] T084 Round bookkeeping: `AgentMemories/features/improve-r3/00_summary.md` slice map row 028 → done with commits; input for the round
   note `docs/releases/v0.8.1.md` (combined checklist) handed to the round-close task. Done when: summary updated. Effort S.
+  — 00_summary.md row 028 (code done, awaiting review); v0.8.1.md 028 section proposed in the draft's hand-off (not edited here)
 
 ## Dependency summary
 
