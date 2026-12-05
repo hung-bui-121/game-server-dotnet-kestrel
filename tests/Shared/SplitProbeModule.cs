@@ -7,14 +7,15 @@ using GameServer.Queries;
 
 namespace GameServer.Tests.Shared;
 
-// Slice 026 split fixture (tasks T003): aggregate `stats` (code v3) lost `badges` and `streak` at its 2→3 upgrader; both are split
-// targets of `stats` v2. Business half only (Core types): the web tests add routes and wire mappers around SplitProbe.Describe().
+// Slice 026 split fixture (tasks T003, T012): aggregate `stats` (code v3) lost `badges` and `streak` at its 2→3 upgrader; both are split
+// targets of `stats` v2 (SplitFrom). Business half only (Core types): the web tests add routes and wire mappers around SplitProbe.Describe().
+// Internal: Platform.Tests links this file and is referenced by test projects that link every tests/Shared file too.
 
 /// <summary>
 /// <c>stats</c> at v3. v1 = <c>{level, xp, badges: [string], streakDays}</c>; v2 = <c>{level, xp, badges, streak: {days, best}}</c>; v3 drops
 /// <c>badges</c> and <c>streak</c> (moved to the split targets).
 /// </summary>
-public sealed record SplitStatsState
+internal sealed record SplitStatsState
 {
     public int Level { get; init; }
 
@@ -22,13 +23,13 @@ public sealed record SplitStatsState
 }
 
 /// <summary><c>badges</c> v1, split from <c>stats</c> v2 (<c>items</c> = the v2 <c>badges</c> list).</summary>
-public sealed record SplitBadgesState
+internal sealed record SplitBadgesState
 {
     public List<string> Items { get; init; } = [];
 }
 
 /// <summary><c>streak</c> v2 (<c>{current, best}</c>); v1 = <c>{days, best}</c>, the state the split from <c>stats</c> v2 builds.</summary>
-public sealed record SplitStreakState
+internal sealed record SplitStreakState
 {
     public int Current { get; init; }
 
@@ -36,25 +37,25 @@ public sealed record SplitStreakState
 }
 
 /// <summary>A plain aggregate the read-only command touches (Touches needs at least one id).</summary>
-public sealed record SplitNoteState
+internal sealed record SplitNoteState
 {
     public string Text { get; init; } = string.Empty;
 }
 
-public sealed record SplitStatsRequest(long Xp);
+internal sealed record SplitStatsRequest(long Xp);
 
-public sealed record SplitBadgeRequest(string Badge);
+internal sealed record SplitBadgeRequest(string Badge);
 
-public sealed record SplitBothRequest(long Xp, string Badge);
+internal sealed record SplitBothRequest(long Xp, string Badge);
 
-public sealed record SplitEmpty;
+internal sealed record SplitEmpty;
 
 /// <summary>Query request: the player whose <c>badges</c> are read.</summary>
-public sealed record SplitTargetQuery(string PlayerId);
+internal sealed record SplitTargetQuery(string PlayerId);
 
-public sealed record SplitCountResult(int Badges, int StreakBest);
+internal sealed record SplitCountResult(int Badges, int StreakBest);
 
-public static class SplitProbe
+internal static class SplitProbe
 {
     public const string ModuleName = "test.split_probe";
     public const string Stats = "stats";
@@ -73,10 +74,16 @@ public static class SplitProbe
     public static PlayerAggregateDescriptor<SplitStatsState> StatsDescriptor { get; } =
         new(Stats, 3, clientVisible: true, () => new SplitStatsState(), [new DelegateAggregateUpgrader(1, StatsV1ToV2), new DelegateAggregateUpgrader(2, StatsV2ToV3)]);
 
-    public static PlayerAggregateDescriptor<SplitBadgesState> BadgesDescriptor { get; } = new(Badges, 1, clientVisible: true, () => new SplitBadgesState());
+    public static PlayerAggregateDescriptor<SplitBadgesState> BadgesDescriptor { get; } = new(Badges, 1, clientVisible: true, () => new SplitBadgesState())
+    {
+        SplitFrom = new AggregateSplit(Stats, SourceSchemaVersion, BadgesFromStatsV2),
+    };
 
     public static PlayerAggregateDescriptor<SplitStreakState> StreakDescriptor { get; } =
-        new(Streak, 2, clientVisible: true, () => new SplitStreakState(), [new DelegateAggregateUpgrader(1, StreakV1ToV2)]);
+        new(Streak, 2, clientVisible: true, () => new SplitStreakState(), [new DelegateAggregateUpgrader(1, StreakV1ToV2)])
+        {
+            SplitFrom = new AggregateSplit(Stats, SourceSchemaVersion, StreakFromStatsV2, initialSchemaVersion: 1),
+        };
 
     public static PlayerAggregateDescriptor<SplitNoteState> NoteDescriptor { get; } = new(Note, 1, clientVisible: false, () => new SplitNoteState());
 
@@ -153,7 +160,7 @@ public static class SplitProbe
 }
 
 /// <summary><c>split.stats</c>: touches <c>stats</c> only and adds xp (0 = leaves it unchanged).</summary>
-public sealed class SplitStatsHandler : ICommandHandler<SplitStatsRequest, SplitCountResult>
+internal sealed class SplitStatsHandler : ICommandHandler<SplitStatsRequest, SplitCountResult>
 {
     public static CommandDescriptor Descriptor { get; } = new("split.stats", [SplitProbe.Stats]);
 
@@ -166,7 +173,7 @@ public sealed class SplitStatsHandler : ICommandHandler<SplitStatsRequest, Split
 }
 
 /// <summary><c>split.badges</c>: touches <c>badges</c> only and adds a badge.</summary>
-public sealed class SplitBadgesHandler : ICommandHandler<SplitBadgeRequest, SplitCountResult>
+internal sealed class SplitBadgesHandler : ICommandHandler<SplitBadgeRequest, SplitCountResult>
 {
     public static CommandDescriptor Descriptor { get; } = new("split.badges", [SplitProbe.Badges]);
 
@@ -180,7 +187,7 @@ public sealed class SplitBadgesHandler : ICommandHandler<SplitBadgeRequest, Spli
 }
 
 /// <summary><c>split.badges_read</c>: reads <c>badges</c> (Reads), touches the unrelated <c>split_note</c> without changing it.</summary>
-public sealed class SplitBadgesReadHandler : ICommandHandler<SplitEmpty, SplitCountResult>
+internal sealed class SplitBadgesReadHandler : ICommandHandler<SplitEmpty, SplitCountResult>
 {
     public static CommandDescriptor Descriptor { get; } = new("split.badges_read", [SplitProbe.Note], reads: [SplitProbe.Badges]);
 
@@ -189,7 +196,7 @@ public sealed class SplitBadgesReadHandler : ICommandHandler<SplitEmpty, SplitCo
 }
 
 /// <summary><c>split.both</c>: touches <c>stats</c> and <c>badges</c> and changes both.</summary>
-public sealed class SplitBothHandler : ICommandHandler<SplitBothRequest, SplitCountResult>
+internal sealed class SplitBothHandler : ICommandHandler<SplitBothRequest, SplitCountResult>
 {
     public static CommandDescriptor Descriptor { get; } = new("split.both", [SplitProbe.Stats, SplitProbe.Badges]);
 
@@ -205,7 +212,7 @@ public sealed class SplitBothHandler : ICommandHandler<SplitBothRequest, SplitCo
 }
 
 /// <summary><c>split.stats_noop</c>: touches <c>stats</c> and sets nothing.</summary>
-public sealed class SplitStatsNoopHandler : ICommandHandler<SplitEmpty, SplitCountResult>
+internal sealed class SplitStatsNoopHandler : ICommandHandler<SplitEmpty, SplitCountResult>
 {
     public static CommandDescriptor Descriptor { get; } = new("split.stats_noop", [SplitProbe.Stats]);
 
@@ -214,7 +221,7 @@ public sealed class SplitStatsNoopHandler : ICommandHandler<SplitEmpty, SplitCou
 }
 
 /// <summary><c>split.targets_noop</c>: touches <c>badges</c> and <c>streak</c> and sets nothing.</summary>
-public sealed class SplitTargetsNoopHandler : ICommandHandler<SplitEmpty, SplitCountResult>
+internal sealed class SplitTargetsNoopHandler : ICommandHandler<SplitEmpty, SplitCountResult>
 {
     public static CommandDescriptor Descriptor { get; } = new("split.targets_noop", [SplitProbe.Badges, SplitProbe.Streak]);
 
@@ -226,7 +233,7 @@ public sealed class SplitTargetsNoopHandler : ICommandHandler<SplitEmpty, SplitC
 }
 
 /// <summary><c>split.badges_of</c>: any player's <c>badges</c> (own or another), and its <c>streak</c> best.</summary>
-public sealed class SplitBadgesQueryHandler : IQueryHandler<SplitTargetQuery, SplitCountResult>
+internal sealed class SplitBadgesQueryHandler : IQueryHandler<SplitTargetQuery, SplitCountResult>
 {
     public static QueryDescriptor Descriptor { get; } = new("split.badges_of", [SplitProbe.Badges, SplitProbe.Streak], QueryTarget.AnyPlayer);
 

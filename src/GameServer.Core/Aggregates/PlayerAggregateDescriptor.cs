@@ -82,6 +82,12 @@ public abstract partial class PlayerAggregateDescriptor
     /// </summary>
     public Func<object>? CompactSample { get; init; }
 
+    /// <summary>
+    /// The aggregate this one was split from (slice 026, FG-062); null for an aggregate that was never split out of another. See
+    /// <see cref="AggregateSplit"/> for the read and write rules and when the declaration may be removed.
+    /// </summary>
+    public AggregateSplit? SplitFrom { get; init; }
+
     /// <summary>Collection holding this aggregate: <c>pa_&lt;aggregateId&gt;</c>.</summary>
     public string Collection => CollectionFor(AggregateId);
 

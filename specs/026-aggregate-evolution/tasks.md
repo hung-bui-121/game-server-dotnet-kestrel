@@ -42,21 +42,27 @@ combination (`stats` only, `badges` only, `badges` read-only, `stats` + `badges`
   Done when: Platform.Tests and Platform.Web.Tests build with it; no test uses it yet. Effort S.
   — `tests/Shared/SplitProbeModule.cs` (`SplitProbe.Describe()`, Core types only: `stats` v3, `badges` v1, `streak` v2, `split_note` v1;
   commands `split.stats`, `split.badges`, `split.badges_read`, `split.both`, `split.stats_noop`, `split.targets_noop`; query
-  `split.badges_of`); linked into Platform.Tests explicitly (Platform.Web.Tests links `tests/Shared/*.cs`). The web tests add routes and
+  `split.badges_of`); linked into Platform.Tests explicitly (Platform.Web.Tests links `tests/Shared/*.cs`). Types are `internal` (fixed in the phase 1 commit: the phase 0 commit broke the solution build with CS0436, as Client/Gm/Observability/Couchbase/SampleGame tests link `tests/Shared` and reference Platform.Tests). The web tests add routes and
   wire mappers around it (T025).
 
 Checkpoint 0: commit `test(platform): snapshot read-key pins and split fixture module (026 T002-T003)`.
 
 ## Phase 1 — Core API and startup rules (US1, US3; FR-001..FR-005, FR-050)
 
-- [ ] T010 Core types (FR-001, FR-002): new `src/GameServer.Core/Aggregates/AggregateSplit.cs` (record + XML doc of FR-001);
+- [x] T010 Core types (FR-001, FR-002): new `src/GameServer.Core/Aggregates/AggregateSplit.cs` (record + XML doc of FR-001);
   `PlayerAggregateDescriptor.SplitFrom` init property (`src/GameServer.Core/Aggregates/PlayerAggregateDescriptor.cs:76` style). Done when:
   `tests/GameServer.Platform.Tests/Aggregates/AggregateSplitDeclarationTests.cs` — the property round-trips on the typed descriptor, defaults
   to null, `InitialSchemaVersion` defaults to 1; Core references nothing new (Architecture.Tests green). Effort S.
-- [ ] T011 Presence (FR-050): new `src/GameServer.Core/Commands/AggregatePresence.cs`; default member `ICommandContext.Presence`
+  — `src/GameServer.Core/Aggregates/AggregateSplit.cs` (sealed record with an explicit constructor, parameters camelCase so `new
+  AggregateSplit("progress", sourceSchemaVersion: 3, initialState: …)` compiles; properties as FR-001),
+  `PlayerAggregateDescriptor.SplitFrom`. Tests in `AggregateSplitDeclarationTests` (round trip, null default, `InitialSchemaVersion` 1).
+- [x] T011 Presence (FR-050): new `src/GameServer.Core/Commands/AggregatePresence.cs`; default member `ICommandContext.Presence`
   (`src/GameServer.Core/Commands/ICommandHandler.cs:74-135`) throwing `NotSupportedException`. Done when: a test context implementing only
   the required members gets `NotSupportedException` with the FR-050 text; ConsumerFixture (`tests/ConsumerFixture`) still builds. Effort S.
-- [ ] T012 Startup rules + plan (FR-003..FR-005): `ModuleRegistry.ValidateAggregates` (`src/GameServer.Platform/Registry/
+  — `src/GameServer.Core/Commands/AggregatePresence.cs`; `ICommandContext.Presence` default member throws `NotSupportedException("This
+  command context cannot report aggregate presence.")` — asserted with a context implementing only the required members; ConsumerFixture
+  builds (solution build).
+- [x] T012 Startup rules + plan (FR-003..FR-005): `ModuleRegistry.ValidateAggregates` (`src/GameServer.Platform/Registry/
   ModuleRegistry.cs:228-291`) adds the FR-003/FR-004 lines; new internal `src/GameServer.Platform/Aggregates/AggregateSplits.cs` built after
   validation, `ModuleRegistry.Splits`. `SplitProbeModule` gains its two `SplitFrom` declarations. Done when: `AggregateSplitDeclarationTests`
   covers each line (unknown source, source = target, `SourceSchemaVersion` 0 and = source version, `InitialSchemaVersion` 0 and > target
@@ -64,6 +70,12 @@ Checkpoint 0: commit `test(platform): snapshot read-key pins and split fixture m
   `Fix:` and `(FG-062)`; a valid declaration gives `Splits` target→source and source→[badges, streak] in registration order; a game without
   `SplitFrom` has an empty plan; `StartupValidationTests` (Platform.Web.Tests) gets one host-level case (host does not start, line printed).
   Effort M. Depends on T010, T003.
+  — New partial `Registry/ModuleRegistrySplits.cs` (`ValidateSplits`, called at the end of `ValidateAggregates`; `internal Splits`, reset by
+  `Invalidate`) + internal `Aggregates/AggregateSplits.cs`. One chain = one line, on the downstream declaration (`… is chained: m is itself
+  split from s. Fix: split from the original aggregate; chained splits are not supported (FG-062).`): "target is a source" and "source is a
+  target" are the same chain seen from both ends. `AggregateSplitDeclarationTests` 14 cases;
+  `StartupValidationTests.Split_from_an_unregistered_aggregate_fails`. Platform 977/974/3, Platform.Web 1155/1151/4, Architecture 99/89/10
+  green.
 
 Checkpoint 1: commit `feat(core): aggregate split declaration and presence (026 phase 1)`; Platform, Platform.Web, Architecture tests green.
 

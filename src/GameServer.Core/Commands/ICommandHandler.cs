@@ -99,6 +99,14 @@ public interface ICommandContext
         where TState : class;
 
     /// <summary>
+    /// Whether an aggregate declared in Touches or Reads is stored (slice 026): "never stored" versus "stored with a default-looking state".
+    /// Reflects the read at the start of this attempt (a <see cref="Set{TState}"/> does not change it). An undeclared id throws like
+    /// <see cref="Get{TState}"/>. The default member (a context that cannot report it) throws <see cref="NotSupportedException"/>.
+    /// </summary>
+    AggregatePresence Presence(string aggregateId) =>
+        throw new NotSupportedException("This command context cannot report aggregate presence.");
+
+    /// <summary>
     /// Reserves an insert-only claim marker. Returns false if the marker already exists.
     /// The marker is inserted only if the command commits.
     /// </summary>
