@@ -47,19 +47,40 @@ public sealed class ProvisionedSampleScope : IAsyncLifetime
     /// <summary>One data-only user for the whole run (creating users is slow to propagate).</summary>
     internal async Task<DataOnlyUser> DataOnlyUserAsync() => _dataOnly ??= await DataOnlyUser.CreateAsync(GameId);
 
+    /// <summary>
+    /// Drops <paramref name="collection"/> and waits until the data service no longer serves it: the cluster manager accepts a drop
+    /// before the data service applies the new manifest (2-8 s measured on a local EE 7.6.13 node), and a host started in between
+    /// still finds the collection with its key-value probe.
+    /// </summary>
     public async Task DropCollectionAsync(string collection)
     {
         var cluster = await _admin!.GetClusterAsync();
         var bucket = await cluster.BucketAsync(IntegrationCluster.Bucket);
         await bucket.Collections.DropCollectionAsync(ScopeName, collection);
+        await WaitForCollectionAsync(collection, exists: false);
     }
 
-    /// <summary>Creates a collection the deployment does not declare (a leftover of an earlier version).</summary>
+    /// <summary>Creates a collection the deployment does not declare (a leftover of an earlier version), and waits until it is served.</summary>
     public async Task CreateCollectionAsync(string collection)
     {
         var cluster = await _admin!.GetClusterAsync();
         var bucket = await cluster.BucketAsync(IntegrationCluster.Bucket);
         await bucket.Collections.CreateCollectionAsync(ScopeName, collection, new global::Couchbase.Management.Collections.CreateCollectionSettings());
+        await WaitForCollectionAsync(collection, exists: true);
+    }
+
+    private async Task WaitForCollectionAsync(string collection, bool exists)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        while (await CollectionExistsAsync(collection) != exists)
+        {
+            if (DateTimeOffset.UtcNow > deadline)
+            {
+                throw new TimeoutException($"Collection '{collection}' of scope '{ScopeName}' still {(exists ? "missing" : "served")} after 30 s.");
+            }
+
+            await Task.Delay(250);
+        }
     }
 
     public async Task<bool> CollectionExistsAsync(string collection) =>
