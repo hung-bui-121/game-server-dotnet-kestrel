@@ -189,21 +189,28 @@ Checkpoint 3: commit `feat(analytics): operation and actor in the envelope of co
 
 ## Phase 4 — Omit empty fields (US4, FG-064 b, FR-040..FR-046)
 
-- [ ] T040 Core (FR-040, FR-041): `src/GameServer.Core/Analytics/AnalyticsEvents.cs` — `AnalyticsFieldOmission`, `AnalyticsEventType.Omit`
+- [x] T040 Core (FR-040, FR-041): `src/GameServer.Core/Analytics/AnalyticsEvents.cs` — `AnalyticsFieldOmission`, `AnalyticsEventType.Omit`
   (XML doc with the rule), `public static class AnalyticsFields { public static void Omit(JsonObject fields, AnalyticsFieldOmission omission) }`
   (in place; recursive for `Empty`; array items kept in position). Done when: `tests/GameServer.Platform.Tests/Analytics/AnalyticsFieldsTests.cs`
   covers the US4-1 case, nested arrays of objects, an object that empties to nothing (member dropped), top-level emptied to `{}`,
   numbers 0 / 0.0 / -0 kept, `true` kept, strings `" "` kept, `Null` = only top-level nulls (nested null inside a passed `JsonObject` kept,
   as today); Core references nothing new (`ArchitectureTests`). Effort S.
-- [ ] T041 Apply (FR-042, FR-043, FR-044): `AddAnalyticsEvent` (`AnalyticsEvents.cs:99-116`) calls `AnalyticsFields.Omit(node, type.Omit)`
+  — As written; `AnalyticsFieldsTests` (6 cases) covers the listed shapes; Core references nothing new.
+- [x] T041 Apply (FR-042, FR-043, FR-044): `AddAnalyticsEvent` (`AnalyticsEvents.cs:99-116`) calls `AnalyticsFields.Omit(node, type.Omit)`
   instead of its loop (`:109-113`); `AnalyticsRecordFormatter.WriteFields` (`:82-123`): when `envelope.Type.Omit == Empty` and the fields
   are not already a pruned outbox `JsonObject` (emitted path: `ReceiptId` null), serialize to a node, apply `Omit`, write the node.
   Framework types untouched. Done when: build green; `AnalyticsOutboxTests` (`:43`, `:67`) and the receipt goldens unchanged. Effort S.
   Depends on T040, T030.
-- [ ] T042 Tests (FR-045): `AnalyticsOutboxTests` — an `Empty` type stores the pruned payload (receipt `outbox[].payload.fields`), a
+  — `AddAnalyticsEvent` calls `AnalyticsFields.Omit`. The formatter prunes a copy whenever `envelope.Type.Omit != Null`: outbox events
+  never reach it with `Empty` (the consumer rebuilds their type from the payload, default omission), so no `ReceiptId` test is needed.
+  `AnalyticsOutboxTests` and receipt goldens unchanged.
+- [x] T042 Tests (FR-045): `AnalyticsOutboxTests` — an `Empty` type stores the pruned payload (receipt `outbox[].payload.fields`), a
   `Null` type is byte-identical to the v0.8.0 shape; formatter — emitted `Empty` event pruned; kit — `CommandContextDouble.Outbox` holds
   the pruned payload (`tests/GameServer.Platform.Web.Tests/`, kit test file of `AddAnalyticsEvent` if one exists, else new
   `KitAnalyticsOmitTests.cs`). Done when: green on in-memory and File. Effort S. Depends on T041.
+  — `AnalyticsOutboxTests`: `An_empty_omission_type_stores_the_pruned_fields`, `A_null_omission_type_keeps_empty_strings_false_and_empty_containers`;
+  formatter `An_emitted_event_of_an_empty_omission_type_is_pruned_on_a_copy`; kit case added to `CommandContextDoubleTests`
+  (`The_outbox_holds_the_analytics_fields_pruned_by_the_omission_of_the_event_type`) instead of a new file. Green on in-memory and File.
 
 Checkpoint 4: commit `feat(analytics): per event type omission of empty fields (025, FG-064 b)`.
 

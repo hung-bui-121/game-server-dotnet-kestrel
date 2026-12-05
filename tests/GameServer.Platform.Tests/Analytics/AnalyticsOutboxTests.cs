@@ -74,6 +74,31 @@ public sealed class AnalyticsOutboxTests
         entry["payload"]!["fields"]!.AsObject().Select(p => p.Key).ShouldBe(["b", "a"]);
     }
 
+    /// <summary>Slice 025 FR-042: an <c>Empty</c> type stores the pruned fields; the omission itself is not stored.</summary>
+    [Fact]
+    public async Task An_empty_omission_type_stores_the_pruned_fields()
+    {
+        using var h = new RunnerHarness(null, EmitModule());
+
+        var execution = await h.RunAsync(EmitHandler.Operation, new EmitRequest("test_event", 1, "eventTime", Reject: false, Omit: AnalyticsFieldOmission.Empty, UsFour: true));
+
+        var payload = h.Store.Peek(ReceiptDocument.KeyFor(execution.ReceiptId!))!["outbox"]!.AsArray().Single()!["payload"]!.AsObject();
+        payload["fields"]!.ToJsonString().ShouldBe("""{"e":0,"f":{"h":"x"},"i":[false,{}],"k":true}""");
+        payload.Select(p => p.Key).ShouldBe(["event", "schemaVersion", "timeField", "fields"]);
+    }
+
+    /// <summary>Slice 025 FR-042: the default omission stores the same object unchanged (no top-level null in it; v0.8.0 rule).</summary>
+    [Fact]
+    public async Task A_null_omission_type_keeps_empty_strings_false_and_empty_containers()
+    {
+        using var h = new RunnerHarness(null, EmitModule());
+
+        var execution = await h.RunAsync(EmitHandler.Operation, new EmitRequest("test_event", 1, "eventTime", Reject: false, UsFour: true));
+
+        var fields = h.Store.Peek(ReceiptDocument.KeyFor(execution.ReceiptId!))!["outbox"]!.AsArray().Single()!["payload"]!["fields"]!;
+        fields.ToJsonString().ShouldBe(EmitHandler.UsFourFields);
+    }
+
     [Theory]
     [InlineData("Bad-Name", 1, "eventTime")]
     [InlineData("test_event", 0, "eventTime")]
@@ -107,7 +132,17 @@ public sealed class AnalyticsOutboxTests
     });
 
     /// <param name="Count">Events of this type the command adds (one outbox entry each).</param>
-    public sealed record EmitRequest(string Name, int Version, string TimeField, bool Reject, bool AsJsonObject = false, int Count = 1);
+    /// <param name="Omit">Omission of the type (slice 025).</param>
+    /// <param name="UsFour">Fields = the spec's US4-1 object (slice 025).</param>
+    public sealed record EmitRequest(
+        string Name,
+        int Version,
+        string TimeField,
+        bool Reject,
+        bool AsJsonObject = false,
+        int Count = 1,
+        AnalyticsFieldOmission Omit = AnalyticsFieldOmission.Null,
+        bool UsFour = false);
 
     public sealed record EmitFields(int Level, string? Missing, string Label);
 
@@ -115,16 +150,21 @@ public sealed class AnalyticsOutboxTests
     {
         public const string Operation = "analytics_probe.emit";
 
+        /// <summary>The fields of spec US4-1 (slice 025).</summary>
+        public const string UsFourFields = """{"a":"","b":false,"c":[],"d":{},"e":0,"f":{"g":null,"h":"x"},"i":[false,{"j":""}],"k":true}""";
+
         public static CommandDescriptor Descriptor { get; } = new(Operation, touches: [ProbeAggregates.Probe]);
 
         public ValueTask<CommandOutcome<Unit>> HandleAsync(EmitRequest request, ICommandContext context)
         {
-            object fields = request.AsJsonObject
-                ? new JsonObject { ["b"] = 1, ["gone"] = null, ["a"] = "x" }
-                : new EmitFields(3, null, "gold");
+            object fields = request.UsFour
+                ? JsonNode.Parse(UsFourFields)!
+                : request.AsJsonObject
+                    ? new JsonObject { ["b"] = 1, ["gone"] = null, ["a"] = "x" }
+                    : new EmitFields(3, null, "gold");
             for (var i = 0; i < request.Count; i++)
             {
-                context.AddAnalyticsEvent(new AnalyticsEventType(request.Name, request.Version, request.TimeField), fields);
+                context.AddAnalyticsEvent(new AnalyticsEventType(request.Name, request.Version, request.TimeField) { Omit = request.Omit }, fields);
             }
 
             return ValueTask.FromResult(request.Reject

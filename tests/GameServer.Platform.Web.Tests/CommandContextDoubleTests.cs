@@ -145,6 +145,21 @@ public sealed class CommandContextDoubleTests
             c => c.Attributes.ShouldBe(new Dictionary<string, string> { ["text"] = "new" }));
     }
 
+    /// <summary>Slice 025 T042 (FR-041): the double records the payload the omission of the event type left, as the runner stores it.</summary>
+    [Fact]
+    public void The_outbox_holds_the_analytics_fields_pruned_by_the_omission_of_the_event_type()
+    {
+        var context = Save();
+        var emptyOmission = KitProbeModule.Saved with { Omit = GameServer.Analytics.AnalyticsFieldOmission.Empty };
+        var fields = new { text = string.Empty, flag = false, count = 0, rows = Array.Empty<int>(), nested = new { inner = (string?)null } };
+
+        GameServer.Analytics.AnalyticsOutbox.AddAnalyticsEvent(context, emptyOmission, fields);
+        GameServer.Analytics.AnalyticsOutbox.AddAnalyticsEvent(context, KitProbeModule.Saved, fields);
+
+        context.Outbox[0].Payload!["fields"]!.ToJsonString().ShouldBe("""{"count":0}""");
+        context.Outbox[1].Payload!["fields"]!.ToJsonString().ShouldBe("""{"text":"","flag":false,"count":0,"rows":[],"nested":{}}""");
+    }
+
     /// <summary>Review m7: the runner writes an aggregate only when its final state differs from the loaded one.</summary>
     [Fact]
     public void Setting_the_seeded_state_again_or_changing_it_back_records_no_write()

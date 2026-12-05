@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using GameServer.Analytics;
 using Microsoft.Extensions.Logging;
 
 namespace GameServer.Platform.Analytics;
@@ -95,7 +96,18 @@ public sealed class AnalyticsRecordFormatter(GameServerOptions options, Analytic
 
     private void WriteFields(Utf8JsonWriter writer, AnalyticsEnvelope envelope, string timeUtcField)
     {
-        if (envelope.Fields is JsonObject node)
+        var fields = envelope.Fields;
+        if (envelope.Type.Omit != AnalyticsFieldOmission.Null)
+        {
+            // Emitted events of a type that omits empty fields (slice 025 FR-043): pruned on a copy, never the caller's object.
+            // Outbox events arrive pruned already: the consumer rebuilds their type from the payload, with the default omission.
+            var copy = JsonSerializer.SerializeToNode(fields, fields.GetType(), FieldOptions) as JsonObject
+                ?? throw new ArgumentException($"Fields of analytics event '{envelope.Type.Name}' must serialize to a JSON object.", nameof(envelope));
+            AnalyticsFields.Omit(copy, envelope.Type.Omit);
+            fields = copy;
+        }
+
+        if (fields is JsonObject node)
         {
             foreach (var (name, value) in node)
             {
@@ -112,7 +124,7 @@ public sealed class AnalyticsRecordFormatter(GameServerOptions options, Analytic
         }
 
         // Typed fields (login): serialized once, then copied property by property without building a JSON tree.
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(envelope.Fields, envelope.Fields.GetType(), FieldOptions);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(fields, fields.GetType(), FieldOptions);
         var reader = new Utf8JsonReader(bytes);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
         {

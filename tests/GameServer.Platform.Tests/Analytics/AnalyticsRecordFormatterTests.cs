@@ -148,6 +148,21 @@ public sealed class AnalyticsRecordFormatterTests
         _errors.Count.ShouldBe(2, "one Error per event type");
     }
 
+    /// <summary>Slice 025 FR-043: an emitted event of an <c>Empty</c> type is pruned in the line; the caller's object is untouched.</summary>
+    [Fact]
+    public void An_emitted_event_of_an_empty_omission_type_is_pruned_on_a_copy()
+    {
+        var type = Login with { Omit = AnalyticsFieldOmission.Empty };
+        var fields = new JsonObject { ["source"] = "login", ["provider"] = "", ["isNewUser"] = false, ["detail"] = new JsonObject { ["x"] = "" }, ["n"] = 0 };
+
+        var fromNode = Text(Formatter().Format(new AnalyticsEnvelope(type, "e", "p", Utc("2026-10-30T14:05:09.123Z"), null, fields)));
+        var fromType = Text(Formatter().Format(new AnalyticsEnvelope(type, "e", "p", Utc("2026-10-30T14:05:09.123Z"), null, new LoginLike("login", "", false))));
+
+        fromNode.ShouldEndWith("\"utcOffset\":\"+07:00\",\"source\":\"login\",\"n\":0}");
+        fromType.ShouldEndWith("\"utcOffset\":\"+07:00\",\"source\":\"login\"}");
+        fields.Count.ShouldBe(5, "the caller's fields are not modified");
+    }
+
     [Fact]
     public void Payment_event_ids_are_stable_per_entry_and_commit_time()
     {
