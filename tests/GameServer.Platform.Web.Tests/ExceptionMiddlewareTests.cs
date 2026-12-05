@@ -15,12 +15,15 @@ namespace GameServer.Platform.Web.Tests;
 
 /// <summary>
 /// Slice 016 T036 (FR-026, research R5 "Middleware", Planning note 7): a reported read failure gets its typed envelope from the
-/// error middleware but no second log line; any other 5xx code is still logged once.
+/// error middleware but no second log line; any other 5xx code is still logged once. Slice 028 T050 (FR-081): a failure asking for a new
+/// request id gains <c>retry=new_request</c> merged with its own details.
 /// </summary>
 public sealed class ExceptionMiddlewareTests
 {
     private static readonly RouteDeclaration Marked = RouteDeclaration.Post("test.marked", "/api/v1/test/marked", SecurityProfile.Player);
     private static readonly RouteDeclaration Unmarked = RouteDeclaration.Post("test.unmarked", "/api/v1/test/unmarked", SecurityProfile.Player);
+    private static readonly RouteDeclaration NewRequest = RouteDeclaration.Post("test.new_request", "/api/v1/test/new-request", SecurityProfile.Player);
+    private static readonly RouteDeclaration NewRequestBare = RouteDeclaration.Post("test.new_request_bare", "/api/v1/test/new-request-bare", SecurityProfile.Player);
 
     private static readonly string MiddlewareCategory = typeof(ExceptionMiddleware).FullName!;
 
@@ -56,14 +59,35 @@ public sealed class ExceptionMiddlewareTests
         line.Message.ShouldBe("Request failed with AGGREGATE_UNREADABLE: not a reported read failure");
     }
 
+    [Fact]
+    public async Task A_new_request_id_failure_merges_retry_new_request_into_its_details_and_others_stay_as_they_are()
+    {
+        await using var host = await StartAsync();
+
+        var withDetails = await (await host.PlayerClient("p1").PostAsync(NewRequest.Template, null)).ReadErrorAsync();
+        var bare = await (await host.PlayerClient("p1").PostAsync(NewRequestBare.Template, null)).ReadErrorAsync();
+        var other = await (await host.PlayerClient("p1").PostAsync(Marked.Template, null)).ReadErrorAsync();
+
+        withDetails.Details.ShouldBe(new Dictionary<string, string> { ["provider"] = "pgs", [ErrorDetails.Retry] = ErrorDetails.RetryNewRequest });
+        bare.Details.ShouldBe(new Dictionary<string, string> { [ErrorDetails.Retry] = ErrorDetails.RetryNewRequest });
+        other.Details.ShouldBe(new Dictionary<string, string> { ["aggregate"] = "wallet" });
+    }
+
     private static Task<TestHost> StartAsync() =>
         SampleTestHost.StartAsync(
-            modules: SampleTestHost.WithRoutes(Marked, Unmarked),
+            modules: SampleTestHost.WithRoutes(Marked, Unmarked, NewRequest, NewRequestBare),
             beforeUseGameServer: app =>
             {
                 app.MapDeclared(Marked, (Func<IResult>)(() =>
                     throw new AggregateReadFailure("wallet", "p1", AggregateReadFailureReason.VersionAhead, string.Empty, 3, 2).ToException())).AsPlayerEndpoint();
                 app.MapDeclared(Unmarked, (Func<IResult>)(() =>
                     throw new GameServerException(CoreErrorCodes.AggregateUnreadable, "not a reported read failure"))).AsPlayerEndpoint();
+                app.MapDeclared(NewRequest, (Func<IResult>)(() => throw new GameServerException(CoreErrorCodes.BadRequest)
+                {
+                    Details = new Dictionary<string, string> { ["provider"] = "pgs" },
+                    RetryWithNewRequestId = true,
+                })).AsPlayerEndpoint();
+                app.MapDeclared(NewRequestBare, (Func<IResult>)(() =>
+                    throw new GameServerException(CoreErrorCodes.BadRequest) { RetryWithNewRequestId = true })).AsPlayerEndpoint();
             });
 }

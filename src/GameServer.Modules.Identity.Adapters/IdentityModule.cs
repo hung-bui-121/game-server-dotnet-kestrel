@@ -332,7 +332,7 @@ public sealed partial class IdentityModule
         catch (GameServerException ex) when (ex.Code == IdentityErrors.IdentityProofInvalid)
         {
             limits.Failed(clientIp);
-            throw;
+            throw ProofFailures.RetryWithNewRequestId(ex);
         }
     }
 

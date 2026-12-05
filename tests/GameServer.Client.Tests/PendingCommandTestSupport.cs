@@ -46,15 +46,24 @@ internal sealed class FakeTransport : IHttpTransport
             ServerTimeUtcMs = serverTimeUtcMs,
         }.ToByteArray());
 
-    public static TransportResponse Envelope(int status, string code, bool retryable, int codeNumber = 12, int retryAfterMs = 0) =>
-        new(status, GameServerClient.ProtobufContentType, new SdkCore.ErrorEnvelope
+    public static TransportResponse Envelope(
+        int status, string code, bool retryable, int codeNumber = 12, int retryAfterMs = 0, IReadOnlyDictionary<string, string>? details = null)
+    {
+        var envelope = new SdkCore.ErrorEnvelope
         {
             Code = code,
             CodeNumber = codeNumber,
             Message = code,
             Retryable = retryable,
             RetryAfterMs = retryAfterMs,
-        }.ToByteArray());
+        };
+        foreach (var (key, value) in details ?? new Dictionary<string, string>())
+        {
+            envelope.Details[key] = value;
+        }
+
+        return new(status, GameServerClient.ProtobufContentType, envelope.ToByteArray());
+    }
 
     public static TransportResponse Time(long serverTimeUtcMs) =>
         new(200, GameServerClient.ProtobufContentType, new SdkCore.TimeResponse { ServerTimeUtcMs = serverTimeUtcMs }.ToByteArray());

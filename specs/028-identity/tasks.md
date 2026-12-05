@@ -243,18 +243,33 @@ Checkpoint 4: commit `feat(identity): link conflict ticket, summary query and id
 
 ## Phase 5 — Errors and Unity SDK (US7; FR-080..FR-085) — T050–T052 may run in parallel with phase 4
 
-- [ ] T050 Core `ErrorDetails` constants and `GameServerException.RetryWithNewRequestId`; `ExceptionMiddleware` merges `retry=new_request`;
+- [x] T050 Core `ErrorDetails` constants and `GameServerException.RetryWithNewRequestId`; `ExceptionMiddleware` merges `retry=new_request`;
   identity sets it on `IDENTITY_PROOF_INVALID` of link and provider login. Done when: `ErrorContractTests` / `ExceptionMiddlewareTests` —
   details merged with existing ones, absent otherwise; command responses unchanged; identity tests assert the detail. Effort S.
-- [ ] T051 SDK rules (FR-080, FR-082): `Notify` early return on `subject=target`; `GameServerError.RetryWithNewRequest`; retry loop never
+  — Core ErrorDetails (subject/target, retry/new_request) + GameServerException.RetryWithNewRequestId; ExceptionMiddleware merges
+  retry=new_request into the exception's details (absent otherwise; command responses untouched); identity rethrows IDENTITY_PROOF_INVALID
+  of identity.link and provider login with the flag (ProofFailures). ExceptionMiddlewareTests + ProviderIdentityTests assert it;
+  PROVIDER_UNAVAILABLE has no retry detail.
+- [x] T051 SDK rules (FR-080, FR-082): `Notify` early return on `subject=target`; `GameServerError.RetryWithNewRequest`; retry loop never
   resends it; `IsFinalAnswer` true for it. Done when: `tests/GameServer.Client.Tests` — `ACCOUNT_DELETED` + `subject=target` on a command
   route keeps the session and raises nothing; same without the detail clears as before; `retry=new_request` after a `COMMIT_UNKNOWN_RETRY`
   attempt → no resend, pending entry removed; old behaviour for every other code unchanged. Effort M.
-- [ ] T052 SDK pins and package hygiene: `SdkPublicApiTests` updated for every new member, `.meta` files (`UnityPackageMetaTests`), C# 9 /
+  — SDK: Notify returns false first on subject=target (no session clear, no event, every route); GameServerError.RetryWithNewRequest; the
+  retry loop never resends it (even a retryable code); IsFinalAnswer true for it even after an earlier attempt that may have committed
+  (EarlierAttemptMayHaveCommitted stays true on the error). ErrorDetailsClientTests 8 green; old behaviour pinned by the existing pending
+  / client tests.
+- [x] T052 SDK pins and package hygiene: `SdkPublicApiTests` updated for every new member, `.meta` files (`UnityPackageMetaTests`), C# 9 /
   netstandard2.1 build of the package sources. Done when: those tests green. Effort S. Depends T051 (and T053 for the final pin).
-- [ ] T053 SDK API (FR-085): `GetLinkConflictAsync`, `TakeOverLinkAsync`, `LinkConflicts.TicketOf`, three code constants with the
+  — SdkPublicApiTests: baseline untouched (no removal), new test The_slice_028_additions_are_public pins the 11 added members line by
+  line; LinkConflicts.cs.meta added (UnityPackageMetaTests green); package sources build as C# 9 / netstandard2.1 (sdk/GameServer.Client,
+  0 warnings).
+- [x] T053 SDK API (FR-085): `GetLinkConflictAsync`, `TakeOverLinkAsync`, `LinkConflicts.TicketOf`, three code constants with the
   committed / retryable notes of `ErrorCodes`. Done when: `ProviderClientTests` — conflict → ticket → summary → take-over against the test
   host; take-over resent after a dropped response replays; pins updated. Effort M. Depends T040, T044, T045.
+  — GetLinkConflictAsync -> QueryResult<LinkConflictResult> (deviation: QueryResult wrapper so business codes reach the game, as
+  SendQueryAsync), TakeOverLinkAsync(ticket, requestId?, ct) -> CommandResult<TakeOverLinkResult>, LinkConflicts.TicketOf / TicketDetail,
+  ErrorCodes.LinkNotConflicted / LinkHolderSuspended / LinkHolderPurging (business, not committed). ProviderClientTests: conflict ->
+  ticket -> summary -> take-over against the test host, first answer dropped -> resend with the same X-Request-Id replays.
 
 Checkpoint 5: commit `feat(sdk): link conflict and take-over calls, subject/retry details (028 T050-T053)`.
 

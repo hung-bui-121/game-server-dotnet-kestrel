@@ -48,7 +48,7 @@ public sealed class ProviderLoginService(
         {
             limits.Failed(clientIp);
             metrics.Login("bad_credentials");
-            throw;
+            throw ProofFailures.RetryWithNewRequestId(ex);
         }
 
         var key = new DocumentKey(IdentityCollections.Identities, identity.MappingKey);

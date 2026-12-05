@@ -1,4 +1,5 @@
 using System.Net;
+using GameServer.Errors;
 using GameServer.Modules.Identity;
 using GameServer.Modules.Identity.Protocol.V1;
 using GameServer.Platform.Persistence;
@@ -133,13 +134,16 @@ public sealed class ProviderIdentityTests : IAsyncLifetime
 
         var invalid = await LinkAsync(_a.BearerClient(guest.SessionToken), new ProviderCredential { PlayGames = new PlayGames { ServerAuthCode = "forged" } });
         invalid.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        (await invalid.ReadErrorAsync()).Code.ShouldBe("IDENTITY_PROOF_INVALID");
+        var rejected = await invalid.ReadErrorAsync();
+        rejected.Code.ShouldBe("IDENTITY_PROOF_INVALID");
+        rejected.Details.ShouldBe(new Dictionary<string, string> { [ErrorDetails.Retry] = ErrorDetails.RetryNewRequest }); // slice 028 FR-082
 
         var outage = await LinkAsync(_a.BearerClient(guest.SessionToken), new ProviderCredential { PlayGames = new PlayGames { ServerAuthCode = FakeIdentityAdapter.UnavailableCode } });
         outage.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
         var error = await outage.ReadErrorAsync();
         error.Code.ShouldBe("PROVIDER_UNAVAILABLE");
         error.Retryable.ShouldBeTrue();
+        error.Details.ContainsKey(ErrorDetails.Retry).ShouldBeFalse();
 
         var missing = await LinkAsync(_a.BearerClient(guest.SessionToken), new ProviderCredential());
         missing.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
@@ -281,7 +285,9 @@ public sealed class ProviderIdentityTests : IAsyncLifetime
         await using var host = await SampleTestHost.StartAsync(settings: s => s["Identity:FailedLoginPerIpPerMinute"] = "2");
         for (var i = 0; i < 2; i++)
         {
-            (await ProviderLoginAsync(host.Client(), new ProviderCredential { PlayGames = new PlayGames { ServerAuthCode = "forged" } })).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            var refused = await ProviderLoginAsync(host.Client(), new ProviderCredential { PlayGames = new PlayGames { ServerAuthCode = "forged" } });
+            refused.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            (await refused.ReadErrorAsync()).Details[ErrorDetails.Retry].ShouldBe(ErrorDetails.RetryNewRequest, "slice 028 FR-082");
         }
 
         var limited = await ProviderLoginAsync(host.Client(), Pgs(NewPgsId()));

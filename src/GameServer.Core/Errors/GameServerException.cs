@@ -24,6 +24,12 @@ public sealed class GameServerException : Exception
     public IReadOnlyDictionary<string, string>? Details { get; init; }
 
     /// <summary>
+    /// Nothing was committed and the same request id can never succeed (for example a rejected one-time provider proof): the error
+    /// envelope gains <c>retry=new_request</c> (<see cref="ErrorDetails.Retry"/>), merged with <see cref="Details"/> (slice 028 FR-081).
+    /// </summary>
+    public bool RetryWithNewRequestId { get; init; }
+
+    /// <summary>
     /// Field errors of an invalid JSON body (JSON path → messages), written as the Problem Details member <c>errors</c> of a
     /// GM endpoint; ignored by the Protobuf error envelope. Messages must be safe to show (API-04).
     /// </summary>
