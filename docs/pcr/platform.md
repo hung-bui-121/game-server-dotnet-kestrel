@@ -2628,5 +2628,7 @@ caller" với "player thứ ba"). Cùng luật collection như `ClaimAsync`, hai
 - 028/BC-3: `OutboxDelivery.PlayerId` là player của entry khi entry nêu player (consumer outbox tự viết đọc nó là "player mà entry
   nói tới"); command không có counterparty không đổi.
 - 028/BC-5: `OutboxEntry`, `AccountLoginWrite` thêm member (hình record), constructor `CommandDescriptor` thêm tham số tuỳ chọn: biên
-  dịch lại (tương thích source). `ICommandContext` thêm member mặc định; store tự viết không đổi.
+  dịch lại (tương thích source). `ICommandContext` thêm member mặc định; store tự viết không đổi. `LoginCompletion` (identity adapters):
+  constructor thêm tham số `DefaultDisplayNames` (DI dựng: không đổi gì; tự `new` thì lỗi compile — lấy từ DI hoặc truyền vào),
+  `CompleteAsync` thêm tham số tuỳ chọn cuối `bool verifyMapping = false` (binary: biên dịch lại) (review r1 m4).
 - 028/BC-7: record analytics của entry có `playerId` riêng không có `actorId` (mục 27).
