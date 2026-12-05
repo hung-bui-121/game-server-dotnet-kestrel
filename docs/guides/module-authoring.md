@@ -229,11 +229,14 @@ public static class TemplateConfigRules
   vẫn start). `ConfigCatalogs` = `ConfigCatalogDeclaration.Of<T>(build, files…)`; file của catalog là bắt buộc trừ khi module
   khai nó `Optional`; file `Optional` vắng thì catalog **vẫn được build**: build tự quyết catalog rỗng (`c.Config.HasFile(file)`
   false → catalog rỗng). Build ném hoặc trả null → một dòng lỗi, host không start (không bao giờ lazy).
-- Luật viết bằng `ConfigJson` (`RequiredString`, `RequiredInteger`, `OptionalInteger`, `TryGetObject`, `TryGetArray`,
+- Luật viết bằng `ConfigJson` (`RequiredString`, `RequiredInteger`, `OptionalInteger`, `OptionalBoolean`, `TryGetObject`, `TryGetArray`,
   `RequireObject`, `PathOf`) để câu chữ giống mọi module (`'maxPoints' is missing`, `… must be an integer of at least 1, found
   "5"`); báo qua `context.Problems.Error/Warning(ConfigLocation…, problem, fix)`, **không ném** (luật ném → một dòng "rule threw").
   "Số nguyên JSON" là `TryGetInt64` (`1.0`, `1e3`, `"5"` là lỗi). Luật đọc lỏng file của module khác (ví dụ
-  `ResourceReferences.Read(context)` cho `resources.json`) chỉ so với row hợp lệ.
+  `ResourceReferences.Read(context)` cho `resources.json`) chỉ so với row hợp lệ. Dòng **cấp** resource (grant, reward) gọi
+  `CheckLine(line, "quantity", at, problems, capAtMaxQuantity, fix, unknownFix, retiredFix)` với `retiredFix` (slice 027: resource
+  `"retired": true` → `resource '{id}' is retired in resources.json. Fix: {retiredFix}.`); dòng giá / debit bỏ trống `retiredFix`
+  (debit một resource retired vẫn hợp lệ). `IsRetired(resource)` cho luật tự viết (ví dụ grant khởi đầu của `account.json`).
 - Thứ tự tham số của `ConfigJson`: element JSON, tên property, vị trí, `problems`, rồi `out value` (của `TryGetObject`/
   `TryGetArray`), `fix` luôn cuối và tuỳ chọn (viết `fix: "…"`; bỏ trống → `set '{property}' to {type}`). Câu chữ:
   `'{property}' is missing`, `'{property}' is null`, `'{property}' must be {type}, found {kind}`. Vị trí:

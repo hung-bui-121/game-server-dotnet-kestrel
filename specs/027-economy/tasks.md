@@ -235,23 +235,43 @@ Checkpoint 5: commit `feat(sample): hidden gold counter, clamped trophies, retir
 
 ## Phase 6 — Docs (FR-055) — may run in parallel with phase 5 after checkpoint 4
 
-- [ ] T060 PCR economy (`docs/pcr/economy.md`): header (framework version line), aggregate table (hidden members, null when empty),
+- [x] T060 PCR economy (`docs/pcr/economy.md`): header (framework version line), aggregate table (hidden members, null when empty),
   `resources.json` schema with `clientVisible` / `ledger` / `retired`, operations table (`GrantUpTo`, `DebitUpTo`, `EconomyChange`,
   `BalanceOf` / `QuantityOf`, debit-above-cap, placement + normalization), error table 11006, config lines table (3 new lines), GM section
   (labels, adjust rules), section table (Hidden column: `HiddenBalances` / `HiddenItems`), lifecycle of a retired resource, lifetime-counter
   recipe, "Breaking (slice 027)" list. Done when: every FR-0xx of the spec that changes economy behaviour is findable in the PCR (checklist
   under this task). Effort M.
-- [ ] T061 PCR iap (retired rows: rule line FR-040, resolver output FR-041, parked FR-042, self-granting FR-044); PCR sample-game (FR-050
+  — `docs/pcr/economy.md` (Vietnamese, as the page): header (v0.8.0 + 025 + 027, module 0.3.0), aggregate table + hidden-member
+  paragraph, flags table, operations table (`GrantUpTo`, `DebitUpTo`, `Balance`, `Debit` without cap check, `Fits` retired),
+  `EconomyChange`, placement/normalization, counter recipe, retired lifecycle, ledger line, 11006, 3 config lines +
+  `ResourceReferences.IsRetired` / `retiredFix` / `ConfigJson.OptionalBoolean`, GM labels and adjust rules, cheat, section table
+  (Hidden column), initializer note, ledger table, "Breaking (slice 027)". Checklist: FR-001..005 ✓ (flags, rule lines, no
+  cross-flag rule, IsRetired/CheckLine, 0.3.0); FR-010..018 ✓; FR-020..024 ✓; FR-030..035 ✓; FR-040..044 → PCR iap (T061);
+  FR-045, FR-046 ✓; FR-050..052 → PCR sample-game (T061).
+- [x] T061 PCR iap (retired rows: rule line FR-040, resolver output FR-041, parked FR-042, self-granting FR-044); PCR sample-game (FR-050
   config and battle behaviour); module-authoring l. 234 (`CheckLine` `retiredFix`). Done when: the three pages updated. Effort S.
-- [ ] T062 Consumer guide new §18 "Economy resources: hidden, unledgered, retired, clamped" (`docs/guides/consumer-guide.md`, after §17):
+  — PCR iap: header, rule line (FR-040), resolver output problem (FR-041), parked retired entry + Warning text (FR-042), `iap.json`
+  path parks (FR-043), self-granting `RESOURCE_RETIRED` (FR-044), reporter list. PCR sample-game: battle behaviour, `trophies` and
+  retired rule lines, sample config rows, account line. module-authoring (§ config rules, l. 232-238): `OptionalBoolean`,
+  `CheckLine(… retiredFix)`, `IsRetired`.
+- [x] T062 Consumer guide new §18 "Economy resources: hidden, unledgered, retired, clamped" (`docs/guides/consumer-guide.md`, after §17):
   flags table, counter recipe (zh-pvp shape: classification in game code + `GrantUpTo` on a `ledger: false` row), `DebitUpTo` for
   penalties vs `Debit` for prices, retire lifecycle, reading hidden balances (`BalanceOf`), kit test recipe; §11 bump checklist line for
   027; example code compiled as a test (`tests/SampleGame.Tests/ConsumerGuideEconomyExampleTests.cs`, 023 T046 pattern). Done when: the
   example test is green and the snippet in the guide equals the compiled one (existing doc-snippet check if any, else reviewed). Effort M.
-- [ ] T063 Doc sweep: `README.md`, `templates/module/README.md`, `docs/html/*.html`, `docs/pcr/platform.md` — grep `resources.json`,
+  — Deviation: the section is **§19** (025 already added §18 "Stores and analytics for jobs"; if 026 also adds a §19, round close
+  renumbers). §19.1-19.6 (flags, reading, counter recipe, penalties vs prices, retire lifecycle, kit test); §9 error table row
+  `RESOURCE_RETIRED`; §11 bump line for 027. `tests/SampleGame.Tests/ConsumerGuideEconomyExampleTests.cs`: the §19.3 class compiled
+  verbatim (`GuideGameCash`), the §19.6 test compiled with the sample's handler/module names (checked equal line by line otherwise),
+  + full-counter case; 2 green. The §19.4 `DebitUpTo` fragment is illustrative (reviewed, not compiled).
+- [x] T063 Doc sweep: `README.md`, `templates/module/README.md`, `docs/html/*.html`, `docs/pcr/platform.md` — grep `resources.json`,
   `maxQuantity`, `EconomyOperations`, `Balances`; update any statement that says "every balance goes to the client", "every change writes a
   ledger record" or "the floor/cap applies to debits". Done when: grep results listed under this task, each changed or marked "still true".
   Effort S.
+  — Grep results: `README.md`, `templates/module/README.md`: no hit. `docs/html/01-gioi-thieu.html:606`, `02-them-command.html:1127`
+  (quoted `maxQuantity` rule line): still true. `docs/pcr/platform.md:1519` (game rule on `resources.json`), `:1651` (015 BC-1),
+  `:1696` (ledger entries per receipt), `:1702` (sample initializer grant): still true. Extra: `docs/guides/analytics.md:11`, `:117`
+  said every resource change has a ledger record / the sum equals the balance → now name `"ledger": false` resources as the exception.
 
 Checkpoint 6: commit `docs(economy): resource flags, clamped operations, retired lifecycle (027 T060-T063)`.
 

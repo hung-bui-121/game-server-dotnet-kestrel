@@ -8,7 +8,7 @@ breaking change). Vận hành (volume, shipper, tzdata, rollback, re-drive): `do
 | `event` | Ý nghĩa | Độ tin cậy | Khoá dedupe |
 | --- | --- | --- | --- |
 | `payment` | một purchase được store xác minh **và** server đã cấp quà | **ít nhất một lần**: không bao giờ mất, có thể có bản sao | `transactionID` |
-| `ledger` | một thay đổi số dư resource (grant hoặc debit) đã commit: mua bằng tiền ảo, phần thưởng, IAP, quà khởi đầu, GM chỉnh, cheat ở dev. Thay collection `ledger` của database trước slice 019 | **ít nhất một lần**, như payment | `eventId` |
+| `ledger` | một thay đổi số dư resource (grant hoặc debit) đã commit, trừ resource `"ledger": false` (slice 027): mua bằng tiền ảo, phần thưởng, IAP, quà khởi đầu, GM chỉnh, cheat ở dev. Thay collection `ledger` của database trước slice 019 | **ít nhất một lần**, như payment | `eventId` |
 | `login` | `source = login`: login cấp session mới (guest, Google Play Games, Game Center, switch đã xác nhận). `source = resume`: player quay lại bằng session đã lưu, request đầu tiên của ngày local trên một server instance | **best effort**: hiếm khi mất (quá tải, lỗi đĩa, crash) — server đếm số bị mất | `eventId` (hiếm khi cần) |
 | `dev_command` | (slice 021) một command cheat (profile Dev) đã commit: ở local/dev, và ở beta/uat khi vận hành bật `GameServer:Staging:AllowCheatModule`. Audit cho QA/vận hành, **không** phải dữ liệu kinh doanh: loại khỏi mọi chỉ số | **ít nhất một lần**, như payment | `eventId` |
 
@@ -115,7 +115,8 @@ Một record cho mỗi thay đổi số dư của một resource; một lệnh c
 
 Dedupe theo `eventId` (bản sao của một record giống nhau ở mọi field, trừ có thể `userID` sau purge, như payment). Tổng `delta`
 theo `userID` + `resource` (sau dedupe) = số dư hiện tại của player, trừ thay đổi từ trước slice 019 (nằm ở collection `ledger`
-cũ của database, nếu deployment đã chạy bản cũ).
+cũ của database, nếu deployment đã chạy bản cũ). Từ slice 027 resource có `"ledger": false` trong `resources.json` (ví dụ bộ đếm trọn
+đời `gold_earned` của sample) **không có record nào**: không đối soát được nó từ file này, và resource đó không xuất hiện ở đây.
 
 Từ slice 025 `actorId` (và `operation`) là field chung của envelope; dòng `ledger` có cùng các key và giá trị như trước, thêm
 `operation`, `schemaVersion` vẫn 1.

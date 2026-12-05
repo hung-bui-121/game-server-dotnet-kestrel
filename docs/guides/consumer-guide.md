@@ -777,6 +777,7 @@ answered `ACCOUNT_DELETED` because a previous call committed it) is not covered.
 | `PURCHASE_PARKED` (iap, slice 023) | 200 (business) | no | **yes** (paid and kept in section `iap`: acknowledge, section 17) |
 | `PRODUCT_NOT_CONFIGURED` (iap, slice 023) | 200 (business) | no | no (do not acknowledge) |
 | `ALREADY_GRANTED` (economy; iap purchase) | 200 (business) | no | no (an earlier claim was kept: acknowledge an IAP purchase; iap: `details.granted_to`) |
+| `RESOURCE_RETIRED` (economy, slice 027) | 200 (business) | no | no (a grant of a retired resource; section 19.5) |
 | `PURCHASE_ACCOUNT_MISMATCH` (iap, slice 023, `Iap:AccountBinding=IfPresent`) | 200 (business) | no | no (do not acknowledge) |
 | `AGGREGATE_VERSION_AHEAD`, `AGGREGATE_UNREADABLE` | 503, 500 | yes, no | no (refused before the handler) |
 | `AGGREGATE_TOO_LARGE`, `COMMAND_OUTPUT_TOO_LARGE` | 200 (business) | no | no |
@@ -1171,6 +1172,11 @@ client.Sections.SectionsReset += reset => readModel.Reload();   // reset.Removed
    `EconomyAnalytics.Fields` / `DevCommandAnalytics.Fields` use the shorter signatures and tests read `actorId` / `operation`
    from the line, not the receipt payload (BC-4); `RetainLocalDays` now cleans every instance of the game, so give each
    deployment its own analytics directory (BC-5). See §18.
+   Economy resources (slice 027, release note `specs/027-economy/release-notes-draft.md`): a `clientVisible: false` resource is
+   read through `BalanceOf` / `QuantityOf` / `EconomyOperations.Balance`, not `Balances[id]` / `Items[id]` (BC-1); write wallet and
+   inventory only through `EconomyOperations` (BC-2); move a game-kept lifetime counter into `resources.json` with `"ledger": false`
+   and `GrantUpTo`; `RESOURCE_RETIRED` (11006) is a new business code; tests that pin `economy.resource_options` labels or expect a
+   debit above a lowered cap to fail change. See §19.
 8. Build Debug and Release (0 warnings) and run the full game test suite; run the host once with `run-local`.
 9. Remove the workarounds the release notes list as removable (code, `FRAMEWORK-GAP` markers, friction-log entries).
 10. Commit the gitlink, the copied files, the regenerated client files, the GM document, the docs and the removed workarounds
@@ -2713,3 +2719,118 @@ public static readonly AnalyticsEventType RewardClaimed = new("reward_claimed", 
 - Keep the directory on SSD or a block volume: every batch with an at-least-once record (payment, ledger, dev_command, game
   events) is fsynced before the command's inline ack; on HDD that is 20–300 ms per batch, enough to push deliveries past
   `DeliveryTimeoutMs`.
+
+## 19. Economy resources: hidden, unledgered, retired, clamped (slice 027, v0.8.1)
+
+PCR economy is the reference (schema, operations, lines); this section is what a game does with it.
+
+### 19.1 Resource flags
+
+Three optional booleans on a `resources.json` row; an absent flag keeps today's meaning, every combination is valid:
+
+| Flag | Default | `false` / `true` means |
+| --- | --- | --- |
+| `clientVisible` | `true` | `false`: the balance is kept in `WalletState.HiddenBalances` / `InventoryState.HiddenItems` and never reaches the client (no section, `updates`, replay, login or snapshot carries it); the server, GM and the player's own queries read it |
+| `ledger` | `true` | `false`: no `ledger` analytics record for this resource from any write (game commands, GM, cheat, IAP, initializers); GM audits stay |
+| `retired` | `false` | `true`: every grant answers `RESOURCE_RETIRED` (11006, HTTP 200, not retryable); debits and reads work |
+
+```json
+{"id": "CASH_EARNED", "kind": "currency", "maxQuantity": 1000000000000000, "displayName": "Cash earned", "clientVisible": false, "ledger": false}
+```
+
+A value that is not a JSON boolean (`null` included) stops the host with `'{flag}' must be a boolean, found {kind}`. Flipping
+`clientVisible` on live data needs no migration: the key moves to its member at the next economy write of that aggregate, without a
+balance change or a ledger record. Accounts that hold no hidden resource store and send exactly the `v0.8.0` bytes.
+
+### 19.2 Reading a balance
+
+Read through the economy, never through the dictionaries: `EconomyOperations.Balance(context, resources, id)` in a handler,
+`wallet.BalanceOf(id)` / `inventory.QuantityOf(id)` on a state you already hold (both members added). `Balances["CASH_EARNED"]` of
+a hidden resource is absent (027/BC-1). Write only through `EconomyOperations`: every write normalizes the aggregate (027/BC-2), a
+direct `context.Set` of `wallet` / `inventory` does not.
+
+### 19.3 A lifetime counter
+
+A counter is an ordinary resource of the **same kind** as what it counts (same aggregate, no extra Touch) with `"ledger": false`,
+`"clientVisible": false` when the client must not see it, and a large `maxQuantity`. What counts is game code: call `GrantUpTo` on
+the counter right after the grant it counts, in the same command. `GrantUpTo` clamps at the cap (a full counter stops counting, it
+never rejects the command) and writes nothing when it applies 0.
+
+```csharp
+/// <summary>Grants cash a battle earned and counts it into the lifetime counter CASH_EARNED (hidden, unledgered).</summary>
+public static class GameCash
+{
+    public const string Cash = "CASH";
+    public const string CashEarned = "CASH_EARNED";
+
+    public static ErrorCode? GrantEarned(ICommandContext context, ResourceCatalog resources, long amount, LedgerSource source)
+    {
+        if (EconomyOperations.Grant(context, resources, Cash, amount, source) is { } error)
+        {
+            return error;
+        }
+
+        // Counted right after the grant it counts, clamped at the counter's cap; "ledger": false, so no ledger record.
+        return EconomyOperations.GrantUpTo(context, resources, CashEarned, amount, source).Error;
+    }
+
+    public static long Earned(ICommandContext context, ResourceCatalog resources) => EconomyOperations.Balance(context, resources, CashEarned);
+}
+```
+
+A game that kept such a counter in its own aggregate (and its own "earned" ledger) moves it into `resources.json` and drops the
+aggregate; reset dev data at the bump.
+
+### 19.4 Penalties and prices
+
+| Need | Call | At a balance below the amount |
+| --- | --- | --- |
+| a price (the player must have it) | `EconomyOperations.Debit` | `INSUFFICIENT_FUNDS`, nothing written |
+| a penalty (take what is there) | `EconomyOperations.DebitUpTo` | takes the balance; at 0 writes nothing, no ledger record |
+| a reward that must not fail at the cap | `EconomyOperations.GrantUpTo` | grants up to `maxQuantity` |
+
+`GrantUpTo` / `DebitUpTo` return `EconomyChange(Error, Applied, BalanceAfter)`: `Error` is `INVALID_QUANTITY`, `UNKNOWN_ITEM` or
+(grant) `RESOURCE_RETIRED`, with nothing written. The floor is 0 for every resource. A debit is never refused for being above
+`maxQuantity`: after you lower a cap, players above it can still spend.
+
+```csharp
+var lost = EconomyOperations.DebitUpTo(context, resources, "TROPHY", 20, new LedgerSource("battle"));
+if (lost.Error is { } error)
+{
+    return CommandOutcome<BattleResult>.Reject(error);
+}
+```
+
+### 19.5 Retiring a resource
+
+1. Set `"retired": true`. Grants stop (`RESOURCE_RETIRED`; show "no longer available" if a client action can reach one). Startup
+   refuses config that grants it: `iap.json` grants and the sample's rewards report `resource '{id}' is retired in resources.json`;
+   give your own grant rules `ResourceReferences.CheckLine(…, retiredFix: "…")` (prices pass nothing: a debit is fine). An account
+   initializer must not grant it (account creation would fail).
+2. Convert or remove the balances players still hold: a game command (`Debit` / `DebitUpTo`, then grant the replacement) or GM
+   `economy.adjust` with a negative delta (a positive one answers `RESOURCE_RETIRED`). Nothing removes balances automatically.
+3. Delete the row. A stray balance found later: re-add the row retired, then debit it.
+
+A parked IAP purchase that grants a retired resource is kept (one Warning per delivery): un-retire to deliver it, or refund and
+`iap.discard_parked` (PCR iap). A self-granting resolver gets `RESOURCE_RETIRED` from `EconomyOperations` and may `Reject` with it.
+
+### 19.6 Testing with the kit
+
+`CommandContextDouble` uses the real economy: seed the aggregates, run the code, read `Written<WalletState>` (both members) and the
+outbox (`ledger` records only for ledgered resources).
+
+```csharp
+[Fact]
+public void Earned_cash_is_counted_hidden_and_unledgered()
+{
+    var context = CommandContextDouble.Create(BattleEndHandler.Operation, new EconomyModule(), new GameModule())
+        .Seed(EconomyAggregates.Wallet, new WalletState());
+
+    GameCash.GrantEarned(context, Resources, 50, new LedgerSource("battle")).ShouldBeNull();
+
+    var wallet = context.Written<WalletState>(EconomyAggregates.Wallet)!;
+    wallet.Balances["CASH"].ShouldBe(50);
+    wallet.HiddenBalances!["CASH_EARNED"].ShouldBe(50); // never sent to the client
+    context.Outbox.Count(e => e.Payload!["event"]!.GetValue<string>() == "ledger").ShouldBe(1); // CASH only
+}
+```
