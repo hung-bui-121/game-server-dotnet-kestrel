@@ -288,19 +288,27 @@ Checkpoint 6: commit `docs: store touch, key scan and analytics envelope (025)`.
 
 ## Phase 7 — Release and verify
 
-- [ ] T070 `specs/025-store-analytics/release-notes-draft.md` (format of `specs/024-iap-grant-resolver/release-notes-draft.md`): status,
+- [x] T070 `specs/025-store-analytics/release-notes-draft.md` (format of `specs/024-iap-grant-resolver/release-notes-draft.md`): status,
   Fixed (FG-060, FG-061, FG-064 a/b/d; FG-064 c → 028, e → document only), Unchanged list, Implementation (commit table, deviations),
   per-area sections, Breaking changes table (025/BC-1..BC-5 with "how it surfaces" and fix), zh-pvp upgrade checklist (spec section,
   re-read read-only against `deadgate-server` — record its HEAD; every step names a game file:line), Decisions taken without the owner
   (spec defaults), Verification (T071 totals), VERIFY table (V-CB10..V-CB12, below), Known limitations (scan cost, non-durable touch,
   emitted events without operation until 028, lock files kept, prefix ambiguity). Done when: every BC has a row and a fix; every
   checklist step names a game file; the draft is the input of `docs/releases/v0.8.1.md` at the round close. Effort S.
-- [ ] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests.
+  — Written: status, Fixed / Unchanged, commit table and deviations, per-area sections, BC-1..BC-5 with fixes, zh-pvp checklist
+  re-read at `deadgate-server` `ba381cc` (HEAD 2026-12-05; corrections marked), owner defaults, Verification, VERIFY, limitations.
+- [x] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests.
   Done when: totals recorded here (baseline T001 + new tests, 0 failed, same skips + the new Couchbase / perf opt-in skips). Effort S.
-- [ ] T072 **Gate items** V-CB10..V-CB12 (T014, T026) on Couchbase EE 7.6.x if available, else "not run" with the reason; they then
+  — At `d3c2b8b`: build 0 warnings / 0 errors; in-memory 3 936 / 3 783 passed / 153 skipped / 0 failed; File 3 936 / 3 783 / 153 / 0
+  (baseline 3 860 / 3 727 / 133: +56 run everywhere, +20 Couchbase skips); script Architecture.Tests 99 / 99. The first run had 6
+  Couchbase scan cases failing without Couchbase instead of skipping; fixed in `d3c2b8b`.
+- [x] T072 **Gate items** V-CB10..V-CB12 (T014, T026) on Couchbase EE 7.6.x if available, else "not run" with the reason; they then
   join the round gate in `docs/releases/v0.8.1.md`. Done when: each row has a result or the reason. Effort M.
+  — EE 7.6.13 local node 2026-12-05: V-CB10 passed (T014), V-CB11 passed (~120 000 keys/s, first key 1–2 ms), V-CB12 passed;
+  Touch + Conformance + KeyScan 53 / 53 (T026). Release notes VERIFY table filled.
 - [ ] T073 tech-lead review on the slice range; fix; re-review until APPROVE. Done when: review sections appended here with every finding
   fixed or owner-deferred. Effort M.
+  — Not done in the implementing session: the review is the orchestrator's next pipeline step (tech-lead-reviewer on `60006b6..HEAD`).
 
 ### VERIFY rows (for the draft)
 
