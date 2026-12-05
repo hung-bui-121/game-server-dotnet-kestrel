@@ -286,8 +286,8 @@ public abstract class StoreConformanceTests
     private static string ScanPrefix() => "s-" + Guid.NewGuid().ToString("N") + "::";
 
     /// <summary>
-    /// Inserts documents a key scan must see. Couchbase overrides it with persisted writes: its scan reads the vbuckets' on-disk
-    /// snapshots, so a write the server has not persisted yet may be missing from a pass (documented contract).
+    /// Inserts documents a key scan must see. Couchbase overrides it to wait until a scan shows the writes: its scan reads the
+    /// vbuckets' on-disk snapshots, so a write the server has not persisted yet may be missing from a pass (documented contract).
     /// </summary>
     protected virtual async Task InsertKeysAsync(IEnumerable<string> keys)
     {
@@ -298,7 +298,7 @@ public abstract class StoreConformanceTests
         }
     }
 
-    /// <summary>Removes a document a key scan must no longer see (Couchbase: a persisted removal, as <see cref="InsertKeysAsync"/>).</summary>
+    /// <summary>Removes a document a key scan must no longer see (Couchbase: waits until a scan no longer shows it, as <see cref="InsertKeysAsync"/>).</summary>
     protected virtual Task RemoveKeyAsync(string key) => ((IKeyValueStore)Store).RemoveAsync(new DocumentKey(Docs, key), CancellationToken.None);
 
     private async Task<List<string>> ScanAsync(string prefix, CancellationToken cancellationToken = default)

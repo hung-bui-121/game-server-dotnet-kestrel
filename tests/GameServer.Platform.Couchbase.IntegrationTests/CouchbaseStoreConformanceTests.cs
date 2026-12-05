@@ -20,11 +20,19 @@ public sealed class CouchbaseStoreConformanceTests(CouchbaseFixture fixture) : S
     /// <summary>
     /// Slice 025: KV range scans read the vbuckets' on-disk snapshots (measured on EE 7.6.13: right after a 100 000-document burst a
     /// pass saw 56 % of them), so the scan cases write through <see cref="CouchbaseScanWrites"/>, which waits until the snapshot holds
-    /// the writes.
+    /// the writes. Both helpers run before the case touches <see cref="Store"/>, so they skip without Couchbase themselves.
     /// </summary>
-    protected override Task InsertKeysAsync(IEnumerable<string> keys) => CouchbaseScanWrites.InsertVisibleAsync(fixture, Docs, keys);
+    protected override Task InsertKeysAsync(IEnumerable<string> keys)
+    {
+        fixture.RequireCouchbase();
+        return CouchbaseScanWrites.InsertVisibleAsync(fixture, Docs, keys);
+    }
 
-    protected override Task RemoveKeyAsync(string key) => CouchbaseScanWrites.RemoveVisibleAsync(fixture, Docs, key);
+    protected override Task RemoveKeyAsync(string key)
+    {
+        fixture.RequireCouchbase();
+        return CouchbaseScanWrites.RemoveVisibleAsync(fixture, Docs, key);
+    }
 
     /// <summary>
     /// Slice 019 review r1 M4: a reference query on a collection the scope does not have (N1QL 12003 "keyspace not found") is the
