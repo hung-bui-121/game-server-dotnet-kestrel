@@ -24,20 +24,30 @@ public sealed class AnalyticsFileSinkTests : IDisposable
     private string Dir => Path.Combine(_temp.Path, "analytics");
 
     private AnalyticsFileSink Sink(
-        string instanceId = "inst-1", int? retainDays = null, bool active = true, string? directory = null, CapturingLoggerFactory? logs = null) =>
+        string instanceId = "inst-1",
+        int? retainDays = null,
+        bool active = true,
+        string? directory = null,
+        CapturingLoggerFactory? logs = null,
+        string game = "g",
+        string environment = "e") =>
         new(
             directory ?? Dir,
-            "g",
+            game,
+            environment,
             instanceId,
             active,
             retainDays,
             _clock,
             logs?.CreateLogger<AnalyticsFileSink>() ?? NullLogger<AnalyticsFileSink>.Instance);
 
-    private async Task<AnalyticsFileSink> StartedAsync(string instanceId = "inst-1", int? retainDays = null, CapturingLoggerFactory? logs = null)
+    /// <summary>A started sink whose start retention pass (background, review r1 m1) has finished.</summary>
+    private async Task<AnalyticsFileSink> StartedAsync(
+        string instanceId = "inst-1", int? retainDays = null, CapturingLoggerFactory? logs = null, string game = "g", string environment = "e")
     {
-        var sink = Sink(instanceId, retainDays, logs: logs);
+        var sink = Sink(instanceId, retainDays, logs: logs, game: game, environment: environment);
         await sink.StartingAsync(CancellationToken.None);
+        await sink.RetentionPass;
         return sink;
     }
 
@@ -223,6 +233,7 @@ public sealed class AnalyticsFileSinkTests : IDisposable
         // Day change: the pass runs again, over both instances.
         _clock.Set(new DateTimeOffset(2026, 11, 3, 0, 0, 0, TimeSpan.Zero));
         await WriteAsync(sink, Record("login", 1));
+        await sink.RetentionPass;
         System.IO.File.Exists(File("login", "20261027")).ShouldBeFalse();
         System.IO.File.Exists(File("login", "20261027", "inst-2")).ShouldBeFalse();
         System.IO.File.Exists(Path.Combine(Dir, "other-inst-1-login-20261020.jsonl")).ShouldBeTrue();
@@ -254,6 +265,7 @@ public sealed class AnalyticsFileSinkTests : IDisposable
         };
 
         await sink.StartingAsync(CancellationToken.None);
+        await sink.RetentionPass;
         sink.Dispose();
 
         System.IO.File.Exists(undeletable).ShouldBeTrue();
@@ -309,5 +321,148 @@ public sealed class AnalyticsFileSinkTests : IDisposable
             [("g-inst-1-ledger-20261030.jsonl", true), ("g-inst-1-login-20261030.jsonl", false)]);
         Parsed(File("ledger", "20261030")).ShouldBe([2]);
         Parsed(File("login", "20261030")).ShouldBe([1, 3]);
+    }
+
+    /// <summary>
+    /// 025 review r1 M1: beta and uat of one game share a directory. The marker of the other deployment stops the pass (one Error
+    /// naming the rule); once that marker is gone for good, the next pass deletes.
+    /// </summary>
+    [Fact]
+    public async Task Retention_is_skipped_while_the_directory_holds_the_marker_of_another_deployment()
+    {
+        Directory.CreateDirectory(Dir);
+        var old = File("ledger", "20261020", "inst-2");
+        await System.IO.File.WriteAllTextAsync(old, "{}\n");
+        var foreign = Path.Combine(Dir, ".g.uat.deployment");
+        await System.IO.File.WriteAllTextAsync(foreign, "gameId=g\nenvironmentId=uat\n");
+
+        var logs = new CapturingLoggerFactory();
+        using var sink = await StartedAsync(retainDays: 3, logs: logs);
+
+        sink.DeploymentMarkerFile.ShouldBe(".g.e.deployment");
+        ObservedHost.ReadShared(Path.Combine(Dir, ".g.e.deployment")).ShouldBe("gameId=g\nenvironmentId=e\n");
+        System.IO.File.Exists(old).ShouldBeTrue();
+        var error = logs.Lines.Where(l => l.Level == LogLevel.Error).ShouldHaveSingleItem();
+        error.Message.ShouldContain(".g.uat.deployment");
+        error.Message.ShouldContain("Fix: one analytics directory per deployment");
+        logs.Lines.ShouldNotContain(l => l.Level == LogLevel.Information);
+
+        System.IO.File.Delete(foreign);
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        await WriteAsync(sink, Record("login", 1));
+        await sink.RetentionPass;
+
+        System.IO.File.Exists(old).ShouldBeFalse();
+    }
+
+    /// <summary>
+    /// 025 review r1 M1: games <c>zh</c> and <c>zh-pvp</c> on one volume. The file names cannot tell <c>zh-pvp</c>'s files from those of
+    /// a <c>zh</c> instance named <c>pvp-pod1</c> (pinned below), so the guard is what keeps <c>zh</c>'s retention off them.
+    /// </summary>
+    [Fact]
+    public async Task Two_games_sharing_a_directory_delete_nothing_of_each_other()
+    {
+        Directory.CreateDirectory(Dir);
+        var zhPvpLedger = Path.Combine(Dir, "zh-pvp-pod1-ledger-20261020.jsonl");
+        var zhLedger = Path.Combine(Dir, "zh-pod1-ledger-20261020.jsonl");
+        new AnalyticsFileNames("zh", "pod1").IsGameDataFile(Path.GetFileName(zhPvpLedger), out _).ShouldBeTrue();
+        new AnalyticsFileNames("zh-pvp", "pod1").IsGameDataFile(Path.GetFileName(zhLedger), out _).ShouldBeFalse();
+
+        var pvpLogs = new CapturingLoggerFactory();
+        using var pvp = await StartedAsync("pod1", retainDays: 3, logs: pvpLogs, game: "zh-pvp", environment: "live");
+        foreach (var path in new[] { zhPvpLedger, zhLedger })
+        {
+            await System.IO.File.WriteAllTextAsync(path, "{}\n");
+        }
+
+        var zhLogs = new CapturingLoggerFactory();
+        using var zh = await StartedAsync("pod1", retainDays: 3, logs: zhLogs, game: "zh", environment: "live");
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        await WriteAsync(pvp, Record("ledger", 1));
+        await pvp.RetentionPass;
+
+        System.IO.File.Exists(zhPvpLedger).ShouldBeTrue();
+        System.IO.File.Exists(zhLedger).ShouldBeTrue();
+        System.IO.File.Exists(Path.Combine(Dir, ".zh-pvp-pod1.lock")).ShouldBeTrue();
+        zhLogs.Lines.Where(l => l.Level == LogLevel.Error).ShouldHaveSingleItem().Message.ShouldContain(".zh-pvp.live.deployment");
+        pvpLogs.Lines.Where(l => l.Level == LogLevel.Error).ShouldHaveSingleItem().Message.ShouldContain(".zh.live.deployment");
+    }
+
+    /// <summary>025 review r1 M1: two deployments whose ids sanitize to one marker name still tell each other apart (marker content).</summary>
+    [Fact]
+    public async Task A_marker_name_shared_by_another_deployment_after_sanitizing_stops_retention()
+    {
+        using var first = await StartedAsync("pod", game: "my game");
+        var old = Path.Combine(Dir, "my_game-pod-login-20261020.jsonl");
+        await System.IO.File.WriteAllTextAsync(old, "{}\n");
+        first.Dispose();
+
+        var logs = new CapturingLoggerFactory();
+        using var second = await StartedAsync("pod", retainDays: 3, logs: logs, game: "my_game");
+
+        second.DeploymentMarkerFile.ShouldBe(first.DeploymentMarkerFile);
+        System.IO.File.Exists(old).ShouldBeTrue();
+        ObservedHost.ReadShared(Path.Combine(Dir, ".my_game.e.deployment")).ShouldBe("gameId=my game\nenvironmentId=e\n");
+        logs.Lines.Where(l => l.Level == LogLevel.Error).ShouldHaveSingleItem().Message.ShouldContain(".my_game.e.deployment");
+    }
+
+    /// <summary>025 review r1 m1: the pass runs off the write lock: a write goes through while a deletion of the pass is blocked.</summary>
+    [Fact]
+    public async Task A_write_is_not_blocked_by_a_slow_retention_delete()
+    {
+        using var sink = await StartedAsync(retainDays: 3);
+        var old = File("login", "20261021", "inst-2");
+        await System.IO.File.WriteAllTextAsync(old, "{}\n");
+        using var deleting = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        sink.DeleteFile = path =>
+        {
+            deleting.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            System.IO.File.Delete(path);
+        };
+
+        // The UTC day change starts the pass; the write that started it returns at once.
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        await Task.Run(() => WriteAsync(sink, Record("login", 1)).AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+        deleting.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+
+        await Task.Run(() => WriteAsync(sink, Record("login", 2)).AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+        sink.RetentionPass.IsCompleted.ShouldBeFalse();
+
+        release.Set();
+        await sink.RetentionPass;
+        System.IO.File.Exists(old).ShouldBeFalse();
+        sink.Dispose();
+        Parsed(File("login", "20261031")).ShouldBe([1, 2]);
+    }
+
+    /// <summary>025 review r1 nit: the lock file of a dead instance last started before the horizon goes; a held or recent one stays.</summary>
+    [Fact]
+    public async Task Retention_deletes_the_unheld_lock_files_of_instances_last_started_before_the_horizon()
+    {
+        Directory.CreateDirectory(Dir);
+        var longAgo = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
+        var dead = Path.Combine(Dir, ".g-inst-dead.lock");
+        var held = Path.Combine(Dir, ".g-inst-held.lock");
+        var recent = Path.Combine(Dir, ".g-inst-recent.lock");
+        var otherGame = Path.Combine(Dir, ".other-inst-x.lock");
+        foreach (var path in new[] { dead, held, recent, otherGame })
+        {
+            await System.IO.File.WriteAllTextAsync(path, "x\n");
+            System.IO.File.SetLastWriteTimeUtc(path, longAgo);
+        }
+
+        System.IO.File.SetLastWriteTimeUtc(recent, new DateTime(2026, 10, 29, 0, 0, 0, DateTimeKind.Utc));
+        using var holder = new FileStream(held, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var logs = new CapturingLoggerFactory();
+        using var sink = await StartedAsync(retainDays: 3, logs: logs);
+
+        System.IO.File.Exists(dead).ShouldBeFalse();
+        new[] { held, recent, otherGame, Path.Combine(Dir, ".g-inst-1.lock") }.ShouldAllBe(p => System.IO.File.Exists(p));
+        logs.Lines.Where(l => l.Level == LogLevel.Information).ShouldHaveSingleItem().Message
+            .ShouldBe($"Analytics retention deleted 1 lock file(s) of instances last started before 2026-10-27 in {Dir}.");
+        logs.Lines.ShouldNotContain(l => l.Level >= LogLevel.Warning);
     }
 }

@@ -10,6 +10,10 @@ namespace GameServer.Platform.Observability.Analytics;
 public sealed class AnalyticsFileNames
 {
     public const string Extension = ".jsonl";
+
+    /// <summary>Extension of the deployment marker <c>.{gameId}.{environmentId}.deployment</c> (025 review r1 M1).</summary>
+    public const string DeploymentMarkerExtension = ".deployment";
+
     private const string DateFormat = "yyyyMMdd";
 
     public AnalyticsFileNames(string gameId, string instanceId)
@@ -21,7 +25,9 @@ public sealed class AnalyticsFileNames
 
     /// <summary>
     /// <c>{gameId}-</c> (sanitized): every data file of this game, whatever its instance, starts with it (slice 025, FG-064 d). So do
-    /// the files of a game whose id extends this one after a <c>-</c> (<c>x</c> and <c>x-y</c>): one analytics directory per deployment.
+    /// the files of a game whose id extends this one after a <c>-</c> (<c>x</c> and <c>x-y</c>): the name cannot tell game <c>x</c>
+    /// with instance <c>y-pod1</c> from game <c>x-y</c> with instance <c>pod1</c>, nor beta from uat of one game. Retention therefore
+    /// runs only while the directory holds no <see cref="DeploymentMarkerFile"/> of another deployment (025 review r1 M1).
     /// </summary>
     public string GamePrefix { get; }
 
@@ -30,6 +36,16 @@ public sealed class AnalyticsFileNames
 
     /// <summary><c>.{gameId}-{instanceId}.lock</c>.</summary>
     public string LockFile { get; }
+
+    /// <summary><c>.{gameId}-</c> (sanitized): every lock file of this game, whatever its instance, starts with it.</summary>
+    public string GameLockPrefix => "." + GamePrefix;
+
+    /// <summary>
+    /// <c>.{gameId}.{environmentId}.deployment</c>, sanitized like the data file names: written by every sink of the deployment at
+    /// start; a marker of another deployment in the directory stops retention (025 review r1 M1, one analytics directory per deployment).
+    /// </summary>
+    public static string DeploymentMarkerFile(string gameId, string environmentId) =>
+        "." + ObservabilityExtensions.Sanitize(gameId) + "." + ObservabilityExtensions.Sanitize(environmentId) + DeploymentMarkerExtension;
 
     public string DataFile(string eventName, DateOnly utcDay) =>
         Prefix + eventName + "-" + utcDay.ToString(DateFormat, CultureInfo.InvariantCulture) + Extension;
