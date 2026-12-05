@@ -302,7 +302,9 @@ Checkpoint 6: commit `docs(economy): resource flags, clamped operations, retired
   failed on exact text (Couchbase returns `{"gem":2,"gold":5}`; in-memory/File keep the writer's order, probed) → test now compares
   JSON-equal + same length; rerun pass. `CouchbaseProvisioningTests.A_missing_collection_…` failed twice (index creation query
   timeout in the out-of-process host's provision step; 027 touches no provisioning) → open for the round gate. Footprint measurement
-  pass (the sample account now holds `gold_earned` / `trophy`). Rows V-CB20..V-CB23 in the draft.
+  pass (the sample account now holds `gold_earned` / `trophy`). Rows V-CB20..V-CB23 in the draft. Correction (review r1 n3): "unchanged"
+  was not measured at the time; measured in T091 — every collection is byte-identical to the baseline except `pa_wallet` (+49 bytes,
+  the sample account's `gold_earned` / `trophy`).
 - [ ] T073 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or accepted by
   the owner. Effort M.
   — Not done by the implementing session: left to the orchestrator (separate reviewer). Branch `027-economy` is ready for review.
@@ -311,6 +313,59 @@ Checkpoint 6: commit `docs(economy): resource flags, clamped operations, retired
   page). Effort S.
   — Both texts are in the draft's section "Hand-off to round close (T074)". `00_summary.md` is not edited here (avoid merge conflicts
   with 025/026/028; round close writes it and the release page).
+
+## Review r1 (tech-lead, CONDITIONAL — 2026-12-05)
+
+Fixed in the `027-economy` worktree. Every finding has a task; tests named in the commit.
+
+- [x] T080 **M1** case-insensitive catalog flag names vs exact-name rules. — `EconomyConfigRules.CheckFlagNames`: a flag written in
+  another case → `… row {n}: 'Retired' must be written 'retired'. Fix: rename it 'retired' (FG-056).` (`FG-017` for `clientVisible` /
+  `ledger`); non-boolean values keep their line. `ResourceReferences.Read` keeps exact names. Tests: `EconomyConfigRulesTests` (theory),
+  `ResourceCatalogFlagsTests.A_flag_in_another_case_is_a_config_error_at_startup` (the "upper" row is gone), `IapConfigRulesTests` and
+  `ConfigStartupReportTests` (an `iap.json` grant of a resource written `"Retired": true` / `"Retired": "yes"` fails the start with the
+  rule line). Commit `0b3963b`.
+- [x] T081 **M2(a)** wire mappers drop catalog-hidden keys (flip lag). — New platform client state filters
+  (`IClientStateFilter`, `ClientStateFilter<TState>`, `ClientStateFilters`, `AddClientStateFilter<TState>`), applied by
+  `AggregateWireMapperRegistry.ToPayload` before any mapper (sections at login and snapshot, command `updates`, replay — all through
+  `SectionWriter`) and by `QueryContext` to another player's state (020). A separate registration, not a services-aware mapper overload: it survives
+  `ReplaceWireMapper` (factory mappers cannot be replaced, and an override would drop a mapper-embedded rule), it is created lazily (the
+  catalog exists only after the config phase; provision mode never builds it), and the mapper API, the 020 hidden-member/startup checks,
+  the bare-module kit conformance and the export (`hiddenMembers`) are unchanged. Economy: `EconomyClientViews.Wallet` / `Inventory`.
+  Stored bytes and goldens unchanged (same instance when nothing is hidden). `QueryRunner` gains the dependency (BC-12). Kit:
+  `QueryContextDouble` and `WireConformance.CheckAll` apply no filter (documented). Tests: `EconomyClientViewTests`,
+  `EconomyHiddenSectionTests` (flip over replay, login, snapshot, next write), `EconomyHiddenQueryTests` (flip query),
+  `WireMapperRegistrationTests` (filter before a replaced mapper, lazy creation, type mismatch message). Commit `03bd7ce`.
+- [x] T082 **M2(b)** IAP results and section. — `iap.purchase` `Granted` / `Parked`, self-grant `granted`, `iap.deliver_parked`
+  delivered grants go through `IapClientViews.Grants`; section `iap` through filter `<IapState>` (`IapClientViews.State`); stored parked
+  entries keep every grant. Tests: `IapParkingHandlerTests`, `IapParkingHttpTests`. Commit `03bd7ce`.
+- [x] T083 **M2(c)** `cheat.grant` keeps returning the hidden `BalanceAfter` (Development/Test tool, never in Production); documented in
+  consumer guide §19.1 and PCR economy "Cheat". No code change.
+- [x] T084 **M2(d)** consumer guide §19.1 (flag row, flip paragraph, exact names), PCR economy (flag table, client state filter
+  paragraph, section paragraph, breaking list), PCR iap, PCR platform (client state filter API), module-authoring §5.2, release notes.
+  Docs commit.
+- [x] T085 **m1** retired counters. — Option chosen: a counter must not be retired while counted (stop counting first, then the §19.5
+  lifecycle). Sample rule `sample.battle`: a retired `trophy` with `trophies.win` > 0 and a retired `gold_earned` are startup errors.
+  Docs: guide §19.3, PCR economy, PCR sample-game. Tests: `SampleConfigRulesTests`. Commit `980ae43`.
+- [x] T086 **m2** `iap.json` grant of a `"ledger": false` resource → startup error (`ResourceReferences.IsUnledgered`; `… has "ledger":
+  false in resources.json, and a paid grant keeps its ledger record. Fix: … (ECO-06, IAP-01, FG-049).`). Resolver path: documented
+  (game code the rule cannot read; guide §19.1, PCR iap "Resolver tự cấp"). Test: `IapConfigRulesTests`. Commit `0b3963b`.
+- [x] T087 **m3** `GrantUpTo` / `DebitUpTo` with a negative stored balance. — Both refuse it explicitly before any arithmetic:
+  `InvalidOperationException("negative stored balance of '{id}' ({n}); nothing is written. Fix: correct the stored balance by hand
+  (slice 027).")` → `INTERNAL`, nothing committed; `GrantUpTo` uses checked arithmetic. Test: `EconomyClampTests` (theory). Commit
+  `c75b05f`.
+- [x] T088 **m4** guide §19.5 step 3 and PCR economy lifecycle: "re-add the row retired with the same `clientVisible`". Docs commit.
+- [x] T089 **n1** `EconomyStates.With` takes the `ResourceDefinition` (uses `definition.ClientVisible`). Commit `c75b05f`.
+- [x] T090 **n2** retired grant in an `iap.json` purchase: parks (FR-043 intent) with `reason` = `resource_retired`
+  (`IapState.RetiredResourceReason`); over-cap entries keep `quantity_limit`. Test: `IapParkingHandlerTests`. Commit `03bd7ce`.
+- [x] T091 **n3** footprint measured (`StorageFootprintMeasurement`, in-memory) at baseline `c58e9f8` and at `980ae43`: after the
+  command list and 5 logins 18 documents / 6 447 → 6 496 bytes, after receipt expiry 9 / 1 312 → 1 361; the only difference is
+  `pa_wallet` 112 → 161 (the sample account now holds `gold_earned` and `trophy` from won battles); every other collection is
+  byte-identical. T072 line corrected.
+- [x] T092 **n4** retired resource in an account initializer: host login answers `INTERNAL` (no account created), the kit
+  `AccountInitializerDouble` reproduces it (`RESOURCE_RETIRED` from the grant). Test: `AccountInitializerDoubleTests`. Commit `980ae43`.
+- [x] T093 Verification: `--no-incremental` Release build 0 warnings; full suite in-memory and File (totals below).
+  — At the docs commit (code = `980ae43`): `--no-incremental` Release build 0 warnings / 0 errors. Full suite 4 088 tests: in-memory
+  3 933 passed / 155 skipped / 0 failed; File 3 933 / 155 / 0 (+29 tests over T071).
 
 ## Dependency summary
 

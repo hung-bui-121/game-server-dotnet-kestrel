@@ -373,6 +373,13 @@ services.AddAggregateWireMapper<MyState, Wire.MyState>("mything", ToWire, o => o
   `ConfigureExtensions(e => e.ReplaceWireMapper<TState, TWire>(id, map, o => …))` (mục 6). Mapper thay **thừa hưởng** các member
   hidden của mapper bị thay (gộp với `o.Hidden(…)` của nó): quên khai lại thì `Ban`/`Deleted`/`Identities` của `profile` vẫn bị bỏ
   khỏi state người chơi khác trong query; map một member hidden thừa hưởng lên wire thì conformance check báo.
+- Khi cái client không được thấy phụ thuộc dữ liệu runtime chứ không phải member (slice 027 review r1: resource `clientVisible: false`
+  của economy, ở bất kỳ member nào), đăng ký thêm một client state filter:
+  `services.AddClientStateFilter<MyState>("mything", sp => { var catalog = sp.GetRequiredService<MyCatalog>(); return s => Strip(s, catalog); })`.
+  Platform áp nó trước mọi mapper của aggregate (kể cả `ReplaceWireMapper`): section lúc login, snapshot, `updates`, replay và state
+  của người chơi khác trong query; chính người chơi qua query và GM không bị lọc. Filter không được sửa state nó nhận (trả instance mới,
+  hoặc chính nó khi không bỏ gì) và được tạo ở lần dùng đầu (catalog config đã có). `QueryContextDouble` và `WireConformance` không áp
+  filter: kiểm nó qua host.
 
 ### 5.3 Kiểm tra endpoint lúc startup
 

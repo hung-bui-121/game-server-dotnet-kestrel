@@ -12,7 +12,7 @@ uncommitted DG-488 work that touches none of the files below except `StoreIapPur
 no direct `wallet` write, no ledger line, clamped at its cap), FG-017 visibility and floor (`"clientVisible": false` resources never
 reach the client; penalties take what is there with `DebitUpTo`, the floor stays 0; the audit part of FG-017 was done by 019 / DG-396),
 FG-056 (a resource is taken out of the game with `"retired": true`: grants refused, balances debitable by a command or GM, then the row
-is deleted). **Breaking:** 027/BC-1 to BC-8 (table below); an account that holds no hidden resource stores and sends the `v0.8.0` bytes.
+is deleted). **Breaking:** 027/BC-1 to BC-12 (table below; BC-9..BC-12 from review r1); an account that holds no hidden resource stores and sends the `v0.8.0` bytes.
 
 **Unchanged:** proto (`economy.proto`), the generated SDK code and the Unity package (`GameServerFrameworkVersion` bumps at round
 close), the `ledger` v1 fields (no new field; an unledgered resource just has no record), `payment`, receipts (no new field;
@@ -33,6 +33,11 @@ Commits on `027-economy`:
 | `ed9e4cd` | 4 | IAP: retired rule line, resolver problem text, parked entries kept + `IIapReporter.ParkedResourceRetired` |
 | `21516ae` | 5 | sample `gold_earned` / `trophy` / `old_key`, `battle.json` `trophies`, `EndBattleHandler`, sample rules; HTTP, parity, Couchbase tests |
 | `3602a12` | 6 | PCR economy / iap / sample-game, module-authoring, consumer guide §19 (example compiled as a test), analytics guide |
+| `0b3963b` | review r1 | M1 flag names written exactly (`'Retired' must be written 'retired'`), m2 `iap.json` grant of a `"ledger": false` resource refused, `ResourceReferences.IsUnledgered` |
+| `03bd7ce` | review r1 | M2 client state filters (platform) + economy / IAP views; IAP results and section `iap` drop hidden grants; n2 parked reason `resource_retired` |
+| `c75b05f` | review r1 | m3 `GrantUpTo` / `DebitUpTo` refuse a negative stored balance (checked arithmetic); n1 writer takes the definition |
+| `980ae43` | review r1 | m1 sample rules refuse a retired `trophy` / `gold_earned`; n4 retired initializer grant (host `INTERNAL`, kit double `RESOURCE_RETIRED`) |
+| (docs) | review r1 | M2(c)/(d), m1, m2, m4, n3: consumer guide §19, PCR economy / iap / sample-game / platform, module-authoring, this draft, `tasks.md` T080+ |
 
 Deviations from the spec / tasks (each recorded in `tasks.md`):
 
@@ -55,6 +60,8 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 - `resources.json` rows take optional booleans `clientVisible` (default `true`), `ledger` (default `true`), `retired` (default
   `false`); in code `new ResourceDefinition(id, kind, max, name) { ClientVisible = false, Ledger = false, Retired = true }` (init-only;
   the positional constructor is unchanged). Any combination is valid; absent flags keep today's meaning.
+- Flag names are exact: a flag written in another case (`"Retired"`) → `… row {n}: 'Retired' must be written 'retired'. Fix: rename it
+  'retired' (FG-056).` (review r1 M1; the catalog reads names case-insensitively, the config rules and `ResourceReferences` do not).
 - Rule `economy.resources`: a non-boolean value (`null` included) → `[module economy] config resources.json row {n}: '{flag}' must be a
   boolean, found {kind}. Fix: write true or false (FG-017).` (`FG-056` for `retired`).
 - `ResourceReferences.IsRetired(id)`; `CheckLine(…, retiredFix)` adds `resource '{id}' is retired in resources.json. Fix: {retiredFix}.`
@@ -72,6 +79,13 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 - Wire: the mappers declare `Hidden(HiddenBalances)` / `Hidden(HiddenItems)`; no section, `updates`, replay, login or snapshot carries
   them; the section is still sent when only a hidden resource changed. Another player's query (020) gets the state without the hidden
   member; the player's own query and the GM player view see it. The exported wire catalog lists `hiddenMembers` for both sections.
+- Client state filters (review r1 M2): the economy registers `AddClientStateFilter<WalletState>` / `<InventoryState>`
+  (`EconomyClientViews`), which drop every key the catalog marks hidden, whatever member holds it, and the hidden member. The platform
+  applies them before every wire mapper (a `ReplaceWireMapper` override included) and to another player's state in a query, so a
+  `clientVisible` flip takes effect on the wire at the next start, before the key moves. Stored bytes and goldens are unchanged; the
+  mapper API, the 020 hidden-member checks and the export are unchanged. IAP: `iap.purchase` (`granted`, `parked`) and
+  `iap.deliver_parked` results and section `iap` (filter `<IapState>`, `IapClientViews`) leave out hidden grants; stored parked
+  entries keep them. `cheat.grant` (Development/Test only) still returns the hidden `BalanceAfter` (kept, documented).
 
 ## Unledgered resources and clamped operations (FR-020..FR-024)
 
@@ -79,10 +93,16 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   `cheat.grant`, IAP, initializers).
 - `EconomyOperations.GrantUpTo` (grants `min(quantity, maxQuantity - balance)`) and `DebitUpTo` (debits `min(quantity, balance)`)
   return `EconomyChange(Error, Applied, BalanceAfter)`; applying 0 writes nothing and no ledger record; errors (nothing written):
-  `INVALID_QUANTITY`, `UNKNOWN_ITEM`, `RESOURCE_RETIRED` (grant).
+  `INVALID_QUANTITY`, `UNKNOWN_ITEM`, `RESOURCE_RETIRED` (grant). A negative stored balance (hand-edited data) throws
+  `InvalidOperationException("negative stored balance of '{id}' …")` → `INTERNAL`, nothing committed (review r1 m3; checked arithmetic).
 - The `maxQuantity` check applies to positive deltas only: a balance above a lowered cap can be spent down. The floor stays 0.
 - Lifetime counter recipe: same kind as what it counts, `"ledger": false` (+ `"clientVisible": false` when hidden), `GrantUpTo` right
-  after the counted grant, in the same command; classification stays game code.
+  after the counted grant, in the same command; classification stays game code. A counter is never retired while code counts into it
+  (the count would be refused with `RESOURCE_RETIRED`): delete the `GrantUpTo` call first (review r1 m1; the sample rules enforce it
+  for `gold_earned` and `trophy`).
+- Paid goods keep their ledger: an `iap.json` grant of a `"ledger": false` resource fails the start (`… has "ledger": false in
+  resources.json, and a paid grant keeps its ledger record. Fix: grant a resource that keeps its ledger, or remove "ledger": false
+  (ECO-06, IAP-01, FG-049).`, review r1 m2); a self-granting resolver is told to grant only ledgered resources for paid goods (docs).
 
 ## Retired resources (FR-030..FR-035, FR-040..FR-046)
 
@@ -93,10 +113,11 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   resource → the existing `INTERNAL` path (`the retired resource '{id}'`); `iap.deliver_parked` keeps an entry granting a retired
   resource and calls `IIapReporter.ParkedResourceRetired` (empty default body) → Warning `iap.deliver_parked kept parked purchase
   {ParkedId} of player {PlayerId}: resource '{Resource}' is retired in resources.json. Fix: support un-retires it to deliver, or
-  refunds and discards it (GM iap.discard_parked) (PCR iap).`; an `iap.json` purchase of a retired grant (rule bypassed) parks.
+  refunds and discards it (GM iap.discard_parked) (PCR iap).`; an `iap.json` purchase of a retired grant (rule bypassed) parks with
+  `reason` = `resource_retired` (`IapState.RetiredResourceReason`, review r1 n2; over-cap entries keep `quantity_limit`).
 - GM `economy.resource_options` labels gain ` (hidden)` / ` (retired)` / ` (hidden, retired)`.
 - Lifecycle: mark retired → convert / remove balances (game command or GM) → delete the row; a stray balance of a deleted row:
-  re-add it retired, then debit.
+  re-add it retired with the same `clientVisible`, then debit.
 
 ## Sample game (FR-050, FR-051)
 
@@ -104,7 +125,8 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 `old_key` (item, retired); `battle.json` gains `"trophies": {"win": 30, "loss": 20}`. `battle.end`: a win counts gold into
 `gold_earned` and grants trophies (both `GrantUpTo`), a loss takes trophies with `DebitUpTo` (at 0: no `wallet` write). Rules:
 `sample.battle` checks `trophies` and refuses retired rewards/drops, `sample.shop` refuses a retired grant (a retired price is fine),
-`sample.account` refuses a retired gold. The SampleHost config version changes; `tests/Shared/config` is unchanged.
+`sample.account` refuses a retired gold; review r1 m1: `sample.battle` also refuses a retired `trophy` when `trophies.win` > 0 and a
+retired `gold_earned`. The SampleHost config version changes; `tests/Shared/config` is unchanged.
 
 ## Breaking changes
 
@@ -118,11 +140,18 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 | 027/BC-6 | A non-boolean `clientVisible` / `ledger` / `retired` in `resources.json` fails the start (was ignored) | configs using those names with other meanings | one `[module economy] config resources.json row …` line, exit 1 | write booleans |
 | 027/BC-7 | `economy.resource_options` labels gain ` (hidden)` / ` (retired)` | GM tools matching labels | label mismatch | match `value` (the id) |
 | 027/BC-8 | The exported wire catalog lists `hiddenMembers` for `wallet` and `inventory` | snapshot tests of the export | snapshot diff | refresh the snapshot |
+| 027/BC-9 | A flag written in another case (`"Retired"`, `"ClientVisible"`) fails the start (the catalog read it, the rules did not) | configs with such names | `… row {n}: 'Retired' must be written 'retired'`, exit 1 | write the exact name |
+| 027/BC-10 | An `iap.json` grant of a `"ledger": false` resource fails the start | configs selling an unledgered resource | `[module iap] config iap.json at … has "ledger": false …`, exit 1 | sell a ledgered resource |
+| 027/BC-11 | `iap.purchase` / `iap.deliver_parked` results and section `iap` leave out grants of hidden resources | clients or tests reading those grants | the grant is absent | read the wallet / inventory server-side; show nothing for hidden resources |
+| 027/BC-12 | `QueryRunner` constructor gains a `ClientStateFilters` parameter | code constructing `QueryRunner` by hand (DI builds it) | compile error | resolve it from DI, or pass `ClientStateFilters.None` |
 
 Additive (no break): `ResourceDefinition.ClientVisible` / `Ledger` / `Retired`, `ConfigJson.OptionalBoolean`,
 `ResourceReferences.IsRetired`, `WalletState.HiddenBalances` / `BalanceOf`, `InventoryState.HiddenItems` / `QuantityOf`,
 `EconomyOperations.GrantUpTo` / `DebitUpTo`, `EconomyChange`, `EconomyErrors.ResourceRetired`, `IIapReporter.ParkedResourceRetired`
-(empty default body); test seam `GmTestHost.StartAsync(storeKind:)` (tests only).
+(empty default body); test seam `GmTestHost.StartAsync(storeKind:)` (tests only). Review r1: `IClientStateFilter`,
+`ClientStateFilter<TState>`, `ClientStateFilters` (`None`), `AddClientStateFilter<TState>`, `AggregateWireMapperRegistry(mappers,
+filters)`, `EconomyClientViews`, `IapClientViews`, `ResourceReferences.IsUnledgered`, `IapState.RetiredResourceReason` (new parked
+`reason` value `resource_retired`, additive on the wire: the field is a string).
 
 ## Dead Gate (zh-pvp) migration checklist — after the `v0.8.1` tag
 
@@ -169,6 +198,11 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 - GM option labels gain ` (hidden)` / ` (retired)`.
 - Parked entries with a retired grant are kept and reported (new reporter member, Warning each delivery).
 - Sample: `gold_earned` counts gold rewards and drops; `trophies` without a `trophy` row has no cap and changes nothing.
+- Review r1: hidden resources are removed from client payloads by a separate client state filter registration, not by a
+  services-aware mapper overload (survives `ReplaceWireMapper`, created lazily, mapper API unchanged).
+- Review r1 n2: a purchase whose grant is retired parks with reason `resource_retired` (FR-043 intent: park), not rejected.
+- Review r1 m1: a counter must not be retired while counted; stop counting first (no "retired counter skips the count" mode).
+- Review r1 M2(c): `cheat.grant` keeps returning the hidden `BalanceAfter` (Development/Test tool).
 
 ## Verification
 
@@ -178,6 +212,8 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
   without Couchbase); no flaky rerun needed. `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99. SDK public API pin
   (`tests/GameServer.Client.Tests/TestData/sdk-public-api.txt`) unchanged and green. 016 / 024 golden receipts and read keys green
   unchanged; `EconomyStatePinTests` (T002) green unchanged.
+- After review r1 (T093, code at `980ae43`): Release build `--no-incremental` 0 warnings / 0 errors; full suite **4 088 tests:
+  in-memory 3 933 passed / 155 skipped / 0 failed; File 3 933 / 155 / 0** (+29 tests); T002 pins and goldens unchanged.
 
 ### VERIFY (T072; local Couchbase EE 7.6.13, `docs/guides/local-real-env-testing.md` §2)
 
@@ -186,12 +222,14 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 | V-CB20 | Hidden balance round trip and other-player strip on Couchbase | `CouchbaseEconomyTests.A_hidden_balance_round_trips_in_the_hidden_member_and_another_players_query_does_not_see_it` | stored state `{"balances":{"gold":12},"hiddenBalances":{"stat":10}}`; other player `hidden:null`, self `hidden:stat=10` | **pass** (2026-12-05, full serial run and rerun) |
 | V-CB21 | An account without hidden resources stores the `v0.8.0` state | `CouchbaseEconomyTests.An_account_without_hidden_resources_stores_the_v080_bytes` | JSON-equal to `{"balances":{"gold":5,"gem":2}}` (pin T002), same length, no `hiddenBalances` | **pass** after a test fix: the first run asserted the exact text and failed because Couchbase hands the object back as `{"gem":2,"gold":5}` (its own key order; in-memory and File keep the writer's order, checked). The serializer bytes are pinned by T002; the test now compares JSON-equal + length |
 | V-CB22 | Couchbase integration project, serial (incl. `CouchbaseStoreConformanceTests`, `SampleHostFlavorTests`) | `dotnet test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Release -- --parallel none` | 0 failed | 191 tests: 185 passed / 4 skipped (TLS, Production TLS, 2 perf opt-ins) / 2 failed (1 h 00 min): V-CB21 (above, fixed) and `CouchbaseProvisioningTests.A_missing_collection_stops_the_host_and_only_an_administrative_provision_restores_it` — "the sample host did not exit in 120 s"; rerun alone: fails again, `provision: FAILED index ix_sessions_player_ref on sessions: UnambiguousTimeoutException: The query was timed out via the Token` (the out-of-process host's index creation timed out; node healthy, 76 indexes). 027 adds no collection, index or provisioning code: **open for the round gate** (environmental-looking, not resolved here) |
-| V-CB23 | Storage footprint of the sample account | `StorageFootprintMeasurement.Sample_account_footprint` (same run) | passes; the sample account now holds `gold_earned` and `trophy` (won battles), so `pa_wallet` grows by those keys — an account without hidden resources is covered by V-CB21 | **pass** (assertions only; the printed table is not compared with 019's numbers) |
+| V-CB23 | Storage footprint of the sample account | `StorageFootprintMeasurement.Sample_account_footprint` (same run) | passes; the sample account now holds `gold_earned` and `trophy` (won battles), so `pa_wallet` grows by those keys — an account without hidden resources is covered by V-CB21 | **pass** (assertions only). Review r1 n3, measured in-memory at baseline `c58e9f8` vs `980ae43`: 18 documents / 6 447 → 6 496 bytes, after receipt expiry 9 / 1 312 → 1 361; only `pa_wallet` differs (112 → 161, `gold_earned` + `trophy`), every other collection byte-identical |
 
 ## Known limitations and follow-ups
 
-- Flip lag: after `clientVisible` changes, a key moves only at the next economy write of that aggregate; until then the client still
-  receives (or still misses) it. There is no eager migration.
+- Flip lag (storage only since review r1): after `clientVisible` changes, a key moves only at the next economy write of that aggregate;
+  the client state filter keeps a newly hidden key off every payload meanwhile, but a newly **visible** key still sits in the hidden
+  member and reaches the client only after that write. There is no eager migration.
+- `QueryContextDouble` (TestKit) and `WireConformance` apply no client state filter; a game tests its filters over a host.
 - No automatic cleanup: unknown and retired balances stay until a command or GM debits them.
 - An account initializer that grants a retired resource makes account creation fail (`INTERNAL` at login); the sample rule catches it
   for `account.json`, a game's own initializer needs its own rule.
@@ -205,10 +243,11 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 > **Economy resources (slice 027).** Resources gain three optional flags in `resources.json`: `clientVisible` (hidden resources are
 > kept in a hidden state member and never reach the client), `ledger` (no `ledger` analytics record), `retired` (no more grants,
 > `RESOURCE_RETIRED` 11006; balances can still be debited). New `EconomyOperations.GrantUpTo` / `DebitUpTo` clamp at the cap / the
-> balance; a debit is no longer refused above a lowered cap. Fixed: FG-049, FG-017 (visibility, floor), FG-056. Breaking: 027/BC-1..BC-8
+> balance; a debit is no longer refused above a lowered cap. Fixed: FG-049, FG-017 (visibility, floor), FG-056. Breaking: 027/BC-1..BC-12
 > (read hidden balances with `BalanceOf` / `QuantityOf`; write only through `EconomyOperations`; new code 11006; GM labels; wire catalog
-> `hiddenMembers`). zh-pvp: `CASH_EARNED` gets `"ledger": false` and `GameCash` credits it with `GrantUpTo` (items 1–8 above).
+> `hiddenMembers`; flag names exact; no `"ledger": false` grant in `iap.json`; IAP results leave out hidden grants; `QueryRunner`
+> constructor). zh-pvp: `CASH_EARNED` gets `"ledger": false` and `GameCash` credits it with `GrantUpTo` (items 1–8 above).
 
 **Round summary row (`AgentMemories/features/improve-r3/00_summary.md`, proposal; not written by this slice to avoid merge conflicts):**
 
-> | 027 economy (J) | FG-049, FG-017 visibility/floor, FG-056 | implemented on `027-economy` (7 commits), review pending | BC-1..BC-8; consumer guide §19; Couchbase V-CB20..23 |
+> | 027 economy (J) | FG-049, FG-017 visibility/floor, FG-056 | implemented on `027-economy` (7 commits + 5 review r1), review r1 fixed | BC-1..BC-12; consumer guide §19; Couchbase V-CB20..23 |

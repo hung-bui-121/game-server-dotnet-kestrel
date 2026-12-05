@@ -1429,6 +1429,14 @@ major khác.
   thay, gộp với `configure` của nó (review r2 m1, slice 020): override quên `o.Hidden(…)` không làm lộ `Ban`/`Deleted`/`Identities`
   của `profile` cho handler query; map member hidden thừa hưởng lên wire → `HiddenMemberOnWire` của conformance check. `TState` của mapper (thay hoặc không) phải nhận được state của
   aggregate (`IsAssignableFrom`), nếu không startup fail thay vì 500 ở mỗi snapshot.
+- Client state filter (slice 027 review r1 M2, `GameServer.Platform.Aggregates`): `IClientStateFilter { AggregateId; object
+  Filter(object state) }`, `ClientStateFilter<TState>(aggregateId, Func<TState, TState>)`, đăng ký bằng
+  `services.AddClientStateFilter<TState>(aggregateId, sp => filter)` (singleton factory, tạo lười). `ClientStateFilters` (DI, một
+  instance) gom theo aggregate id, theo thứ tự đăng ký, ở lần `Apply` đầu (lỗi không bị cache: catalog config chưa dựng thì lần sau thử
+  lại); `ClientStateFilters.None` cho registry / query context dựng ngoài host. `AggregateWireMapperRegistry.ToPayload` áp filter trước
+  mapper (constructor mới `(mappers, filters)`; constructor một tham số = không filter), `QueryContext` áp cho state người chơi khác
+  (sau `HiddenStateStripper`). Filter nhận sai kiểu state → `InvalidOperationException` nêu aggregate và hai kiểu. Byte lưu trữ không
+  đổi. `QueryContextDouble`, `WireConformance.CheckAll` không áp filter.
 - `WireConformance.Check`/`CheckModules` chỉ thấy mapper do module đăng ký; override `ReplaceWireMapper` của host chỉ được
   kiểm qua `CheckAll(services)` trên host đã build. Sample dựng từ state type của **aggregate** (không phải `TState` của
   mapper), nên mapper khai trên lớp cơ sở vẫn bị kiểm member chỉ lớp dẫn xuất có; collection/dictionary hai phần tử, perturb

@@ -1176,7 +1176,8 @@ client.Sections.SectionsReset += reset => readModel.Reload();   // reset.Removed
    read through `BalanceOf` / `QuantityOf` / `EconomyOperations.Balance`, not `Balances[id]` / `Items[id]` (BC-1); write wallet and
    inventory only through `EconomyOperations` (BC-2); move a game-kept lifetime counter into `resources.json` with `"ledger": false`
    and `GrantUpTo`; `RESOURCE_RETIRED` (11006) is a new business code; tests that pin `economy.resource_options` labels or expect a
-   debit above a lowered cap to fail change. See §19.
+   debit above a lowered cap to fail change; a flag written in another case (`"Retired"`) and an `iap.json` grant of a
+   `"ledger": false` resource now stop the host; IAP results and section `iap` leave out hidden resources. See §19.
 8. Build Debug and Release (0 warnings) and run the full game test suite; run the host once with `run-local`.
 9. Remove the workarounds the release notes list as removable (code, `FRAMEWORK-GAP` markers, friction-log entries).
 10. Commit the gitlink, the copied files, the regenerated client files, the GM document, the docs and the removed workarounds
@@ -2730,7 +2731,7 @@ Three optional booleans on a `resources.json` row; an absent flag keeps today's 
 
 | Flag | Default | `false` / `true` means |
 | --- | --- | --- |
-| `clientVisible` | `true` | `false`: the balance is kept in `WalletState.HiddenBalances` / `InventoryState.HiddenItems` and never reaches the client (no section, `updates`, replay, login or snapshot carries it); the server, GM and the player's own queries read it |
+| `clientVisible` | `true` | `false`: the balance is kept in `WalletState.HiddenBalances` / `InventoryState.HiddenItems` and never reaches the client, whatever member holds it: no section (login, snapshot, `updates`, replay), no other player's query, no `iap.purchase` / `iap.deliver_parked` result and no entry of section `iap` names it; the server, GM and the player's own queries read it. `cheat.grant` (Development/Test only) still returns its `BalanceAfter` |
 | `ledger` | `true` | `false`: no `ledger` analytics record for this resource from any write (game commands, GM, cheat, IAP, initializers); GM audits stay |
 | `retired` | `false` | `true`: every grant answers `RESOURCE_RETIRED` (11006, HTTP 200, not retryable); debits and reads work |
 
@@ -2738,9 +2739,14 @@ Three optional booleans on a `resources.json` row; an absent flag keeps today's 
 {"id": "CASH_EARNED", "kind": "currency", "maxQuantity": 1000000000000000, "displayName": "Cash earned", "clientVisible": false, "ledger": false}
 ```
 
-A value that is not a JSON boolean (`null` included) stops the host with `'{flag}' must be a boolean, found {kind}`. Flipping
-`clientVisible` on live data needs no migration: the key moves to its member at the next economy write of that aggregate, without a
-balance change or a ledger record. Accounts that hold no hidden resource store and send exactly the `v0.8.0` bytes.
+A value that is not a JSON boolean (`null` included) stops the host with `'{flag}' must be a boolean, found {kind}`; a flag written in
+another case stops it with `'Retired' must be written 'retired'` (the catalog would read `"Retired"`, the config rules would not).
+Flipping `clientVisible` on live data needs no migration: from the next start the economy's client state filter drops the resource from
+every payload, wherever it is stored, and the key moves to its member at the next economy write of that aggregate, without a balance
+change or a ledger record. The other way round (hidden made visible) the client sees the balance only after that write. Accounts that hold no hidden resource store and send exactly the `v0.8.0` bytes.
+
+Paid goods keep their ledger: an `iap.json` grant of a `"ledger": false` resource stops the host. A self-granting IAP resolver is game
+code the rule cannot read: grant only ledgered resources for what a player pays.
 
 ### 19.2 Reading a balance
 
@@ -2781,6 +2787,10 @@ public static class GameCash
 A game that kept such a counter in its own aggregate (and its own "earned" ledger) moves it into `resources.json` and drops the
 aggregate; reset dev data at the bump.
 
+Never retire a counter that code still counts into: `GrantUpTo` of a retired resource answers `RESOURCE_RETIRED`, and the counting
+command is rejected with it (the sample's `battle.json` rule refuses a retired `gold_earned` or `trophy`). To stop counting, delete the
+`GrantUpTo` call first; then the row can go through §19.5 like any resource.
+
 ### 19.4 Penalties and prices
 
 | Need | Call | At a balance below the amount |
@@ -2809,7 +2819,8 @@ if (lost.Error is { } error)
    initializer must not grant it (account creation would fail).
 2. Convert or remove the balances players still hold: a game command (`Debit` / `DebitUpTo`, then grant the replacement) or GM
    `economy.adjust` with a negative delta (a positive one answers `RESOURCE_RETIRED`). Nothing removes balances automatically.
-3. Delete the row. A stray balance found later: re-add the row retired, then debit it.
+3. Delete the row. A stray balance found later: re-add the row retired, with the same `clientVisible` it had (else the next write moves
+   the key, and a hidden resource re-added visible would reach the client), then debit it.
 
 A parked IAP purchase that grants a retired resource is kept (one Warning per delivery): un-retire to deliver it, or refund and
 `iap.discard_parked` (PCR iap). A self-granting resolver gets `RESOURCE_RETIRED` from `EconomyOperations` and may `Reject` with it.
