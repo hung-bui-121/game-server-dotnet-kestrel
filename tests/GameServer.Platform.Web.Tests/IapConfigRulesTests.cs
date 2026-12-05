@@ -135,6 +135,46 @@ public sealed class IapConfigRulesTests
         ]);
     }
 
+    /// <summary>
+    /// 027 review r1 M1: <c>"Retired": true</c> retires the resource for the case-insensitive catalog while the grant rule reads the exact
+    /// name; the economy rule refuses the spelling, so the host does not start (before: the purchase parked forever).
+    /// </summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData("\"yes\"")]
+    public void A_grant_of_a_resource_whose_retired_flag_is_written_in_another_case_fails_the_start(string value)
+    {
+        var resources = $$"""
+            {"resources": [
+              {"id": "gem", "kind": "currency", "maxQuantity": 1000000, "displayName": "Gem"},
+              {"id": "voucher", "kind": "item", "maxQuantity": 10, "displayName": "Voucher", "Retired": {{value}}}
+            ]}
+            """;
+
+        Check(resources, Products("google:voucher_pack", Grant("voucher", 1))).Errors.ShouldBe(
+        [
+            "[module economy] config resources.json row 2: 'Retired' must be written 'retired'. Fix: rename it 'retired' (FG-056).",
+        ]);
+    }
+
+    /// <summary>027 review r1 m2: paid currency keeps its ledger; a grant of a <c>"ledger": false</c> resource fails the start.</summary>
+    [Fact]
+    public void A_grant_of_an_unledgered_resource_is_one_line()
+    {
+        const string resources = """
+            {"resources": [
+              {"id": "gem", "kind": "currency", "maxQuantity": 1000000, "displayName": "Gem", "ledger": true},
+              {"id": "earned", "kind": "currency", "maxQuantity": 1000, "displayName": "Earned", "ledger": false}
+            ]}
+            """;
+
+        Check(resources, Products("google:pack", Grant("gem", 1), Grant("earned", 1))).Errors.ShouldBe(
+        [
+            $"{Prefix} at $.products['google:pack'].grants[1]: resource 'earned' has \"ledger\": false in resources.json, and a paid grant keeps its " +
+            "ledger record. Fix: grant a resource that keeps its ledger, or remove \"ledger\": false (ECO-06, IAP-01, FG-049).",
+        ]);
+    }
+
     [Fact]
     public void Without_resources_json_no_reference_is_checked()
     {

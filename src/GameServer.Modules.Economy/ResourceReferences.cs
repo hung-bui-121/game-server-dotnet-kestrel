@@ -14,13 +14,15 @@ public sealed class ResourceReferences
     private readonly HashSet<string> _named;
     private readonly Dictionary<string, long> _maxQuantity;
     private readonly HashSet<string> _retired;
+    private readonly HashSet<string> _unledgered;
 
-    private ResourceReferences(bool isChecked, HashSet<string> named, Dictionary<string, long> maxQuantity, HashSet<string> retired)
+    private ResourceReferences(bool isChecked, HashSet<string> named, Dictionary<string, long> maxQuantity, HashSet<string> retired, HashSet<string> unledgered)
     {
         IsChecked = isChecked;
         _named = named;
         _maxQuantity = maxQuantity;
         _retired = retired;
+        _unledgered = unledgered;
     }
 
     /// <summary>False when <c>resources.json</c> is not in the config: no reference is checked.</summary>
@@ -32,9 +34,10 @@ public sealed class ResourceReferences
         var named = new HashSet<string>(StringComparer.Ordinal);
         var maxQuantity = new Dictionary<string, long>(StringComparer.Ordinal);
         var retired = new HashSet<string>(StringComparer.Ordinal);
+        var unledgered = new HashSet<string>(StringComparer.Ordinal);
         if (!context.Config.HasFile(ResourceCatalog.ConfigFile))
         {
-            return new ResourceReferences(false, named, maxQuantity, retired);
+            return new ResourceReferences(false, named, maxQuantity, retired, unledgered);
         }
 
         var root = context.Json(ResourceCatalog.ConfigFile);
@@ -48,11 +51,20 @@ public sealed class ResourceReferences
                 }
 
                 var name = id.GetString()!;
-                var first = named.Add(name);
-                if (first && row.TryGetProperty("retired", out var flag) && flag.ValueKind == JsonValueKind.True)
+
+                // Exact flag names: a flag in another case or a non-boolean one is reported by the economy rule (027 review r1 M1) and
+                // counts as absent here.
+                if (named.Add(name))
                 {
-                    // A non-boolean flag is reported by the economy rule and counts as not retired here (slice 027).
-                    retired.Add(name);
+                    if (row.TryGetProperty("retired", out var flag) && flag.ValueKind == JsonValueKind.True)
+                    {
+                        retired.Add(name);
+                    }
+
+                    if (row.TryGetProperty("ledger", out var ledger) && ledger.ValueKind == JsonValueKind.False)
+                    {
+                        unledgered.Add(name);
+                    }
                 }
 
                 if (row.TryGetProperty("maxQuantity", out var max) && max.ValueKind == JsonValueKind.Number && max.TryGetInt64(out var value) && value >= 1)
@@ -63,7 +75,7 @@ public sealed class ResourceReferences
             }
         }
 
-        return new ResourceReferences(true, named, maxQuantity, retired);
+        return new ResourceReferences(true, named, maxQuantity, retired, unledgered);
     }
 
     /// <summary>
@@ -71,6 +83,12 @@ public sealed class ResourceReferences
     /// refused at runtime (<c>RESOURCE_RETIRED</c>), so a rule refuses the grant tables naming it.
     /// </summary>
     public bool IsRetired(string resource) => _retired.Contains(resource);
+
+    /// <summary>
+    /// True when the first well-formed row of <paramref name="resource"/> says <c>"ledger": false</c> (027 review r1 m2): its changes write
+    /// no <c>ledger</c> record, so a rule refuses it where a player pays for it (<c>iap.json</c> grants).
+    /// </summary>
+    public bool IsUnledgered(string resource) => _unledgered.Contains(resource);
 
     /// <summary>
     /// The maxQuantity of <paramref name="resource"/> from a well-formed row; false when the resource is not defined, its row has no

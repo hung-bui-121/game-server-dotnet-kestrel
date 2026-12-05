@@ -8,14 +8,15 @@ public static class EconomyConfigRules
 {
     internal const string RowFix = "write each resource as an object (ECO-07)";
     internal const string MaxQuantityFix = "set the largest quantity a player may hold (ECO-07)";
-    internal const string FlagFix = "write true or false (FG-017)";
-    internal const string RetiredFix = "write true or false (FG-056)";
 
     private static readonly string[] Kinds = ["currency", "item"];
 
+    /// <summary>The flags of slice 027 with the friction id their lines name, in the order the rule reports them.</summary>
+    private static readonly (string Name, string Friction)[] Flags = [("clientVisible", "FG-017"), ("ledger", "FG-017"), ("retired", "FG-056")];
+
     /// <summary>
     /// Rule <c>economy.resources</c>: rows, unique ids, kind, maxQuantity ≥ 1, displayName, and the optional booleans
-    /// <c>clientVisible</c>, <c>ledger</c>, <c>retired</c> (slice 027).
+    /// <c>clientVisible</c>, <c>ledger</c>, <c>retired</c> (slice 027), each spelled exactly so (027 review r1 M1).
     /// </summary>
     public static ConfigRule Resources { get; } = new("economy.resources", CheckResources);
 
@@ -47,9 +48,31 @@ public static class EconomyConfigRules
             ConfigJson.RequiredString(row, "displayName", at, problems, allowEmpty: true, fix: "give every resource a display name (ECO-07)");
 
             // Slice 027 (FR-002, FR-003): optional flags, any combination valid.
-            ConfigJson.OptionalBoolean(row, "clientVisible", at, problems, FlagFix);
-            ConfigJson.OptionalBoolean(row, "ledger", at, problems, FlagFix);
-            ConfigJson.OptionalBoolean(row, "retired", at, problems, RetiredFix);
+            foreach (var (name, friction) in Flags)
+            {
+                ConfigJson.OptionalBoolean(row, name, at, problems, $"write true or false ({friction})");
+            }
+
+            CheckFlagNames(row, at, problems);
+        }
+    }
+
+    /// <summary>
+    /// A flag name written in another case (027 review r1 M1): the catalog reads property names case-insensitively, while every cross-file
+    /// rule (<see cref="ResourceReferences"/>) reads the exact name. <c>"Retired": true</c> would retire the resource at runtime and pass
+    /// the rules that refuse grants of a retired resource, so the spelling itself is an error (its value is not checked further).
+    /// </summary>
+    private static void CheckFlagNames(JsonElement row, ConfigLocation at, ConfigProblems problems)
+    {
+        foreach (var property in row.EnumerateObject())
+        {
+            foreach (var (name, friction) in Flags)
+            {
+                if (!string.Equals(property.Name, name, StringComparison.Ordinal) && string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    problems.Error(at, $"'{property.Name}' must be written '{name}'", $"rename it '{name}' ({friction})");
+                }
+            }
         }
     }
 

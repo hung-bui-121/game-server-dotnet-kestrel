@@ -94,6 +94,23 @@ public sealed class EconomyConfigRulesTests
             ]);
     }
 
+    /// <summary>
+    /// 027 review r1 M1: the catalog reads names case-insensitively but the cross-file rules read the exact name, so a flag written in
+    /// another case is one line, whatever its value (a non-boolean one included).
+    /// </summary>
+    [Theory]
+    [InlineData("ClientVisible", "false", "clientVisible", "FG-017")]
+    [InlineData("LEDGER", "false", "ledger", "FG-017")]
+    [InlineData("Retired", "true", "retired", "FG-056")]
+    [InlineData("Retired", "\"yes\"", "retired", "FG-056")]
+    public void A_flag_written_in_another_case_is_one_line(string written, string value, string flag, string fg)
+    {
+        var report = Check($$"""{"resources": [{"id": "gold", "kind": "currency", "maxQuantity": 5, "displayName": "G", "{{written}}": {{value}}}]}""");
+
+        report.Errors.ShouldBe([$"{Prefix} row 1: '{written}' must be written '{flag}'. Fix: rename it '{flag}' ({fg})."]);
+        report.TryGetCatalog<ResourceCatalog>(out _).ShouldBeFalse();
+    }
+
     /// <summary>FR-003: no cross-flag rule; the catalog reads what the rows say.</summary>
     [Fact]
     public void Every_flag_combination_is_valid()

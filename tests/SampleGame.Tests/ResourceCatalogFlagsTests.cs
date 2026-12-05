@@ -17,8 +17,7 @@ public sealed class ResourceCatalogFlagsTests
         {"resources": [
           {"id": "gold", "kind": "currency", "maxQuantity": 100, "displayName": "Gold"},
           {"id": "stat", "kind": "currency", "maxQuantity": 100, "displayName": "Stat", "clientVisible": false, "ledger": false},
-          {"id": "old", "kind": "item", "maxQuantity": 10, "displayName": "Old", "retired": true},
-          {"id": "upper", "kind": "item", "maxQuantity": 10, "displayName": "Upper", "ClientVisible": false, "Retired": true}
+          {"id": "old", "kind": "item", "maxQuantity": 10, "displayName": "Old", "retired": true}
         ]}
         """;
 
@@ -51,13 +50,25 @@ public sealed class ResourceCatalogFlagsTests
         (old.ClientVisible, old.Ledger, old.Retired).ShouldBe((true, true, true));
     }
 
-    /// <summary>The catalog reads property names case-insensitively, as it does for maxQuantity (documented; the rule checks camelCase).</summary>
+    /// <summary>
+    /// 027 review r1 M1: the catalog would read <c>ClientVisible</c> / <c>Retired</c> case-insensitively while the cross-file rules read the
+    /// exact names, so a flag in another case is a config error at startup and no catalog is built.
+    /// </summary>
     [Fact]
-    public void A_flag_in_another_case_still_loads()
+    public void A_flag_in_another_case_is_a_config_error_at_startup()
     {
-        var upper = Catalog().Find("upper")!;
+        const string upper = """
+            {"resources": [{"id": "upper", "kind": "item", "maxQuantity": 10, "displayName": "Upper", "ClientVisible": false, "Retired": true}]}
+            """;
 
-        (upper.ClientVisible, upper.Retired).ShouldBe((false, true));
+        var report = ConfigDeclarationCheck.Check(TestGameConfig.FromJson(new Dictionary<string, string> { [ResourceCatalog.ConfigFile] = upper }), new EconomyModule());
+
+        report.Errors.ShouldBe(
+        [
+            "[module economy] config resources.json row 1: 'ClientVisible' must be written 'clientVisible'. Fix: rename it 'clientVisible' (FG-017).",
+            "[module economy] config resources.json row 1: 'Retired' must be written 'retired'. Fix: rename it 'retired' (FG-056).",
+        ]);
+        report.TryGetCatalog<ResourceCatalog>(out _).ShouldBeFalse();
     }
 
     [Fact]
