@@ -4,7 +4,7 @@ Framework `0.8.0` + slices 025–028 (unreleased; the version is not bumped by t
 `docs/releases/v0.8.1.md` (task T084), written like the 024 draft (cross-slice ids `028/BC-n`). Branch `028-identity` from 026 @
 `a52cad3` with improve-r3 (025, 027) merged at `f3a70ba`; improve-r3 merged again at `248a04c` (`b24395f`) and `620c7ba` (`401c716`,
 r3 close verify). **Status:
-implemented** (T080, 2026-12-06): the names below are the shipped ones; commits, deviations and test totals are in "Implementation" and
+implemented** (T080, 2026-12-06; tech-lead review r1 fixed the same day, see "Implementation"): the names below are the shipped ones; commits, deviations and test totals are in "Implementation" and
 "Verification". Dead Gate facts were re-read (read-only, `git show`) at `deadgate-server` `ba381cc` (HEAD of `develop` when read,
 2026-12-06): every cited file exists; the moved lines are corrected in the checklist below (T082).
 
@@ -43,7 +43,14 @@ Commits on `028-identity`:
 | `3d87c69` | 6 | sample `SampleLinkConflictSummary`, `SampleDefaultDisplayName`, sample HTTP test, KestrelDemo regenerated |
 | `ac520a0` | 7 | PCR identity / platform / unity-sdk / iap / sample-game, consumer guide §18.3 and §21, module-authoring §3.2, analytics guide |
 | `620c7ba` | merge | improve-r3 @ `401c716` (r3 close verify) merged |
-| (this commit) | 8 | Couchbase V-CB30..V-CB34 tests, this draft, `tasks.md` T080–T084, round summary row |
+| `b690b5f` | 8 | Couchbase V-CB30..V-CB34 tests, this draft, `tasks.md` T080–T084, round summary row (review r1 M2) |
+| `f203417` | review r1 M1 | the ticket keeps the expiry set at the link; the summary re-binds the epoch only; purpose `.v2` |
+| `d360064` | review r1 m1 | `GameServerException.AboutTarget` → `subject=target` |
+| `f97065e` · `2b26455` · `03f99d6` · `5ae8579` · `e5c3679` | review r1 m3 m4 m5 m2 m6 | docs: `retry=new_request` wording, BC-5, unfiltered `GetCounterparty`, no take-over audit row, purged id in pending receipts |
+| `2efe92a` | review r1 m7 | `AdapterOutboxBatch` validates the player id |
+| `0d31350` | review r1 nit | no counterparty allocations for one-player commands |
+| `9fda4d9` | merge | improve-r3 @ `e9a6654` merged |
+| (this commit) | review r1 | `tasks.md` "Review r1", this draft updated |
 
 Deviations from the spec / tasks (each recorded in `tasks.md`):
 
@@ -95,17 +102,20 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   (`rcpt::` + `ReceiptIds.Compute("adapter", playerId, operation, batchId)`) unless it exists; `RelayAsync(batch)` after the commit,
   best effort; the sweeper delivers anything left (crash, ambiguous commit). `AdapterOutboxBatch(playerId, operation, batchId)` takes
   1..16 entries (`AddOutbox`, `AddAnalyticsEvent`), batch player only; operation `<module>.<name>` and not a registered command. Each
-  violation throws before any read or write.
+  violation throws before any read or write; a batch player that is not a player id (`^[A-Za-z0-9_-]{1,64}$`) throws
+  `ArgumentException` in the constructor (review r1 m7).
 - Use a command first; `AdapterOutbox` is for code that must run its own transaction (analytics guide, consumer guide §21.5).
 
 ## Identity take-over (FR-020..FR-053)
 
 - **Ticket:** 409 `IDENTITY_CONFLICT` of `identity.link` gains details `conflict_ticket` (next to `provider`): Data Protection purpose
-  `gameserver.identity.link-conflict.v1`, application name `gameserver:{GameId}:{EnvironmentId}`, ≤ 1024 characters, expiry inside the
-  payload, `Identity:LinkConflict:TicketSeconds` (default 300, 60..1800). The holder's id never appears in the envelope.
+  `gameserver.identity.link-conflict.v2`, application name `gameserver:{GameId}:{EnvironmentId}`, ≤ 1024 characters, expiry inside the
+  payload, `Identity:LinkConflict:TicketSeconds` (default 300, 60..1800). The expiry is set once, at the 409, and is never extended:
+  the summary re-binds the ticket to the holder's current epoch with the same expiry, so a ticket chain lives at most `TicketSeconds`
+  (review r1 M1; `.v1` tickets of a pre-release build no longer open → `expired`). The holder's id never appears in the envelope.
 - **Summary** `POST /api/v1/identity/link-conflict` (`identity.link_conflict`, Player, no receipt): `LinkConflictRequest{conflict_ticket}`
-  → `QueryResponse` with `LinkConflictResult{pending_deletion_until_utc_ms, summary, conflict_ticket}` (a fresh ticket at the holder's
-  current epoch). Game hook `ILinkConflictSummaryProvider { Reads; IMessage? Summarize(LinkConflictHolder) }` (optional; ≤ 4096 bytes;
+  → `QueryResponse` with `LinkConflictResult{pending_deletion_until_utc_ms, summary, conflict_ticket}` (the ticket re-bound to the
+  holder's current epoch, same expiry as the one sent). Game hook `ILinkConflictSummaryProvider { Reads; IMessage? Summarize(LinkConflictHolder) }` (optional; ≤ 4096 bytes;
   unknown `Reads` id → one startup line).
 - **Take-over** `POST /api/v1/identity/link-take-over` (`identity.take_over_link`, Player command, touches `profile`,
   counterparty `profile`, `maxClaimMarkers: 1`): `TakeOverLinkRequest{conflict_ticket}` → `TakeOverLinkResult{provider, already_linked,
@@ -134,11 +144,14 @@ transaction is byte-identical (golden).
 ## Errors and Unity SDK (FR-080..FR-085)
 
 - Core `ErrorDetails.Subject` / `SubjectTarget` (`subject=target`: the error is about another player) and `Retry` / `RetryNewRequest`
-  (`retry=new_request`); `GameServerException.RetryWithNewRequestId` → `ExceptionMiddleware` adds the detail. Identity sets it on
-  `IDENTITY_PROOF_INVALID` of `identity.link` and provider login.
+  (`retry=new_request`: **this attempt** committed nothing; an earlier attempt of the same id may have); `GameServerException
+  .RetryWithNewRequestId` / `.AboutTarget` → `ExceptionMiddleware` merges `retry=new_request` / `subject=target` into the details (review
+  r1 m1). Identity sets `retry` on `IDENTITY_PROOF_INVALID` of `identity.link` and provider login; the framework sets `subject=target`
+  nowhere (the take-over's holder codes are HTTP 200 business answers): it is for game errors about another player.
 - SDK: `Notify` ignores an error with `subject=target` (no session clear, no `AccountBlocked`, every route);
   `GameServerError.RetryWithNewRequest`; the retry loop never resends it, the pending entry is dropped (`IsFinalAnswer`), and
-  `EarlierAttemptMayHaveCommitted` stays true when an earlier attempt may have committed.
+  `EarlierAttemptMayHaveCommitted` stays true when an earlier attempt may have committed — the game then refreshes its state before
+  reporting a failure (review r1 m3).
 - SDK additive API: `GetLinkConflictAsync(ticket, ct)` → `QueryResult<LinkConflictResult>`, `TakeOverLinkAsync(ticket, requestId?, ct)` →
   `CommandResult<TakeOverLinkResult>`, `LinkConflicts.TicketOf(error)` / `TicketDetail`, `ErrorCodes.LinkNotConflicted` /
   `LinkHolderSuspended` / `LinkHolderPurging`, `FrameworkRoutes.IdentityLinkConflict` / `IdentityTakeOverLink` (pinned by
@@ -173,7 +186,7 @@ link → 409 ticket → summary → take-over → provider login enters the call
 | 028/BC-2 | `IDENTITY_PROOF_INVALID` of `identity.link` / provider login carries details `retry=new_request`; the new SDK drops the pending entry (FR-081, FR-082) | clients with the new SDK that resent a link under the same id after restart | no resend | request a new credential and a new request id (the documented contract) |
 | 028/BC-3 | `OutboxDelivery.PlayerId` is the entry's player when the entry names one (FR-013) | custom `IOutboxConsumer`s that receive entries of counterparty commands | another player id than the receipt's | none for commands without a counterparty; read `delivery.PlayerId` as "the player this entry is about" |
 | 028/BC-4 | `identity.link` 409 details gain `conflict_ticket` (FR-021) | clients that treat the details map as closed (none known) | an extra key | ignore unknown keys |
-| 028/BC-5 | `OutboxEntry` and `AccountLoginWrite` gain members (record shape); `CommandDescriptor` constructor gains an optional parameter (binary) | code compiled against `v0.8.0` that constructs them without recompiling | `MissingMethodException` | recompile; source compatible |
+| 028/BC-5 | `OutboxEntry` and `AccountLoginWrite` gain members (record shape); `CommandDescriptor` constructor gains an optional parameter (binary); `LoginCompletion` constructor gains a `DefaultDisplayNames` parameter and `LoginCompletion.CompleteAsync` a last optional `bool verifyMapping = false` (review r1 m4) | code compiled against `v0.8.0` that constructs them or calls `CompleteAsync` without recompiling; code that builds `LoginCompletion` by hand (DI builds it) | `MissingMethodException`; a compile error for a hand-built `LoginCompletion` | recompile (source compatible); resolve `LoginCompletion` from DI or pass `DefaultDisplayNames` |
 | 028/BC-6 (zh-pvp) | The framework owns the take-over: game routes `/api/v1/account/cloud-summary`, `/api/v1/account/link-take-over` and game codes 50130–50132 are replaced by `/api/v1/identity/link-conflict`, `/api/v1/identity/link-take-over` and identity codes 14007–14009; analytics `audit_account` of the take-over becomes framework `identity_link` | zh-pvp server and client, BI | checklist below | checklist below; databases are reset at the bump |
 | 028/BC-7 | 025 `actorId` rule (FR-015): an analytics record of an entry that names its own player (`forPlayerId`) has `userID` = that player and **no** `actorId` (025 wrote `actorId` whenever it differed from `userID`); `operation` stays | BI joining another player's record to the actor; analytics file readers expecting `actorId` on such records | the field is absent | join the two records by an id in the fields (e.g. `linkChangeId`); commands without `forPlayerId` are unchanged |
 
@@ -182,7 +195,7 @@ Additive (no break): `ICounterpartyResolver<T>`, `CommandDescriptor.Counterparty
 `SetCounterparty`, `ReassignClaimAsync`, `AddOutbox(..., forPlayerId)`), `ClaimReassignment`, `AddAnalyticsEvent` / `AddAudit` overloads,
 `AdapterOutbox` / `AdapterOutboxBatch`, `IdentityMapping` / `IdentityMappings`, `ILinkConflictSummaryProvider` / `LinkConflictHolder`,
 `ILinkTakeOverRule` / `LinkTakeOverFacts`, `LinkTakeOverRules`, `IDefaultDisplayName`, `ProviderCredentials.FromWire`,
-`GameServerException.RetryWithNewRequestId`, `ErrorDetails`, `MapPlayerCommand` overload (sync mapper + after hook), kit
+`GameServerException.RetryWithNewRequestId` / `AboutTarget`, `ErrorDetails`, `MapPlayerCommand` overload (sync mapper + after hook), kit
 `IdentityTestSeams` and double counterparty members, the SDK members above, options, codes, routes, analytics type.
 
 ## Dead Gate (zh-pvp) upgrade items — after the `v0.8.1` tag
@@ -200,7 +213,7 @@ Server:
    reassign, cache refresh), `LinkConflictTickets` (the `conflict_token`), `IdentityMappings` (direct claim read),
    `ProviderCredentials.FromWire` (game `AccountLinkCredential`).
 2. **Delete** `src/ZhPvp.Game/Account/AccountLinkHandlers.cs` (68 lines; markers `:14`, `:50`), registrations
-   `src/ZhPvp.Game/GameModuleDefinition.cs:64-65`, route declarations `src/ZhPvp.Game/ZhPvpRoutes.cs:90-94` (properties
+   `src/ZhPvp.Game/GameModuleDefinition.cs:63-65`, route declarations `src/ZhPvp.Game/ZhPvpRoutes.cs:90-94` (properties
    `AccountCloudSummary`, `AccountLinkTakeOver`), templates `:40-41`, and the two names in the `All` list `:123`. Replaced by:
    framework routes `identity.link_conflict` / `identity.take_over_link` (identity module, `DependsOn` already).
 3. `src/ZhPvp.Game/Account/AccountLink.cs` (202 lines): delete `LinkOwnerState` (`:7-16`), `CloudSummaryCommand` (`:24-31`),
@@ -254,8 +267,8 @@ Client (Unity, outside this repo):
 - D-A: two-player operations are runner commands with **one counterparty** (≤ 2 aggregates, total touches ≤ 4), not a system writer;
   scoped and counterparty are exclusive. The receipt stores no counterparty id / aggregates.
 - D-B: claim reassign only inside a command; `ClaimStore` stays insert-only; a reassign counts toward `MaxClaimMarkers`.
-- D-C: conflict ticket TTL **300 s**, sealed with the shared Data Protection key ring, expiry inside the payload; the take-over takes the
-  ticket and **no credential**.
+- D-C: conflict ticket TTL **300 s** from the 409, never extended by a summary (review r1 M1), sealed with the shared Data Protection key
+  ring, expiry inside the payload; the take-over takes the ticket and **no credential**.
 - D-D: summary content from an optional game provider returning a game protobuf message in `bytes summary` (≤ 4 KiB); server-only
   aggregates in its `Reads` are passed whole (explicit opt-in), client-visible ones filtered as for another player.
 - D-E: former holder policy **`RequestDeletion`** (zh-pvp behaviour) with `Keep` as the alternative; both raise the epoch; the game hook
@@ -285,8 +298,9 @@ Client (Unity, outside this repo):
   key (`identities/golden:golden-subject-0028` in the provider login's bundle read). SDK public API baseline unchanged; 028 additions
   pinned. Race tests (T046): 42 tests of the race / HTTP / query / conflict / ticket classes, 20 consecutive runs in-memory and 20 on
   File, 0 failures.
-- Phase 8 adds Couchbase tests only (8, skipped without a cluster); the in-memory and File totals after review r1 are in "Review r1"
-  below.
+- Phase 8 adds Couchbase tests only (8, skipped without a cluster).
+- After review r1 (at `9fda4d9`): Release build `--no-incremental` 0 warnings / 0 errors; full suite **4 459 tests: in-memory 4 289 passed / 170 skipped / 0 failed**; **File 4 289 / 170 / 0** (+14 tests since T080: 8 Couchbase-only, skipped here, and 6 review tests). Goldens unchanged since
+  T080. Couchbase: `CouchbaseLinkTakeOverTests` (V-CB30..V-CB34) 8 / 8 pass (2026-12-06, 170 s, after the merge); the full Couchbase project was not re-run (its one run, before review r1, is in the VERIFY table). Allocation of a one-player command: 22 464–22 472 B vs 22 416 B on improve-r3 (review r1 nit).
 
 ### VERIFY (T081; local Couchbase EE 7.6.13, `docs/guides/local-real-env-testing.md` §2, `-- --parallel none`)
 
@@ -311,6 +325,15 @@ Class `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseLinkTakeOve
   blocks (counterparty, reassign, per-entry outbox player).
 - Game take-over rule codes are not checked against the error catalog (see "Deviations").
 - Other instances see the former holder's session end within `Identity:CacheSeconds` (the serving instance refreshes at once).
+- No `gm_audit` row for a take-over (review r1 m2): SEC-14 lets only GM commands write audit and the take-over is a Player command. The
+  lasting trail is the `identity_link` records (`role = giver` with the former holder's `userID`, joined by `linkChangeId`), the claim's
+  `reassignedAtUtc` + `receiptId`, and the Information log line (PCR identity).
+- A receipt still pending or dead-lettered when the former holder is purged keeps `outbox[].playerId` = the holder (review r1 m6): the
+  purge rewrites receipts whose own `playerId` is the purged player; finding other players' receipts by entry needs a new index. Relayed
+  receipts expire (slice 019) and take the id with them (PCR platform §28).
+- A provider's **first** login (no profile yet) reads the mapping key twice inside the login transaction: in the bundle with the
+  profile (FR-050, `VerifyAnchorOnUpdate`) and again in the creation read (`[anchor, account keys]`, 010 R9). Returning logins read it
+  once in the transaction (V-CB34). Left as is: one extra key read per new account (review r1 nit).
 - Couchbase test isolation (pre-existing, not 028): `SampleHostFlavorTests` and `CouchbaseProvisioningTests` share one provisioned scope
   and its one `dataprotection/keyring` document. When a Staging host (random `StagingSecrets` master key, id `k1`) writes the first key,
   later hosts with another or no master key cannot decrypt it and every antiforgery call answers 500. It passes when a Development host

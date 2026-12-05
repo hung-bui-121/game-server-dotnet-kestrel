@@ -394,3 +394,22 @@ T040/T044/T045. Inside phase 4: T040 → T041 → {T042, T043, T045} → T044 �
 | Default display name repairs old accounts at login and changes snapshots unexpectedly | low | opt-in registration; zh-pvp upgrade item 7 covers `persona.init`'s legacy-name rule |
 | Adapter outbox misused as a receipt writer | low | architecture rule T022, carrier has no aggregates and an id namespace of its own |
 | Flaky race tests on the full parallel run | med | commit gates instead of delays, 20-run loop in T046, File run separate |
+
+## Review r1 (tech-lead, CONDITIONAL → fixed 2026-12-06)
+
+| Finding | Fix | Commit |
+| --- | --- | --- |
+| M1 security: the ticket chain never expired (each summary re-sealed a new expiry) | `LinkConflictTickets.Refresh` keeps `ExpiresAtUtc`, only the holder epoch is re-bound; purpose `gameserver.identity.link-conflict.v2`; FR-020/FR-032, D-C, proto, SDK doc, guide §21.1, PCR identity / unity-sdk; tests: summary polls near expiry do not extend it, the expired chain answers `expired` on summary and take-over | `f203417` |
+| M2 phase 8 uncommitted | draft, `CouchbaseLinkTakeOverTests`, csproj link, T080–T084 committed; placeholders replaced (Couchbase full run below) | `b690b5f` |
+| m1 `subject=target` had no producer | `GameServerException.AboutTarget` → `ExceptionMiddleware.DetailsOf` merges `subject=target` (with `retry` when both); test `A_failure_about_the_target_player_merges_subject_target_into_its_details`. The framework sets it nowhere: the take-over's holder codes are HTTP 200 business answers; guide §21.3 tells games how to mark their own errors | `d360064` |
+| m2 no audit trail of the former holder | SEC-14 (`CommitRules.CheckAudit`) allows audit in GM commands only and the take-over is a Player command: documented gap + lasting trail in PCR identity, Known limitations | `5ae8579` |
+| m3 `retry=new_request` wording | "this attempt committed nothing"; guide / SDK docs: refresh state before reporting failure when `EarlierAttemptMayHaveCommitted`; risk row corrected | `f97065e` |
+| m4 BC-5 incomplete | `LoginCompletion` constructor (`DefaultDisplayNames`) and `CompleteAsync(..., verifyMapping)` in spec BC-5, PCR platform, draft | `2b26455` |
+| m5 unfiltered `GetCounterparty` | module-authoring §3.2, consumer guide §21.5, PCR platform §28: never return it to the actor; filter like `OtherPlayerStates` | `03f99d6` |
+| m6 purged holder id in pending receipts | not cheap: the purge finds receipts by their own `playerId`; finding other players' receipts by entry needs a new index → Known limitation (PCR platform §28, draft) | `e5c3679` |
+| m7 adapter batch player not validated | `CounterpartyIds.IsPlayerId` in the `AdapterOutboxBatch` constructor → `ArgumentException`; Theory test (64 chars OK, 65 / space / `/` / `:` / non-ASCII throw); PCR platform | `2efe92a` |
+| nits | lazy counterparty dictionaries, no `Concat` iterators in the runner and `ReceiptClaimKeys` without a counterparty. Allocation probe (`NoSplitAllocationTests`, `GAMESERVER_PERF=1`, 3 runs): improve-r3 `e9a6654` 22 416 B/command, 028 before 22 737, after 22 464–22 472 (+≈50 B: three context fields, one closure field and one state-machine field are wider; no new object). zh-pvp item 2 → `GameModuleDefinition.cs:63-65`. Double mapping read on a provider's first login left as is (noted in the draft) | `0d31350` |
+| merge | improve-r3 @ `e9a6654` merged | `9fda4d9` |
+
+Verification after review r1 (at `9fda4d9`): Release build `--no-incremental` 0 warnings / 0 errors; full suite **4 459 tests: in-memory 4 289 passed / 170 skipped / 0 failed**; **File 4 289 / 170 / 0** (+14 tests since T080: 8 Couchbase-only, skipped here, and 6 review tests). Couchbase:
+`CouchbaseLinkTakeOverTests` (V-CB30..V-CB34) 8 / 8 pass (2026-12-06, 170 s, after the merge); the full Couchbase project was not re-run (its one run, before review r1, is in the VERIFY table).
