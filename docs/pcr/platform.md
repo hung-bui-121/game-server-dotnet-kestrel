@@ -2315,13 +2315,17 @@ analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn f
   đăng ký → cùng instance store (`AddInMemoryDocumentStore`, File, `AddCouchbaseDocumentStore`). `KeyScanQuery(Collection, Prefix = "")`:
   tên collection theo luật truy vấn bảo trì, prefix khác null và ≤ 250 byte UTF-8, `""` = cả collection. Query sai →
   `ArgumentException` ngay khi gọi (trước khi enumerate).
-- Hợp đồng: enumerate = **một lượt đầy đủ** qua các key của collection bắt đầu bằng prefix; chỉ key (đọc nội dung bằng `GetAsync`);
-  **thứ tự không xác định** (in-memory/File tình cờ theo ordinal — không test, doc hay caller nào dựa vào); document tồn tại suốt lượt
-  được trả đúng một lần; document tạo/xoá trong lượt có thể có hoặc không; document hết hạn bị bỏ khi store biết. Enumerate hai lần =
-  hai lượt. Cancellation dừng lượt (`OperationCanceledException`). Collection chưa provision → `CollectionNotProvisionedException`
-  từ enumeration. Mọi collection đã provision quét được, kể cả `pa_*` và `receipts` (chỉ đọc).
-- Không có cursor: tiếp tục là việc của caller. Job làm việc idempotent theo từng key và bắt đầu lượt mới sau crash, mất lease hay
-  run bị huỷ. Ví dụ đã compile: `OrphanSweepJob` trong `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` (consumer guide §18.2).
+- Hợp đồng: enumerate = **một lượt** qua các key của collection bắt đầu bằng prefix **theo trạng thái store giữ lúc lượt bắt đầu — trên
+  Couchbase là snapshot trên đĩa của từng vbucket, nên document ghi hoặc xoá ngay trước lượt có thể thiếu hoặc vẫn còn** (xem "Độ mới"
+  dưới); chỉ key (đọc nội dung bằng `GetAsync`); **thứ tự không xác định** (in-memory/File tình cờ theo ordinal — không test, doc hay
+  caller nào dựa vào); document tồn tại suốt lượt (Couchbase: đã xuống đĩa trước khi lượt bắt đầu) được trả đúng một lần; document
+  tạo/xoá trong lượt có thể có hoặc không; document hết hạn bị bỏ khi store biết. Enumerate hai lần = hai lượt. Cancellation dừng lượt
+  (`OperationCanceledException`). Collection chưa provision → `CollectionNotProvisionedException` từ enumeration. Mọi collection đã
+  provision quét được, kể cả `pa_*` và `receipts` (chỉ đọc).
+- Luật cho job: không có cursor, tiếp tục là việc của caller. Job làm việc **idempotent theo từng key** và **chạy lại được** (bắt đầu
+  lượt mới sau crash, mất lease hay run bị huỷ). Job mà kết quả phải **đầy đủ** ("không còn orphan") chỉ kết thúc sau một lượt không
+  tìm thấy việc, hoặc sau một lượt bắt đầu muộn hơn lần ghi liên quan cuối cùng ít nhất một độ trễ mà job ghi rõ (025 review r1 m4).
+  Ví dụ đã compile: `OrphanSweepJob` trong `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` (consumer guide §18.2).
 - In-memory/File: dưới lock, snapshot key còn sống của collection theo prefix, trả ngoài lock, kiểm token giữa các key.
 - Couchbase: KV range scan, `ScanOptions().IdsOnly(true)`; `PrefixScan(prefix)`, prefix rỗng → `RangeScan()`; id trả ngay khi SDK
   stream (không buffer, không sort). Cần **Couchbase Server 7.6+** (server cũ → `NotSupportedException` có `Fix:`, không kiểm lúc

@@ -2634,7 +2634,8 @@ if (!alive)
 ### 18.2 Walking a collection in a lease job
 
 A collection with no field to query (no `ReferenceQuery` index) is listed with `IMaintenanceScanStore`: one pass over the keys
-that start with a prefix. Take it in the constructor of an `ILeaseJob` (never in a query handler, scope resolver or grant
+that start with a prefix **as the store holds them when the pass starts — on Couchbase, the vbuckets' on-disk snapshot, so a
+document written or removed shortly before the pass may be missing or still listed**. Take it in the constructor of an `ILeaseJob` (never in a query handler, scope resolver or grant
 resolver: startup rejects that with one line).
 
 ```csharp
@@ -2664,7 +2665,10 @@ registered with `JobDescriptor` by a test module): a run cancelled mid-pass leav
 
 - **No order and no cursor.** Keys arrive in an unspecified order (in-memory and File happen to be sorted; Couchbase is not).
   A run that stops (shutdown, lost lease, cancellation) does not resume: the next run starts a new pass. So make the work per
-  key idempotent (a removed key is simply gone; a CAS write that loses is judged again next pass).
+  key idempotent (a removed key is simply gone; a CAS write that loses is judged again next pass) and the job restartable.
+- **"Complete" needs a quiet pass.** A job whose result must be complete ("no orphan left") finishes only after a pass that
+  found no work, or after a pass that started at least a delay the job documents after the last write that could create work.
+  One pass alone proves nothing on Couchbase (see below).
 - **Exactly once per pass** for documents that exist for the whole pass; a document created or removed during the pass may or
   may not appear. On Couchbase the scan reads the vbuckets' **on-disk** snapshot: a document written or removed shortly before
   the pass may be missing or still listed until it is persisted (and for a moment after: even a durable write can lag about a
