@@ -50,7 +50,7 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 | `utcOffset` | string | offset **tại thời điểm đó** (`+07:00`; `Europe/London` là `+00:00` mùa đông, `+01:00` mùa hè) |
 | `receiptId` | string | receipt của server — chỉ record ít-nhất-một-lần (payment, ledger, dev_command, event của game từ command) |
 | `operation` | string | (slice 025) lệnh server đã ghi record, ví dụ `iap.purchase`, `economy.adjust`, `cheat.grant` — cùng các record có `receiptId` |
-| `actorId` | string, tuỳ chọn | (slice 025) chỉ khi người chạy lệnh không phải chính player: staff id của GM (hoặc actor system do consumer tự dựng) |
+| `actorId` | string, tuỳ chọn | (slice 025) chỉ khi người chạy lệnh không phải chính player: staff id của GM (hoặc actor system do consumer tự dựng). Từ slice 028: **không** có trên record mà lệnh ghi cho một player khác người chạy (ví dụ record `giver` của `identity_link`): `userID` là player đó và id của người chạy không bao giờ nằm trong record |
 
 `{time}` là `chargeTime` với payment, `changeTime` với ledger, `activeTime` với login và `commandTime` với dev_command. Field chung
 đứng trước field riêng của event, theo thứ tự bảng trên. `login` không có `receiptId`, `operation`, `actorId`.
@@ -150,6 +150,22 @@ HAVING COUNT(DISTINCT substr(activeTime, 1, 10)) > 3
 Nhiều record `login`/`resume` cho một player trong một ngày local là bình thường (nhiều instance, restart, login lại): **đếm
 ngày phân biệt, không đếm record**. "Ngày" của `resume` là ngày local của deployment (`timeZone`).
 
+### `identity_link` v1 (slice 028)
+
+Một lần chuyển liên kết danh tính (`identity.take_over_link`): **hai** record, một cho mỗi player, cùng `receiptId` và `operation`.
+
+| Field | Kiểu | Ý nghĩa |
+| --- | --- | --- |
+| `activeTime`, `activeTimeUtc` | string | giờ server của lần chuyển |
+| `action` | string | `take_over` |
+| `role` | string | `receiver` (player nhận identity, `userID` = người gọi) hoặc `giver` (player mất identity, `userID` = người giữ cũ) |
+| `provider` | string | provider của identity: `pgs`, `gamecenter` hoặc provider của game (không bao giờ subject của provider) |
+| `linkChangeId` | string | nối hai record của cùng lần chuyển (`JOIN ... ON linkChangeId`) |
+
+Không record nào chứa id của player kia, và không có `actorId`. Ít-nhất-một-lần (commit cùng receipt): dedupe theo
+(`receiptId`, `role`). Record `giver` nằm trong receipt của người nhận: nếu nó còn chờ giao khi người giữ cũ bị purge (relay tồn đọng
+lâu hơn `GraceDays`), nó được giao với id thật của người giữ cũ sau purge — chấp nhận (grace ≥ 1 ngày so với relay vài giây).
+
 ## 7. Phiên bản schema
 
 - `schemaVersion` theo từng event. Thêm field tuỳ chọn: giữ version — reader **phải bỏ qua field lạ**.
@@ -231,3 +247,9 @@ Event có file riêng (`…-tutorial_done-…`), envelope chuẩn (`eventTime`/`
 bị bỏ trên record mà envelope ghi key đó (một log lỗi mỗi type). `new AnalyticsEventType(...) { Omit = AnalyticsFieldOmission.Empty }`
 bỏ thêm field rỗng (`""`, `false`, mảng/object rỗng, đệ quy; số giữ) khỏi payload và dòng (PCR platform mục 27). Event
 best effort từ adapter: `IAnalyticsEmitter.TryEmit`. Đây là **preview**: field của event game chưa phải hợp đồng công bố.
+
+### Analytics bền ngoài command (slice 028)
+
+Ưu tiên ghi event trong một command (`context.AddAnalyticsEvent`: commit cùng receipt, ít-nhất-một-lần). Code adapter đã có transaction
+riêng mà cần record bền: `AdapterOutbox` (`AdapterOutboxBatch.AddAnalyticsEvent` + `StageAsync(tx, batch)` trong transaction,
+`RelayAsync` sau commit; PCR platform mục 28, consumer guide §21.4). `IAnalyticsEmitter.TryEmit` vẫn best effort (mất được).

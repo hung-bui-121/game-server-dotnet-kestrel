@@ -134,6 +134,78 @@ reject với `OK`: framework đổi thành `INTERNAL`. State của người chơ
 store, `PlayerSnapshotReader`, writer, runner hay `IServiceProvider` (startup fail): đọc qua `IQueryContext`. Đăng ký `Queries = [Query.Define<CardQuery, CardResult>(CardHandler.Descriptor).HandledBy<CardHandler>()]`
 trong descriptor (mục 4). Chi tiết: consumer guide §16, PCR platform §26.
 
+### 3.2 Command đổi player khác (slice 028 — FG-047)
+
+Một command có thể đọc và ghi aggregate của **một** player thứ hai (counterparty) trong cùng transaction, chuyển claim giữa hai
+player và ghi outbox / analytics cho player kia. Ví dụ thật: `identity.take_over_link` (`src/GameServer.Modules.Identity/LinkTakeOverHandler.cs`).
+
+```csharp
+public static CommandDescriptor Descriptor { get; } = new(
+    "identity.take_over_link",
+    touches: [IdentityAggregates.Profile],
+    maxClaimMarkers: 1,
+    profile: SecurityProfile.Player,
+    counterpartyTouches: [IdentityAggregates.Profile]); // 0..2 id; Touches + CounterpartyTouches ≤ 4
+
+// Resolver: thuần trên request (không store, clock, I/O); null = không có counterparty.
+public sealed class TakeOverCounterparty : ICounterpartyResolver<TakeOverLinkCommand>
+{
+    public string? Resolve(TakeOverLinkCommand request) => request.Ticket?.HolderId;
+}
+
+// Descriptor của module
+Command.Define<TakeOverLinkCommand, TakeOverLinkResult>(TakeOverLinkHandler.Descriptor)
+    .HandledBy<TakeOverLinkHandler>()
+    .WithCounterparty<TakeOverCounterparty>();
+```
+
+Trong handler:
+
+```csharp
+var moved = await context.ReassignClaimAsync(IdentityCollections.Identities, key, holderId, callerId); // Reassigned, Missing, OtherOwner, AlreadyNewOwner
+var holder = context.GetCounterparty<ProfileState>(IdentityAggregates.Profile);                      // null: không có document
+// ... quyết định trên những gì vừa đọc (mỗi attempt chạy lại) ...
+context.Set(IdentityAggregates.Profile, newCaller);
+context.SetCounterparty(IdentityAggregates.Profile, newHolder);                                       // chỉ document đã tồn tại
+context.AddAnalyticsEvent(IdentityLink, receiverFields);
+context.AddAnalyticsEvent(IdentityLink, giverFields, holderId);                                       // forPlayerId: record của player kia
+```
+
+Luật (PCR platform §28): id resolve một lần mỗi lần chạy, không bao giờ khi replay; id = caller hay id sai dạng → `INTERNAL`.
+Counterparty **không** qua guard (ban, deletion) và **không** bị lease: handler tự kiểm trạng thái của player kia từ state đọc được (ví dụ
+take-over từ chối holder bị ban, đang purge). Không `SetCounterparty` lên document không tồn tại (không tạo dữ liệu của player khác).
+Receipt không lưu id hay aggregate của counterparty; record analytics của player kia mang `userID` của nó, không `actorId`.
+`ReassignClaimAsync` tính vào `MaxClaimMarkers`; hai owner phải là actor và counterparty. Không vừa scoped (mục trên) vừa counterparty.
+
+Test bằng kit (`tests/GameServer.Platform.Web.Tests/LinkTakeOverKitTests.cs`): seed state của counterparty và claim nó đang giữ, chạy
+handler, đọc những gì nó sẽ ghi cho cả hai player, claim nó chuyển và outbox của mỗi player, rồi kiểm luật commit:
+
+```csharp
+var context = CommandContextDouble.Create(TakeOverLinkHandler.Operation, new IdentityModule())
+    .AsPlayer(Caller)
+    .At(Now)
+    .WithCounterparty(Holder)
+    .Seed(IdentityAggregates.Profile, new ProfileState { Identities = ["guest:caller"] })
+    .SeedCounterparty(IdentityAggregates.Profile, new ProfileState { SessionEpoch = 3, Identities = ["guest:holder", Key] })
+    .SeedClaim(IdentityCollections.Identities, Key, Holder);
+var ticket = new LinkConflictTicket(Caller, Key, "pgs", Holder, 3, Now.AddMinutes(5));
+var handler = new TakeOverLinkHandler(new LinkTakeOverPolicy(FormerHolderPolicy.RequestDeletion, GraceDays: 30), []);
+
+var outcome = await handler.HandleAsync(new TakeOverLinkCommand(ticket), context);
+
+outcome.IsOk.ShouldBeTrue();
+context.Written<ProfileState>(IdentityAggregates.Profile)!.Identities.ShouldBe(["guest:caller", Key]);
+var holder = context.WrittenCounterparty<ProfileState>(IdentityAggregates.Profile)!;
+holder.Identities.ShouldBe(["guest:holder"]);
+holder.SessionEpoch.ShouldBe(4);
+context.ReassignedClaims.ShouldBe([new RecordedReassignment(IdentityCollections.Identities, Key, Holder, Caller)]);
+context.Outbox.Select(e => (e.Kind, e.PlayerId)).ShouldBe([(AnalyticsOutbox.Kind, null), (AnalyticsOutbox.Kind, Holder)]);
+context.CheckCommit(outcome).ShouldBeEmpty();
+```
+
+Double áp cùng luật và message như runner (id ngoài `CounterpartyTouches`, owner không hợp lệ, `forPlayerId` lạ). Từ chối thì
+`context.Writes` và `context.CounterpartyWrites` rỗng.
+
 ## 4. Descriptor và đăng ký
 
 ```csharp

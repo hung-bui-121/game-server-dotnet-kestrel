@@ -297,20 +297,34 @@ Checkpoint 6: commit `feat(sample): link take-over and default display name in t
 
 ## Phase 7 — Docs (FR-053, FR-064, FR-091)
 
-- [ ] T070 PCR identity (`docs/pcr/identity.md`): new section "Chuyển liên kết (slice 028)" — flow, ticket, query, command, codes
+- [x] T070 PCR identity (`docs/pcr/identity.md`): new section "Chuyển liên kết (slice 028)" — flow, ticket, query, command, codes
   14007-14009 with details, policy, analytics `identity_link`, races and the invariant "a move always writes the former holder's profile",
   purge contract (FG-047 h), login `identity_moved`, default display name, `retry=new_request` on proof errors; endpoint table rows. Done
   when: every FR-0xx of identity is cited in the section; no game name. Effort M.
-- [ ] T071 PCR platform + module-authoring: counterparty (rules, receipt contents, limiter / guards not applied), `ReassignClaimAsync`,
+  — docs/pcr/identity.md: endpoint rows for link-conflict and link-take-over + section 'Chuyển liên kết (slice 028)' (ticket, summary as
+  declared endpoint with the FR-034 result, take-over table, codes 14007-14009, policy, game rule, identity_link, races and the invariant,
+  purge contract, identity_moved, default display name, retry=new_request); cites FR-020..022, 030..034, 040..053, 070..074, 081..082; no
+  game name.
+- [x] T071 PCR platform + module-authoring: counterparty (rules, receipt contents, limiter / guards not applied), `ReassignClaimAsync`,
   per-entry outbox player, `AdapterOutbox`, `subject` / `retry` details, constitution principle I note (counterparty touches count in the
   4). Done when: sections link each other; module-authoring has the kit example of T047. Effort M.
-- [ ] T072 Consumer guide (`docs/guides/consumer-guide.md`): "Google account conflict (USE LOCAL / USE CLOUD)" end to end for a game (server
+  — docs/pcr/platform.md: §27 gains the 028 actorId rule (FR-015, 028/BC-7) and new §28 (counterparty, reassign incl. AlreadyNewOwner,
+  per-entry outbox player, AdapterOutbox, subject / retry details, breaking BC-3/5/7; constitution principle I note: counterparty touches
+  count in the 4); docs/guides/module-authoring.md §3.2 with the T047 kit example; sections link each other.
+- [x] T072 Consumer guide (`docs/guides/consumer-guide.md`): "Google account conflict (USE LOCAL / USE CLOUD)" end to end for a game (server
   hooks, client calls, retry contract), "Default display name", "Durable analytics outside a command"; analytics guide event
   `identity_link`. Done when: snippets compile against the sample (copied from it). Effort M.
-- [ ] T073 PCR unity-sdk: new calls, codes, `subject=target`, `RetryWithNewRequest` and pending-store rule. Done when: table rows for every
+  — docs/guides/consumer-guide.md §18.3 (no actorId on another player's record) and new §21 (flow USE LOCAL / USE CLOUD, server hooks
+  copied from the sample, client calls + retry contract, AdapterOutbox, counterparty pointer, default display name copied from the
+  sample); analytics guide: actorId row, identity_link v1, durable analytics outside a command (FR-064).
+- [x] T073 PCR unity-sdk: new calls, codes, `subject=target`, `RetryWithNewRequest` and pending-store rule. Done when: table rows for every
   new SDK member pinned in T052. Effort S.
-- [ ] T074 PCR iap: FG-041 closed as support procedure (`granted_to`, GM `economy.adjust`), building blocks named (D-L). Done when: section
+  — docs/pcr/unity-sdk.md section 'Chuyển liên kết danh tính và details lỗi': one row per member pinned in T052 (QueryResult wrapper
+  noted), subject=target and retry=new_request rules, pending-store rule, old-SDK note, tests.
+- [x] T074 PCR iap: FG-041 closed as support procedure (`granted_to`, GM `economy.adjust`), building blocks named (D-L). Done when: section
   present, `v0.8.0` "planned with K" note superseded. Effort S.
+  — docs/pcr/iap.md: 'slice K' note replaced; new 'FG-041: quy trình support' (granted_to, GM extref_claims, economy.adjust grant with
+  audit, refunds in the store console) and the 028 building blocks of a future iap.transfer (D-L).
 
 Checkpoint 7: commit `docs(identity): take-over, counterparty, adapter outbox, default name (028 T070-T074)`.
 
