@@ -19,7 +19,8 @@ public sealed record RecordedRead(string PlayerId, string AggregateId);
 /// <para>
 /// Players: seed aggregates of any player with <see cref="Seed{TState}"/> (an aggregate not seeded reads as its default state) and
 /// break one with <see cref="Break"/>. Another player's state comes without the members its wire mapper declares hidden, as in a host
-/// (review r1 M1). The status of another player is the one given to <see cref="WithStatus"/>, else
+/// (review r1 M1). The double has no services, so it applies no client state filter (<c>AddClientStateFilter</c>, 027 review r1 M2:
+/// e.g. the economy's catalog-hidden resources left in a visible member by a <c>clientVisible</c> flip); test those over a host. The status of another player is the one given to <see cref="WithStatus"/>, else
 /// <see cref="PlayerStatus.Active"/> when the player has a seed or a broken aggregate and <see cref="PlayerStatus.Unavailable"/>
 /// otherwise (an unknown player). The caller is always <see cref="PlayerStatus.Active"/>, as in a host.
 /// </para>
@@ -218,7 +219,7 @@ public sealed class QueryContextDouble : IQueryContext
         }
     }
 
-    private QueryContext Inner => _inner ??= new QueryContext(_actor, _now, _config, Descriptor, _aggregates, StatusOf, LoadAsync, _hidden);
+    private QueryContext Inner => _inner ??= new QueryContext(_actor, _now, _config, Descriptor, _aggregates, StatusOf, LoadAsync, _hidden, ClientStateFilters.None);
 
     private void Violated(InvalidOperationException exception)
     {

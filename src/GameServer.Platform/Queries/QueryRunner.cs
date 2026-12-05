@@ -23,6 +23,7 @@ public sealed class QueryRunner(
     PlayerSnapshotReader reader,
     IPlayerStatusSource statuses,
     IHiddenStateMembers hidden,
+    ClientStateFilters filters,
     IGameConfig config,
     IClock clock,
     PerPlayerQueryLimiter limiter,
@@ -118,7 +119,8 @@ public sealed class QueryRunner(
             descriptor.Reads.Distinct(StringComparer.Ordinal).ToDictionary(id => id, registry.GetAggregate, StringComparer.Ordinal),
             statuses.GetStatusAsync,
             ReadAsync,
-            hidden);
+            hidden,
+            filters);
 
         IQueryOutcome outcome;
         byte[] result = [];

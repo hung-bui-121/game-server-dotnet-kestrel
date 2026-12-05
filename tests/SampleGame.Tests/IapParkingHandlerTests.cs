@@ -363,9 +363,47 @@ public sealed class IapParkingHandlerTests
         outcome.Result!.Parked.ShouldBe([new IapGrant("voucher", 1)]);
         context.PreviewCommit(outcome).Writes.Select(w => w.AggregateId).ShouldBe([IapAggregates.Iap]);
         var parked = context.Written<IapState>(IapAggregates.Iap)!;
+        parked.Parked.ShouldHaveSingleItem().Reason.ShouldBe(ParkedPurchase.RetiredResourceReason, "027 review r1 n2: not a quantity limit");
         var delivery = Deliver(gems: 0, swords: 0, parked);
         (await new IapDeliverParkedHandler(resources, _reporter).HandleAsync(new IapDeliverParkedCommand(), delivery)).Result!.Remaining.ShouldBe(1);
         _reporter.Lines.ShouldBe([$"retired_resource {Player} {parked.Parked[0].Id} voucher"]);
+    }
+
+    /// <summary>
+    /// 027 review r1 M2: <c>Granted</c>, <c>Parked</c> and the delivered grants never name a resource the catalog marks hidden; the wallet
+    /// and the stored parked entry still get every grant.
+    /// </summary>
+    [Fact]
+    public async Task Purchase_and_delivery_results_leave_out_hidden_resources()
+    {
+        var resources = new ResourceCatalog([.. Resources.All, new ResourceDefinition("vip", ResourceKind.Currency, 1_000, "VIP points") { ClientVisible = false }]);
+        var catalog = new IapCatalog
+        {
+            Products = new Dictionary<string, IReadOnlyList<IapGrant>>(StringComparer.Ordinal) { ["google:vip_pack"] = [new IapGrant("gem", 100), new IapGrant("vip", 5)] },
+        };
+        var handler = new IapPurchaseHandler(catalog, resources, _reporter);
+
+        var fits = Purchase(gems: 0);
+        var granted = await handler.HandleAsync(Valid("vip_pack", "t20"), fits);
+
+        granted.Result!.Granted.ShouldBe([new IapGrant("gem", 100)]);
+        fits.Written<WalletState>(EconomyAggregates.Wallet)!.HiddenBalances.ShouldBe(new Dictionary<string, long> { ["vip"] = 5 });
+
+        var full = Purchase(gems: GemCap);
+        var parked = await handler.HandleAsync(Valid("vip_pack", "t21"), full);
+
+        parked.Error.ShouldBe(IapErrors.PurchaseParked);
+        parked.Result!.Parked.ShouldBe([new IapGrant("gem", 100)]);
+        var state = full.Written<IapState>(IapAggregates.Iap)!;
+        var entry = state.Parked.ShouldHaveSingleItem();
+        entry.Grants.ShouldBe([new IapGrant("gem", 100), new IapGrant("vip", 5)], "the stored entry keeps what was paid for");
+        entry.Reason.ShouldBe(ParkedPurchase.QuantityLimitReason);
+
+        var delivery = Deliver(gems: 0, swords: 0, state);
+        var delivered = await new IapDeliverParkedHandler(resources, _reporter).HandleAsync(new IapDeliverParkedCommand(), delivery);
+
+        delivered.Result!.Delivered.ShouldHaveSingleItem().Grants.ShouldBe([new IapGrant("gem", 100)]);
+        delivery.Written<WalletState>(EconomyAggregates.Wallet)!.HiddenBalances.ShouldBe(new Dictionary<string, long> { ["vip"] = 5 });
     }
 
     private static ResourceCatalog WithVoucher(bool retired) =>

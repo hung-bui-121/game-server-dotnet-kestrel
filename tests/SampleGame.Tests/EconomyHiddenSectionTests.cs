@@ -1,6 +1,8 @@
 using GameServer.Modules.Economy;
+using GameServer.Platform.Aggregates;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using CheatGrantRequest = GameServer.Modules.Economy.Protocol.V1.CheatGrantRequest;
 using CheatGrantResult = GameServer.Modules.Economy.Protocol.V1.CheatGrantResult;
@@ -51,6 +53,46 @@ public sealed class EconomyHiddenSectionTests
         Wallet(relogin.Sections).ShouldBe(new Dictionary<string, long> { ["gold"] = 10 });
         // The new login replaced the session: the snapshot goes with its token.
         (await new GamePlayer(host.BearerClient(relogin.SessionToken), relogin.PlayerId).WalletAsync()).Balances.ShouldBe(new Dictionary<string, long> { ["gold"] = 10 });
+    }
+
+    /// <summary>
+    /// 027 review r1 M2: a key of a resource turned hidden after it was granted stays in <c>Balances</c> until the next economy write; the
+    /// wallet's client state filter keeps it off the replay, the login and the snapshot meanwhile, and the next write moves it.
+    /// </summary>
+    [Theory]
+    [InlineData(TestStoreKind.InMemory)]
+    [InlineData(TestStoreKind.File)]
+    public async Task A_hidden_resource_left_in_balances_by_a_flip_reaches_no_section(TestStoreKind store)
+    {
+        using var config = new SeededConfig().With(ResourceCatalog.ConfigFile, Resources);
+        await using var host = await SampleTestHost.StartAsync(modules: GameHttp.FullGame, settings: config.Apply, storeKind: store);
+        var localId = IdentityHttp.NewLocalId();
+        var secret = IdentityHttp.NewSecret();
+        var login = await host.Client().LoginAsync(localId, secret);
+        var player = new GamePlayer(host.BearerClient(login.SessionToken), login.PlayerId);
+        var requestId = ProtobufHttp.NewRequestId();
+        (await player.CommandAsync(CheatModule.GrantRoute, new CheatGrantRequest { Resource = "gold", Quantity = 10 }, requestId)).Code.ShouldBe("OK");
+
+        // As stored before "stat" was turned hidden: in the visible member.
+        await host.Services.GetRequiredService<IPlayerAggregateWriter>().UpdateAsync<WalletState>(
+            login.PlayerId,
+            EconomyAggregates.Wallet,
+            wallet => wallet with { Balances = new Dictionary<string, long>(wallet.Balances, StringComparer.Ordinal) { ["stat"] = 7 } },
+            CancellationToken.None);
+
+        var replayed = await player.CommandAsync(CheatModule.GrantRoute, new CheatGrantRequest { Resource = "gold", Quantity = 10 }, requestId);
+        var relogin = await host.Client().LoginAsync(localId, secret);
+        var again = new GamePlayer(host.BearerClient(relogin.SessionToken), relogin.PlayerId);
+
+        replayed.Replayed.ShouldBeTrue();
+        Wallet(replayed.Updates).ShouldBe(new Dictionary<string, long> { ["gold"] = 10 }, "a replay maps the current state");
+        Wallet(relogin.Sections).ShouldBe(new Dictionary<string, long> { ["gold"] = 10 });
+        (await again.WalletAsync()).Balances.ShouldBe(new Dictionary<string, long> { ["gold"] = 10 });
+
+        var next = await again.CommandAsync(CheatModule.GrantRoute, new CheatGrantRequest { Resource = "stat", Quantity = 1 });
+        next.Code.ShouldBe("OK");
+        CheatGrantResult.Parser.ParseFrom(next.Result).BalanceAfter.ShouldBe(8, "the next write moved the key and kept its balance");
+        Wallet(next.Updates).ShouldBe(new Dictionary<string, long> { ["gold"] = 10 });
     }
 
     private static Dictionary<string, long> Wallet(IEnumerable<SectionUpdate> updates) =>

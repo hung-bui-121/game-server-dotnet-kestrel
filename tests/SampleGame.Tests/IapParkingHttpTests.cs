@@ -6,6 +6,7 @@ using GameServer.Modules.Iap;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
 using Shouldly;
+using Economy = GameServer.Modules.Economy.Protocol.V1;
 using IapWire = GameServer.Modules.Iap.Protocol.V1;
 
 namespace SampleGame.Tests;
@@ -310,6 +311,38 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
         }
 
         throw new ShouldAssertException($"iap.deliver_parked still answered CONCURRENT_UPDATE after {MaxClientRetries} attempts.");
+    }
+
+    /// <summary>
+    /// 027 review r1 M2: a product granting a hidden resource — the purchase result, the <c>iap</c> section (update and snapshot) and the
+    /// delivery result name only the visible grant; the stored entry keeps both, and delivery grants both.
+    /// </summary>
+    [Fact]
+    public async Task A_hidden_grant_is_in_no_purchase_result_iap_section_or_delivery_result()
+    {
+        using var seeded = new SeededConfig();
+        seeded.With("resources.json", Edited(seeded, "resources.json", json => json["resources"]!.AsArray().Add(JsonNode.Parse(
+            """{"id": "vip", "kind": "currency", "maxQuantity": 1000, "displayName": "VIP points", "clientVisible": false}"""))));
+        seeded.With("iap.json", Edited(seeded, "iap.json", json => json["products"]!["google:vip_pack"] = JsonNode.Parse(
+            """{"grants": [{"resource": "gem", "quantity": 100}, {"resource": "vip", "quantity": 5}]}""")));
+        await using var host = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = seeded.Path);
+        var (player, _) = await host.NewPlayerAsync();
+        (await player.CheatAsync("gem", GemCap)).Code.ShouldBe("OK");
+
+        var parked = await player.IapAsync("google", "vip_pack", "valid:vip-1");
+
+        parked.Code.ShouldBe("PURCHASE_PARKED");
+        IapWire.IapPurchaseResult.Parser.ParseFrom(parked.Result).Parked.Select(g => g.Resource).ShouldBe(["gem"]);
+        IapWire.IapState.Parser.ParseFrom(parked.Updates.Single(u => u.Id == IapAggregates.Iap).Payload).Parked.ShouldHaveSingleItem()
+            .Grants.Select(g => g.Resource).ShouldBe(["gem"]);
+        (await IapStateAsync(player)).Parked.ShouldHaveSingleItem().Grants.Select(g => g.Resource).ShouldBe(["gem"]);
+
+        (await player.BuyAsync("sword", 2)).Code.ShouldBe("OK", "two swords at 50 gem each make room for 100 gem");
+        var delivery = await DeliverAsync(player, Guid.NewGuid().ToString());
+
+        IapWire.IapDeliverParkedResult.Parser.ParseFrom(delivery.Result).Delivered.ShouldHaveSingleItem().Grants.Select(g => g.Resource).ShouldBe(["gem"]);
+        var vip = await player.CheatAsync("vip", 1);
+        Economy.CheatGrantResult.Parser.ParseFrom(vip.Result).BalanceAfter.ShouldBe(6, "the parked entry kept the hidden grant and delivery granted it");
     }
 
     private static string Edited(SeededConfig config, string file, Action<JsonNode> edit)

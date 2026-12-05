@@ -14,7 +14,10 @@ public static class IapPermissions
 /// <summary>Request of <c>iap.deliver_parked</c>: no field.</summary>
 public sealed record IapDeliverParkedCommand;
 
-/// <summary>A parked entry delivered by <c>iap.deliver_parked</c>.</summary>
+/// <summary>
+/// A parked entry delivered by <c>iap.deliver_parked</c>; <paramref name="Grants"/> leaves out the resources the catalog marks hidden
+/// (027 review r1 M2).
+/// </summary>
 public sealed record DeliveredPurchase(string ParkedId, string Store, string ProductId, IReadOnlyList<IapGrant> Grants);
 
 /// <summary>Result of <c>iap.deliver_parked</c>: the entries delivered, in parked order, and how many stay parked.</summary>
@@ -77,7 +80,8 @@ public sealed class IapDeliverParkedHandler(ResourceCatalog resources, IIapRepor
             }
 
             IapGrants.Apply(context, resources, entry.Grants, new LedgerSource(IapPurchaseHandler.LedgerSourceType, entry.TransactionId, entry.OrderId));
-            delivered.Add(new DeliveredPurchase(entry.Id, entry.Store, entry.ProductId, entry.Grants));
+            // 027 review r1 M2: the result lists only the resources the client may see; everything was granted.
+            delivered.Add(new DeliveredPurchase(entry.Id, entry.Store, entry.ProductId, IapClientViews.Grants(entry.Grants, resources)));
         }
 
         if (delivered.Count > 0)

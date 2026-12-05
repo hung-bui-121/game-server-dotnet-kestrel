@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using GameServer.Modules;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Identity;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Catalog;
 using GameServer.Platform.Web.Hosting;
@@ -241,6 +242,50 @@ public sealed class WireMapperRegistrationTests
         registry.ToPayload(EconomyAggregates.Wallet, new WalletState()).ShouldBe(CustomWallet(new WalletState()).ToByteString());
     }
 
+    /// <summary>
+    /// 027 review r1 M2: a client state filter runs before the mapper of every payload — a <c>ReplaceWireMapper</c> override included — and
+    /// is created on the first payload, not when the registry is built (it may take a declared catalog, absent in provision mode).
+    /// </summary>
+    [Fact]
+    public void A_client_state_filter_runs_before_any_mapper_and_is_created_on_the_first_payload()
+    {
+        var services = new ServiceCollection();
+        foreach (var mapper in MappersOf(new EconomyModule()).Values)
+        {
+            services.AddSingleton(mapper);
+        }
+
+        new GameServer.Platform.Web.Hosting.ExtensionRegistry(services, new GameServer.Platform.Registry.ModuleRegistry())
+            .ReplaceWireMapper<WalletState, EconomyWire.WalletState>(EconomyAggregates.Wallet, Prefixed);
+        var created = 0;
+        services.AddClientStateFilter<WalletState>(EconomyAggregates.Wallet, _ =>
+        {
+            created++;
+            return wallet => wallet with { Balances = wallet.Balances.Where(p => p.Key != "secret").ToDictionary(StringComparer.Ordinal) };
+        });
+        using var provider = services.BuildServiceProvider();
+
+        var registry = new AggregateWireMapperRegistry(
+            provider.GetServices<IAggregateWireMapper>(), new ClientStateFilters(() => provider.GetServices<IClientStateFilter>()));
+        registry.Has(EconomyAggregates.Wallet).ShouldBeTrue();
+        created.ShouldBe(0, "building the registry creates no filter");
+
+        var wallet = new WalletState { Balances = new Dictionary<string, long>(StringComparer.Ordinal) { ["gold"] = 3, ["secret"] = 9 } };
+        registry.ToPayload(EconomyAggregates.Wallet, wallet).ShouldBe(new EconomyWire.WalletState { Balances = { ["r_gold"] = 3 } }.ToByteString());
+        registry.ToPayload(EconomyAggregates.Inventory, new InventoryState()).ShouldBe(new EconomyWire.InventoryState().ToByteString(), "other aggregates are not filtered");
+        created.ShouldBe(1);
+    }
+
+    [Fact]
+    public void A_client_state_filter_of_another_state_type_names_both_types()
+    {
+        var filters = new ClientStateFilters(() => [new ClientStateFilter<CounterState>(EconomyAggregates.Wallet, s => s)]);
+
+        Should.Throw<InvalidOperationException>(() => filters.Apply(EconomyAggregates.Wallet, new WalletState())).Message.ShouldBe(
+            "The client state filter of aggregate 'wallet' filters CounterState, but the state is WalletState. " +
+            "Fix: register the filter with the aggregate's state type (AddClientStateFilter<TState>).");
+    }
+
     // T086 M1: the client parses a framework section with the framework parser, so an override must keep the message.
     [Fact]
     public void Replace_wire_mapper_with_another_message_fails_startup()
@@ -319,6 +364,17 @@ public sealed class WireMapperRegistrationTests
     }
 
     private static EconomyWire.WalletState CustomWallet(WalletState state) => new() { Balances = { ["replaced"] = 42 } };
+
+    private static EconomyWire.WalletState Prefixed(WalletState state)
+    {
+        var wire = new EconomyWire.WalletState();
+        foreach (var (key, value) in state.Balances)
+        {
+            wire.Balances["r_" + key] = value;
+        }
+
+        return wire;
+    }
 
     private static string[] StartupWarnings(TestHost host) =>
         host.LogEntries

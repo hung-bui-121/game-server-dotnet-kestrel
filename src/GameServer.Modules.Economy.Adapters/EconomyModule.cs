@@ -75,7 +75,19 @@ public sealed class EconomyModule : IGameModule, IGmApiModule
                 sp.GetRequiredService<ILogger<AnalyticsOutboxConsumer>>()),
             sp.GetRequiredService<ILogger<LegacyLedgerOutboxConsumer>>()));
         // Resources with ClientVisible = false live in the hidden members (slice 027 FR-014): kept off every section and stripped from
-        // other players' state in queries (020); the mapping copies the visible member only.
+        // other players' state in queries (020); the mapping copies the visible member only. The client state filters drop the hidden
+        // resources a clientVisible flip left in the visible member until the next economy write (027 review r1 M2): they run before
+        // these mappers (or a game's ReplaceWireMapper override) and on another player's state in a query.
+        services.AddClientStateFilter<WalletState>(EconomyAggregates.Wallet, sp =>
+        {
+            var catalog = sp.GetRequiredService<ResourceCatalog>();
+            return wallet => EconomyClientViews.Wallet(wallet, catalog);
+        });
+        services.AddClientStateFilter<InventoryState>(EconomyAggregates.Inventory, sp =>
+        {
+            var catalog = sp.GetRequiredService<ResourceCatalog>();
+            return inventory => EconomyClientViews.Inventory(inventory, catalog);
+        });
         services.AddAggregateWireMapper<WalletState, Wire.WalletState>(
             EconomyAggregates.Wallet,
             state =>

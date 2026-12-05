@@ -51,7 +51,10 @@ public static class WireConformance
     {
         ArgumentNullException.ThrowIfNull(services);
         var aggregates = services.GetRequiredService<ModuleRegistry>().Aggregates.Values.Where(a => a.ClientVisible);
-        return Run(aggregates, services.GetRequiredService<AggregateWireMapperRegistry>(), options);
+
+        // The host's mappers without its client state filters (027 review r1 M2): the check measures which members a mapper carries, a
+        // filter removes values by runtime data (and may need a catalog the config phase has not built when the host is not started).
+        return Run(aggregates, new AggregateWireMapperRegistry(services.GetServices<IAggregateWireMapper>()), options);
     }
 
     private static WireConformanceReport Run(IEnumerable<PlayerAggregateDescriptor> aggregates, AggregateWireMapperRegistry mappers, WireConformanceOptions? options)
