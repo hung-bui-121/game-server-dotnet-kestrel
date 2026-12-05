@@ -120,6 +120,9 @@ public sealed class WireConformanceTests
 {
     private const string Probe = "probe_state";
 
+    /// <summary>The declaration the economy mapper makes (slice 027): the probes reuse <see cref="WalletState"/> for its dictionary.</summary>
+    private static readonly Action<WireMapperOptions> HideHiddenBalances = o => o.Hidden(nameof(WalletState.HiddenBalances));
+
     private static readonly IGameModule[] FrameworkSampleAndTemplate =
         [new EconomyModule(), new IdentityModule(), new IapModule(), new SampleGameModule(), new CounterModule(), new TemplateModule()];
 
@@ -224,7 +227,7 @@ public sealed class WireConformanceTests
     [Fact]
     public void A_collection_the_mapper_leaves_empty_is_at_default_and_its_elements_not_on_the_wire()
     {
-        var report = Check(new ConformanceProbeModule<WalletState, EconomyWire.WalletState>(Probe, () => new WalletState(), _ => new EconomyWire.WalletState()));
+        var report = Check(new ConformanceProbeModule<WalletState, EconomyWire.WalletState>(Probe, () => new WalletState(), _ => new EconomyWire.WalletState(), HideHiddenBalances));
 
         Problems(report).ShouldBe([(WireConformanceProblem.FieldAtDefault, "balances"), (WireConformanceProblem.MemberNotOnWire, "Balances")]);
     }
@@ -233,7 +236,7 @@ public sealed class WireConformanceTests
     public void A_dictionary_key_the_mapper_drops_is_not_on_the_wire()
     {
         var report = Check(new ConformanceProbeModule<WalletState, EconomyWire.WalletState>(
-            Probe, () => new WalletState(), s => new EconomyWire.WalletState { Balances = { ["fixed"] = s.Balances.Values.Sum() } }));
+            Probe, () => new WalletState(), s => new EconomyWire.WalletState { Balances = { ["fixed"] = s.Balances.Values.Sum() } }, HideHiddenBalances));
 
         Problems(report).ShouldBe([(WireConformanceProblem.MemberNotOnWire, "Balances")]);
     }
@@ -252,7 +255,7 @@ public sealed class WireConformanceTests
     public void A_mapper_that_keeps_only_the_first_entry_is_caught()
     {
         var report = Check(new ConformanceProbeModule<WalletState, EconomyWire.WalletState>(
-            Probe, () => new WalletState(), s => new EconomyWire.WalletState { Balances = { s.Balances.Take(1).ToDictionary() } }));
+            Probe, () => new WalletState(), s => new EconomyWire.WalletState { Balances = { s.Balances.Take(1).ToDictionary() } }, HideHiddenBalances));
 
         Problems(report).ShouldBe([(WireConformanceProblem.MemberNotOnWire, "Balances")]);
     }
@@ -271,7 +274,7 @@ public sealed class WireConformanceTests
     public void A_mapper_that_skips_the_first_entry_is_caught()
     {
         var report = Check(new ConformanceProbeModule<WalletState, EconomyWire.WalletState>(
-            Probe, () => new WalletState(), s => new EconomyWire.WalletState { Balances = { s.Balances.Skip(1).ToDictionary() } }));
+            Probe, () => new WalletState(), s => new EconomyWire.WalletState { Balances = { s.Balances.Skip(1).ToDictionary() } }, HideHiddenBalances));
 
         Problems(report).ShouldBe([(WireConformanceProblem.MemberNotOnWire, "Balances")]);
     }

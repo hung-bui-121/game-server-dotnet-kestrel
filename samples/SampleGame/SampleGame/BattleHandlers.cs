@@ -103,13 +103,19 @@ public sealed record EndBattleResult(IReadOnlyList<RewardLine> Rewards, long XpG
 
 /// <summary>
 /// <c>battle.end</c> (SMP-03): Touches battle, progression, wallet, inventory — one transaction. Rewards come from the
-/// table captured at start and are granted through Economy (<c>sourceType = battle</c>).
+/// table captured at start and are granted through Economy (<c>sourceType = battle</c>). Slice 027: on a win each gold reward also
+/// counts into the hidden, unledgered <c>gold_earned</c> and <c>trophies.win</c> trophies are granted, both clamped at their cap
+/// (<c>GrantUpTo</c>); on a loss <c>trophies.loss</c> trophies are taken down to 0 (<c>DebitUpTo</c>). A resource missing from
+/// <c>resources.json</c> or absent <c>trophies</c> leave that part out.
 /// </summary>
 public sealed class EndBattleHandler(BattleCatalog catalog, ResourceCatalog resources, IBattleResultPolicy policy)
     : ICommandHandler<EndBattleCommand, EndBattleResult>
 {
     public const string Operation = "battle.end";
     public const string LedgerSourceType = "battle";
+    public const string Gold = "gold";
+    public const string GoldEarned = "gold_earned";
+    public const string Trophy = "trophy";
 
     public static CommandDescriptor Descriptor { get; } = new(
         Operation,
@@ -137,19 +143,37 @@ public sealed class EndBattleHandler(BattleCatalog catalog, ResourceCatalog reso
             return Done(CommandOutcome<EndBattleResult>.Reject(SampleGameErrors.ResultRejected));
         }
 
+        var source = new LedgerSource(LedgerSourceType, ExternalReference: active.BattleId);
         if (!request.Won)
         {
+            // A penalty takes what is there: losing at 0 trophies changes nothing (slice 027).
+            if (TrophyChange(catalog.Trophies?.Loss) is { } loss && EconomyOperations.DebitUpTo(context, resources, Trophy, loss, source).Error is { } lossError)
+            {
+                return Done(CommandOutcome<EndBattleResult>.Reject(lossError));
+            }
+
             context.Set(SampleGameAggregates.Battle, battle with { ActiveBattle = null, Stats = battle.Stats with { Lost = battle.Stats.Lost + 1 } });
             return Done(CommandOutcome<EndBattleResult>.Ok(Nothing));
         }
 
-        var source = new LedgerSource(LedgerSourceType, ExternalReference: active.BattleId);
         foreach (var line in active.Rewards.Concat(active.Drops))
         {
             if (EconomyOperations.Grant(context, resources, line.Resource, line.Quantity, source) is { } error)
             {
                 return Done(CommandOutcome<EndBattleResult>.Reject(error));
             }
+
+            // The lifetime counter recipe (PCR economy): counted right after the grant it counts, clamped at its cap.
+            if (line.Resource == Gold && resources.Find(GoldEarned) is not null
+                && EconomyOperations.GrantUpTo(context, resources, GoldEarned, line.Quantity, source).Error is { } countError)
+            {
+                return Done(CommandOutcome<EndBattleResult>.Reject(countError));
+            }
+        }
+
+        if (TrophyChange(catalog.Trophies?.Win) is { } win && EconomyOperations.GrantUpTo(context, resources, Trophy, win, source).Error is { } winError)
+        {
+            return Done(CommandOutcome<EndBattleResult>.Reject(winError));
         }
 
         var progression = context.Get<ProgressionState>(SampleGameAggregates.Progression).AddXp(active.Xp);
@@ -164,6 +188,9 @@ public sealed class EndBattleHandler(BattleCatalog catalog, ResourceCatalog reso
         context.Set(SampleGameAggregates.Battle, battle with { ActiveBattle = null, Stats = battle.Stats with { Won = battle.Stats.Won + 1 } });
         return Done(CommandOutcome<EndBattleResult>.Ok(new EndBattleResult([.. active.Rewards, .. active.Drops], active.Xp, unlocked)));
     }
+
+    /// <summary>The trophies to grant or take: null when <c>trophies</c> is absent, the amount is 0 or <c>trophy</c> is not a resource.</summary>
+    private long? TrophyChange(long? amount) => amount is > 0 && resources.Find(Trophy) is not null ? amount : null;
 
     private static ValueTask<CommandOutcome<EndBattleResult>> Done(CommandOutcome<EndBattleResult> outcome) => ValueTask.FromResult(outcome);
 }

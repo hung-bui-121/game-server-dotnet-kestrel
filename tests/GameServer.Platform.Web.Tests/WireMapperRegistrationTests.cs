@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using GameServer.Modules;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Identity;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Catalog;
 using GameServer.Platform.Web.Hosting;
@@ -207,7 +208,8 @@ public sealed class WireMapperRegistrationTests
 
         wallet.Balances.ShouldBe(new Dictionary<string, long> { ["replaced"] = 42 });
         host.Services.GetRequiredService<WireCatalog>().TryGetSection(EconomyAggregates.Wallet, out var section).ShouldBeTrue();
-        section!.HiddenMembers.ShouldBe(["Balances"]);
+        // The economy mapper's hidden member is carried over (021 review r2 m1), next to the replacement's own (slice 027 FR-014).
+        section!.HiddenMembers.ShouldBe(["Balances", "HiddenBalances"]);
     }
 
     [Fact]
@@ -238,6 +240,118 @@ public sealed class WireMapperRegistrationTests
         registry.Duplicates.ShouldBeEmpty();
         registry.Has(EconomyAggregates.Inventory).ShouldBeTrue();
         registry.ToPayload(EconomyAggregates.Wallet, new WalletState()).ShouldBe(CustomWallet(new WalletState()).ToByteString());
+    }
+
+    /// <summary>
+    /// 027 review r1 M2: a client state filter runs before the mapper of every payload — a <c>ReplaceWireMapper</c> override included — and
+    /// is created on the first payload, not when the registry is built (it may take a declared catalog, absent in provision mode).
+    /// </summary>
+    [Fact]
+    public void A_client_state_filter_runs_before_any_mapper_and_is_created_on_the_first_payload()
+    {
+        var services = new ServiceCollection();
+        foreach (var mapper in MappersOf(new EconomyModule()).Values)
+        {
+            services.AddSingleton(mapper);
+        }
+
+        new GameServer.Platform.Web.Hosting.ExtensionRegistry(services, new GameServer.Platform.Registry.ModuleRegistry())
+            .ReplaceWireMapper<WalletState, EconomyWire.WalletState>(EconomyAggregates.Wallet, Prefixed);
+        var created = 0;
+        services.AddClientStateFilter<WalletState>(EconomyAggregates.Wallet, _ =>
+        {
+            created++;
+            return wallet => wallet with { Balances = wallet.Balances.Where(p => p.Key != "secret").ToDictionary(StringComparer.Ordinal) };
+        });
+        using var provider = services.BuildServiceProvider();
+
+        var registry = new AggregateWireMapperRegistry(
+            provider.GetServices<IAggregateWireMapper>(), new ClientStateFilters(() => provider.GetServices<IClientStateFilter>()));
+        registry.Has(EconomyAggregates.Wallet).ShouldBeTrue();
+        created.ShouldBe(0, "building the registry creates no filter");
+
+        var wallet = new WalletState { Balances = new Dictionary<string, long>(StringComparer.Ordinal) { ["gold"] = 3, ["secret"] = 9 } };
+        registry.ToPayload(EconomyAggregates.Wallet, wallet).ShouldBe(new EconomyWire.WalletState { Balances = { ["r_gold"] = 3 } }.ToByteString());
+        registry.ToPayload(EconomyAggregates.Inventory, new InventoryState()).ShouldBe(new EconomyWire.InventoryState().ToByteString(), "other aggregates are not filtered");
+        created.ShouldBe(1);
+    }
+
+    [Fact]
+    public void A_client_state_filter_of_another_state_type_names_both_types()
+    {
+        var filters = new ClientStateFilters(() => [new ClientStateFilter<CounterState>(EconomyAggregates.Wallet, s => s)]);
+
+        Should.Throw<InvalidOperationException>(() => filters.Apply(EconomyAggregates.Wallet, new WalletState())).Message.ShouldBe(
+            "The client state filter of aggregate 'wallet' filters CounterState, but the state is WalletState. " +
+            "Fix: register the filter with the aggregate's state type (AddClientStateFilter<TState>).");
+    }
+
+    // 027 review r2 m1: a filter registered for a typo'd id would never run, so the data it was meant to hide reaches the client.
+    [Fact]
+    public void A_client_state_filter_of_an_unknown_aggregate_fails_startup()
+    {
+        using var app = SampleTestHost.BuildApp(
+            b => b.AddModule<IdentityModule>().AddModule<EconomyModule>(),
+            services: s => s.AddClientStateFilter<WalletState>("wallett", _ => wallet => wallet));
+
+        var ex = Should.Throw<GameServerStartupException>(() => app.UseGameServer());
+
+        ex.Violations.ShouldContain(
+            "[aggregate wallett] has a client state filter, but no client-visible aggregate has this id, so the filter never runs. " +
+            "Fix: register the filter with the id of the client-visible aggregate it filters (AddClientStateFilter<TState>(aggregateId, …)).");
+    }
+
+    // 027 review r2 m1: a wrong state type failed only at the first payload.
+    [Fact]
+    public void A_client_state_filter_of_another_state_type_fails_startup()
+    {
+        using var app = SampleTestHost.BuildApp(
+            b => b.AddModule<IdentityModule>().AddModule<EconomyModule>(),
+            services: s => s.AddClientStateFilter<InventoryState>(EconomyAggregates.Wallet, _ => inventory => inventory));
+
+        var ex = Should.Throw<GameServerStartupException>(() => app.UseGameServer());
+
+        ex.Violations.ShouldContain(
+            "[aggregate wallet] its client state filter filters InventoryState, but the aggregate's state is WalletState. " +
+            "Fix: register the filter with the aggregate's state type (AddClientStateFilter<WalletState>).");
+    }
+
+    // 027 review r2 m1: a throwing factory failed every section of every aggregate (MapperFailed) and every other-player query.
+    [Fact]
+    public void A_throwing_client_state_filter_factory_fails_startup()
+    {
+        using var app = SampleTestHost.BuildApp(
+            b => b.AddModule<IdentityModule>().AddModule<EconomyModule>(),
+            services: s => s.AddClientStateFilter<WalletState>(
+                EconomyAggregates.Wallet, _ => throw new InvalidOperationException("The probe factory failed.")));
+
+        var ex = Should.Throw<GameServerStartupException>(() => app.UseGameServer());
+
+        ex.Violations.ShouldContain(
+            "[aggregate wallet] its client state filter could not be created: InvalidOperationException: The probe factory failed. " +
+            "Fix: correct the factory given to AddClientStateFilter; it runs once at startup, after the config phase.");
+    }
+
+    // 027 review r2 m1: resolving the filters creates no filter function, so a failing one stays scoped to its own aggregate.
+    [Fact]
+    public void A_throwing_client_state_filter_factory_fails_only_its_own_aggregate()
+    {
+        var services = new ServiceCollection();
+        var created = 0;
+        services.AddClientStateFilter<WalletState>(EconomyAggregates.Wallet, _ =>
+        {
+            created++;
+            throw new InvalidOperationException("The probe factory failed.");
+        });
+        using var provider = services.BuildServiceProvider();
+        var filters = new ClientStateFilters(() => provider.GetServices<IClientStateFilter>());
+        var inventory = new InventoryState();
+
+        filters.Apply(EconomyAggregates.Inventory, inventory).ShouldBeSameAs(inventory);
+        Should.Throw<InvalidOperationException>(() => filters.Apply(EconomyAggregates.Wallet, new WalletState()));
+        Should.Throw<InvalidOperationException>(() => filters.Apply(EconomyAggregates.Wallet, new WalletState()));
+        filters.Apply(EconomyAggregates.Inventory, inventory).ShouldBeSameAs(inventory);
+        created.ShouldBe(1, "a failure is kept: the factory does not run again on every response");
     }
 
     // T086 M1: the client parses a framework section with the framework parser, so an override must keep the message.
@@ -318,6 +432,17 @@ public sealed class WireMapperRegistrationTests
     }
 
     private static EconomyWire.WalletState CustomWallet(WalletState state) => new() { Balances = { ["replaced"] = 42 } };
+
+    private static EconomyWire.WalletState Prefixed(WalletState state)
+    {
+        var wire = new EconomyWire.WalletState();
+        foreach (var (key, value) in state.Balances)
+        {
+            wire.Balances["r_" + key] = value;
+        }
+
+        return wire;
+    }
 
     private static string[] StartupWarnings(TestHost host) =>
         host.LogEntries

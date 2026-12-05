@@ -21,7 +21,8 @@ public static class GmTestHost
         GameServer.Platform.LocalStore.InMemoryDocumentStore? store = null,
         GameServer.Platform.Testing.FakeClock? clock = null,
         Action<Microsoft.Extensions.DependencyInjection.IServiceCollection>? services = null,
-        Action<GameServer.Platform.Web.Hosting.GameServerBuilder>? extra = null) =>
+        Action<GameServer.Platform.Web.Hosting.GameServerBuilder>? extra = null,
+        TestStoreKind? storeKind = null) =>
         SampleTestHost.StartAsync(
             b =>
             {
@@ -42,7 +43,8 @@ public static class GmTestHost
             },
             store: store,
             clock: clock,
-            services: services);
+            services: services,
+            storeKind: storeKind);
 
     /// <summary>
     /// A console on <paramref name="origin"/> (slice 018, FR-021): the CORS origin and the console URL of that origin are set

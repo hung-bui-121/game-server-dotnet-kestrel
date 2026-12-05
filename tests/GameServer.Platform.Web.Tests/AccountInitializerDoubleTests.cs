@@ -69,6 +69,37 @@ public sealed class AccountInitializerDoubleTests
         Should.Throw<InvalidOperationException>(() => CommandContextDouble.Create("economy.adjust", new EconomyModule()).CheckAccountCreation());
     }
 
+    /// <summary>
+    /// 027 review r1 n4 (spec edge case): an initializer granting a retired resource gets <c>RESOURCE_RETIRED</c>; the host refuses the
+    /// creation (login INTERNAL, the writer's line names the code, nothing created) and the double reproduces the refusal.
+    /// </summary>
+    [Fact]
+    public async Task An_initializer_granting_a_retired_resource_fails_the_creation_in_the_host_and_the_double()
+    {
+        using var config = new SeededConfig().With(ResourceCatalog.ConfigFile, """
+            {"resources": [{"id": "gold", "kind": "currency", "maxQuantity": 1000000, "displayName": "Gold", "retired": true}]}
+            """);
+        await using var host = await SampleTestHost.StartAsync(
+            modules: b => b.AddModule<IdentityModule>().AddModule<EconomyModule>().AddModule(new StartingStateModule()),
+            settings: config.Apply,
+            services: s => s.AddSingleton(StartingStateBehaviour.Grant(100)));
+
+        var refused = await host.Client().PostProtobufAsync(
+            IdentityModule.LoginRoute,
+            new GuestLoginRequest { LocalId = IdentityHttp.NewLocalId(), Secret = ByteString.CopyFrom(IdentityHttp.NewSecret()) },
+            ProtobufHttp.NewRequestId());
+
+        refused.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        host.LogEntries.Single(e => e.Category == AccountWriter.LogCategory && e.Level == LogLevel.Error).Message
+            .ShouldContain($"initializer {StartingStateModule.InitializerName} (module {new StartingStateModule().Describe().Name}) returned RESOURCE_RETIRED.");
+
+        var ctx = Double();
+        var retired = new ResourceCatalog([new ResourceDefinition("gold", ResourceKind.Currency, 1_000_000, "Gold") { Retired = true }]);
+        (await new StartingStateInitializer(StartingStateBehaviour.Grant(100), retired).InitializeAsync(ctx)).ShouldBe(EconomyErrors.ResourceRetired);
+        ctx.Written<WalletState>(EconomyAggregates.Wallet).ShouldBeNull();
+        ctx.Outbox.ShouldBeEmpty();
+    }
+
     [Theory]
     [InlineData(StartingStateMode.AddAudit)]
     [InlineData(StartingStateMode.OversizeAggregate)]

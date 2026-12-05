@@ -80,6 +80,9 @@ public sealed class BattleCatalog
 
     public required IReadOnlyDictionary<int, StageDefinition> Stages { get; init; }
 
+    /// <summary>Optional <c>trophies</c> (slice 027): trophies won and lost per battle; null keeps battles trophy-free.</summary>
+    public BattleTrophies? Trophies { get; init; }
+
     public static BattleCatalog Load(IGameConfig config)
     {
         var file = config.GetFile<BattleFile>(ConfigFile);
@@ -88,11 +91,18 @@ public sealed class BattleCatalog
             MaxStage = file.MaxStage,
             BattleHours = file.BattleHours ?? 24,
             Stages = file.Stages.ToDictionary(s => s.Stage),
+            Trophies = file.Trophies,
         };
     }
 
-    private sealed record BattleFile(int MaxStage, int? BattleHours, IReadOnlyList<StageDefinition> Stages);
+    private sealed record BattleFile(int MaxStage, int? BattleHours, IReadOnlyList<StageDefinition> Stages, BattleTrophies? Trophies);
 }
+
+/// <summary>
+/// Trophies of <c>battle.json</c> (slice 027): <see cref="Win"/> granted on a win up to the trophy maxQuantity
+/// (<c>EconomyOperations.GrantUpTo</c>), <see cref="Loss"/> taken on a loss down to 0 (<c>EconomyOperations.DebitUpTo</c>, a penalty).
+/// </summary>
+public sealed record BattleTrophies(long Win, long Loss);
 
 public sealed record ShopPrice(string Resource, long Amount);
 

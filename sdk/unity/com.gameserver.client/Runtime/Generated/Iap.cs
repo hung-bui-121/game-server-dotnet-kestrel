@@ -1203,7 +1203,7 @@ namespace GameServer.Modules.Iap.Protocol.V1 {
     public const int ReasonFieldNumber = 8;
     private string reason_ = "";
     /// <summary>
-    /// "quantity_limit"
+    /// "quantity_limit" | "resource_retired"
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]

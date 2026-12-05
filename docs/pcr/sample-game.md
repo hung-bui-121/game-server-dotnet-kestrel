@@ -44,6 +44,11 @@ Login (SMP-01) = module identity; IAPurchase (SMP-04) = module iap.
 - `battleId`, `seed` sinh xác định từ receipt (`ctx.NewId`/`NewSeed`); hạn 24 h (`battle.json` `battleHours`).
 - EndBattle: không trận/sai id → `NO_ACTIVE_BATTLE`; quá hạn → commit xoá trận + `BATTLE_EXPIRED` (không thưởng);
   thua → `lost++`; thắng → thưởng qua Economy (`sourceType = battle`), xp, mở stage kế tiếp.
+- Slice 027 (FR-050, FR-022): thắng → mỗi dòng thưởng `gold` (rewards và drops) được đếm thêm vào `gold_earned` bằng
+  `EconomyOperations.GrantUpTo` ngay sau grant của nó (bộ đếm trọn đời: currency ẩn, không ledger, cap 10^15; bỏ qua khi
+  `resources.json` không có `gold_earned`), rồi `GrantUpTo("trophy", trophies.win)` (kẹp ở cap); thua →
+  `DebitUpTo("trophy", trophies.loss)` (lấy những gì có: thua ở 0 trophy không ghi `wallet`, không ledger). `battle.json` không có
+  `trophies`, giá trị 0, hay `resources.json` không có `trophy` → không đổi trophy. Lỗi economy nào cũng từ chối command.
 - Evidence = eligibility-only (`IBattleResultPolicy` thay được).
 - Shop: `shop.json` `{items: {id: {price{resource, amount}, grant{resource, quantity}}}}`; quantity 1–100.
 
@@ -83,11 +88,15 @@ còn factory lazy, BC-8). Resource được so với các row hợp lệ của `
 
 | Luật | Kiểm (mỗi lỗi một dòng `[module sample.game] config {file}{location}: {problem}. Fix: {fix}.`) |
 | --- | --- |
-| `sample.battle` | `maxStage` số nguyên ≥ 1 (fix `set the highest stage, at least 1`); `battleHours` vắng hoặc 1..168; mảng `stages`; mỗi row: `stage` 1..maxStage và không trùng (`stage {n} is already defined in row {first}`), `xp` số nguyên ≥ 0 (`'xp' must be an integer of at least 0, found "70". Fix: give every stage an integer xp of at least 0.`), `rewards`/`drops` là mảng `{resource, quantity ≥ 1}` (vị trí `at $.stages[{i}].rewards[{j}]`); mỗi stage 1..maxStage có một row (`stage {n} has no row`; quá 10 stage thiếu → một dòng tóm tắt) |
-| `sample.shop` | object `items`; key không rỗng; `price {resource, amount ≥ 1}`; `grant {resource, quantity 1..maxQuantity}`; resource chưa định nghĩa → `resource '{resource}' is not defined in resources.json. Fix: add it to resources.json or correct the line (ECO-07).` |
+| `sample.battle` | `maxStage` số nguyên ≥ 1 (fix `set the highest stage, at least 1`); `battleHours` vắng hoặc 1..168; `trophies` vắng hoặc object `{win, loss}` (slice 027: `win` số nguyên 0..`maxQuantity` của `trophy` — không giới hạn khi không có row `trophy` —, fix `set the trophies a win grants, from 0 to the trophy maxQuantity`; `loss` số nguyên ≥ 0, fix `set the trophies a loss takes, at least 0`; không phải object → `'trophies' must be an object, found {kind}. Fix: write {"win": …, "loss": …} or remove trophies.`; `win` > 0 với `trophy` retired → `at $.trophies: 'win' grants 'trophy', which is retired in resources.json: every won battle would be rejected. Fix: set "retired": false on trophy, or set trophies.win to 0 (FG-056).`, 027 review r1 m1); `gold_earned` retired → `config battle.json: won battles count their gold into 'gold_earned', which is retired in resources.json: every won battle with gold would be rejected. Fix: set "retired": false on gold_earned, or delete its row to stop counting (FG-056).` (027 review r1 m1: bộ đếm không bao giờ retire khi còn được đếm); mảng `stages`; mỗi row: `stage` 1..maxStage và không trùng (`stage {n} is already defined in row {first}`), `xp` số nguyên ≥ 0 (`'xp' must be an integer of at least 0, found "70". Fix: give every stage an integer xp of at least 0.`), `rewards`/`drops` là mảng `{resource, quantity ≥ 1}` (vị trí `at $.stages[{i}].rewards[{j}]`; resource retired → `resource '{resource}' is retired in resources.json. Fix: grant a resource that is not retired, or set "retired": false (ECO-07, FG-056).`, slice 027); mỗi stage 1..maxStage có một row (`stage {n} has no row`; quá 10 stage thiếu → một dòng tóm tắt) |
+| `sample.shop` | object `items`; key không rỗng; `price {resource, amount ≥ 1}`; `grant {resource, quantity 1..maxQuantity}`; resource chưa định nghĩa → `resource '{resource}' is not defined in resources.json. Fix: add it to resources.json or correct the line (ECO-07).`; `grant` của resource retired → cùng dòng retired như `sample.battle` (slice 027; `price` của resource retired hợp lệ: đó là debit) |
 
 BC-1 trong chính repo: item `broken` (grant `unknown_item`) đã được bỏ khỏi `tests/Shared/config` (case `UNKNOWN_ITEM` chuyển sang
-test handler không host). `samples/SampleHost/config` và `tests/Shared/config` qua mọi luật. Định dạng dòng chung: PCR platform §21.
+test handler không host). `samples/SampleHost/config` và `tests/Shared/config` qua mọi luật. Slice 027: `samples/SampleHost/config/base`
+thêm vào `resources.json` `gold_earned` (currency, `maxQuantity` 10^15, `clientVisible: false`, `ledger: false`), `trophy` (currency,
+1 000 000) và `old_key` (item, 10, `retired: true` — `cheat.grant` / GM `+n` trả `RESOURCE_RETIRED`, GM `-n` đưa số dư còn lại về 0),
+và vào `battle.json` `"trophies": {"win": 30, "loss": 20}` (config version của SampleHost đổi); `tests/Shared/config` không đổi, nên
+test full game và pin của nó giữ nguyên. Định dạng dòng chung: PCR platform §21.
 
 ## Route catalog và section (slice 014 — FG-026, FG-027, FG-028)
 
@@ -135,6 +144,7 @@ Wire.BattleState>` trong `SampleGameModule.cs`; Unity `SampleGameSections.Progre
 [module sample.game] config account.json: startingGold must be an integer from 0 to {maxQuantity} (the maxQuantity of gold in resources.json); found {value}. Fix: set the gold a new account starts with.
 [module sample.game] config account.json: the file must be an object, found {kind}. Fix: write {"startingGold": …}.
 [module sample.game] config account.json: startingGold grants 'gold', which is not defined in resources.json. Fix: add it to resources.json or remove account.json.
+[module sample.game] config account.json: startingGold grants 'gold', which is retired in resources.json. Fix: set "retired": false on gold or remove account.json (account creation would fail) (FG-056).
 ```
 
   Hàng gold không có `maxQuantity` hợp lệ thì luật bỏ qua giới hạn (lỗi đó do luật economy báo một lần).

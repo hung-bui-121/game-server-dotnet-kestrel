@@ -39,7 +39,7 @@ message ParkedPurchase {
   string order_id = 5;                          // empty when the store gave none
   repeated GrantedResource grants = 6;
   int64 parked_at_utc_ms = 7;
-  string reason = 8;                            // "quantity_limit"
+  string reason = 8;                            // "quantity_limit" | "resource_retired"
 }
 
 // POST /api/v1/iap/parked/deliver  (Player; X-Request-Id)

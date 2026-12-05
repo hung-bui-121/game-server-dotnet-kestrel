@@ -77,6 +77,14 @@ internal sealed class IapReporter(ILogger<IapReporter> logger, IapMetrics metric
             playerId,
             resource);
 
+    public void ParkedResourceRetired(string playerId, string parkedId, string resource) =>
+        logger.LogWarning(
+            "iap.deliver_parked kept parked purchase {ParkedId} of player {PlayerId}: resource '{Resource}' is retired in resources.json. " +
+            "Fix: support un-retires it to deliver, or refunds and discards it (GM iap.discard_parked) (PCR iap).",
+            parkedId,
+            playerId,
+            resource);
+
     public void PurchaseNeverFits(string playerId, string store, string productId, string transactionId, string resource, long total, long maxQuantity)
     {
         metrics.PurchaseNeverFits();

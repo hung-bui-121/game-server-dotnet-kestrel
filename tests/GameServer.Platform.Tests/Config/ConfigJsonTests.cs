@@ -146,6 +146,42 @@ public sealed class ConfigJsonTests
         ConfigJson.RequireObject(JsonDocument.Parse("{}").RootElement, ConfigLocation.Row(1), problems).ShouldBeTrue();
     }
 
+    [Theory]
+    [InlineData("""{"flag": true}""", true)]
+    [InlineData("""{"flag": false}""", false)]
+    public void An_optional_boolean_reads_true_and_false(string json, bool expected)
+    {
+        var (value, problems) = Read(json, (o, p) => ConfigJson.OptionalBoolean(o, "flag", At, p));
+
+        value.ShouldBe(expected);
+        problems.Entries.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void An_absent_optional_boolean_is_null_without_a_problem()
+    {
+        var (value, problems) = Read("""{}""", (o, p) => ConfigJson.OptionalBoolean(o, "flag", At, p));
+
+        value.ShouldBeNull();
+        problems.Entries.ShouldBeEmpty();
+    }
+
+    /// <summary>Slice 027 T011 (FR-002): null is reported like a wrong kind [DEFAULT].</summary>
+    [Theory]
+    [InlineData("""{"flag": null}""", "null")]
+    [InlineData("""{"flag": "true"}""", "string")]
+    [InlineData("""{"flag": 1}""", "number")]
+    [InlineData("""{"flag": {}}""", "object")]
+    [InlineData("""{"flag": []}""", "array")]
+    public void A_wrong_optional_boolean_reports_one_problem_with_its_kind(string json, string kind)
+    {
+        var (value, problems) = Read(json, (o, p) => ConfigJson.OptionalBoolean(o, "flag", At, p, "write true or false (FG-017)"));
+
+        value.ShouldBeNull();
+        problems.Entries.Select(e => (e.At, e.Problem, e.Fix)).ShouldBe([(At, $"'flag' must be a boolean, found {kind}", "write true or false (FG-017)")]);
+        Read(json, (o, p) => ConfigJson.OptionalBoolean(o, "flag", At, p)).Problems.Entries.Single().Fix.ShouldBe("set 'flag' to true or false");
+    }
+
     [Fact]
     public void Paths_use_dots_for_identifiers_brackets_for_other_keys_and_indexes()
     {

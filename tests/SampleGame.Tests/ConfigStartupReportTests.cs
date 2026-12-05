@@ -221,6 +221,17 @@ internal static class SeededFaults
             Edit(s, "resources.json", r => r["resources"]![1]!["kind"] = "gems");
             return "[module economy] config resources.json row 2: 'kind' is 'gems'. Fix: use \"currency\" or \"item\" (ECO-07).";
         },
+        // 027 review r1 M1: sword is granted by google:starter_pack; "Retired" would retire it for the catalog and pass the iap rule.
+        ["resources retired flag in another case"] = s =>
+        {
+            Edit(s, "resources.json", r => r["resources"]![3]!["Retired"] = true);
+            return "[module economy] config resources.json row 4: 'Retired' must be written 'retired'. Fix: rename it 'retired' (FG-056).";
+        },
+        ["resources retired flag in another case, not a boolean"] = s =>
+        {
+            Edit(s, "resources.json", r => r["resources"]![3]!["Retired"] = "yes");
+            return "[module economy] config resources.json row 4: 'Retired' must be written 'retired'. Fix: rename it 'retired' (FG-056).";
+        },
         ["iap unknown resource"] = s =>
         {
             Edit(s, "iap.json", r => r["products"]!["google:starter_pack"]!["grants"]![1]!["resource"] = "shield");

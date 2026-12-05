@@ -4,9 +4,10 @@ namespace GameServer.Modules.Iap;
 /// Log lines and counters of the IAP commands (slice 023 FR-005, FR-006, FR-009). The business project has no logger or meter
 /// (ARC-01): the adapter module registers the implementation, and a handler built without one (a unit test) reports nothing. A
 /// handler calls it in the attempt that ends with the reported outcome; values never include a purchase token (LOG-05).
-/// <c>iap.deliver_parked</c> always commits, so its reports (<see cref="ParkedResourceUnknown"/>, <see cref="ParkedNeverFits"/>)
-/// come from every attempt: an attempt retried after a write conflict reports again (review r1 m6, kept: the command context has no
-/// after-commit callback, and the route's after-execute hook sees only the wire result and also runs for replays).
+/// <c>iap.deliver_parked</c> always commits, so its reports (<see cref="ParkedResourceUnknown"/>, <see cref="ParkedResourceRetired"/>,
+/// <see cref="ParkedNeverFits"/>) come from every attempt: an attempt retried after a write conflict reports again (review r1 m6, kept:
+/// the command context has no after-commit callback, and the route's after-execute hook sees only the wire result and also runs for
+/// replays).
 /// </summary>
 public interface IIapReporter
 {
@@ -34,6 +35,15 @@ public interface IIapReporter
     /// Called for every such entry in every delivery run (review r1 M1). Default: nothing.
     /// </summary>
     void ParkedNeverFits(string playerId, string parkedId, string resource, long total, long maxQuantity)
+    {
+    }
+
+    /// <summary>
+    /// <c>iap.deliver_parked</c> kept an entry granting <paramref name="resource"/>, which is retired in <c>resources.json</c> now (slice
+    /// 027 FR-042): no delivery can grant it until support un-retires the resource or refunds and discards the entry. Called for every
+    /// such entry in every delivery run. Default: nothing.
+    /// </summary>
+    void ParkedResourceRetired(string playerId, string parkedId, string resource)
     {
     }
 

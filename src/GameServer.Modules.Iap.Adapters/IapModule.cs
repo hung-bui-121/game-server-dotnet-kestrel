@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using GameServer.Config;
 using GameServer.Errors;
+using GameServer.Modules.Economy;
 using GameServer.Platform;
 using GameServer.Platform.Web.Aggregates;
 using GameServer.Platform.Web.Commands;
@@ -108,6 +109,13 @@ public sealed class IapModule : IGameModule, IPlayerApiModule, IGmApiModule
         services.TryAddSingleton<IapMetrics>();
         services.TryAddSingleton<IIapReporter, IapReporter>();
         services.AddAggregateWireMapper<IapState, Wire.IapState>(IapAggregates.Iap, IapWireMapping.State);
+
+        // 027 review r1 M2: the parked entries of section iap never name a resource the catalog marks hidden (the stored entries do).
+        services.AddClientStateFilter<IapState>(IapAggregates.Iap, sp =>
+        {
+            var resources = sp.GetRequiredService<ResourceCatalog>();
+            return state => IapClientViews.State(state, resources);
+        });
     }
 
     public void MapPlayerApi(IEndpointRouteBuilder routes)

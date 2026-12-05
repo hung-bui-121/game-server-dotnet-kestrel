@@ -117,14 +117,27 @@ public sealed class WireMapperOptions
 /// <summary>One aggregate id registered with more than one wire mapper (reported at startup, BC-4).</summary>
 internal sealed record DuplicateWireMapper(string AggregateId, int Count);
 
-/// <summary>The wire mappers of the host by aggregate id: the first registration per id serves, later ones are duplicates (BC-4).</summary>
+/// <summary>
+/// The wire mappers of the host by aggregate id: the first registration per id serves, later ones are duplicates (BC-4). Every payload
+/// is mapped from the state after the host's <see cref="ClientStateFilters"/> (027 review r1 M2).
+/// </summary>
 public sealed class AggregateWireMapperRegistry
 {
     private readonly Dictionary<string, IAggregateWireMapper> _mappers = new(StringComparer.Ordinal);
+    private readonly ClientStateFilters _filters;
 
+    /// <summary>The mappers alone, no client state filter (test kit, unit tests).</summary>
     public AggregateWireMapperRegistry(IEnumerable<IAggregateWireMapper> mappers)
+        : this(mappers, ClientStateFilters.None)
+    {
+    }
+
+    /// <summary>The host's registry: <paramref name="filters"/> run before the mapper of every payload.</summary>
+    public AggregateWireMapperRegistry(IEnumerable<IAggregateWireMapper> mappers, ClientStateFilters filters)
     {
         ArgumentNullException.ThrowIfNull(mappers);
+        ArgumentNullException.ThrowIfNull(filters);
+        _filters = filters;
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var mapper in mappers)
         {
@@ -145,9 +158,10 @@ public sealed class AggregateWireMapperRegistry
 
     public bool Has(string aggregateId) => _mappers.ContainsKey(aggregateId);
 
+    /// <summary>The payload of <paramref name="state"/>: the aggregate's client state filters, then its mapper.</summary>
     public ByteString ToPayload(string aggregateId, object state) =>
         _mappers.TryGetValue(aggregateId, out var mapper)
-            ? mapper.ToPayload(state)
+            ? mapper.ToPayload(_filters.Apply(aggregateId, state))
             : throw new InvalidOperationException($"No wire mapper registered for aggregate '{aggregateId}'.");
 
     /// <summary>The typed contract of the aggregate's mapper; false when it has no mapper or an untyped one.</summary>
@@ -173,6 +187,24 @@ public static class AggregateWireMapperServiceCollectionExtensions
         var options = new WireMapperOptions();
         configure?.Invoke(options);
         return services.AddSingleton<IAggregateWireMapper>(new AggregateWireMapper<TState, TWire>(aggregateId, map, options));
+    }
+
+    /// <summary>
+    /// Registers a client state filter of <paramref name="aggregateId"/> (027 review r1 M2): <paramref name="create"/> runs once, at the
+    /// startup validation after the config phase, with the host's services (e.g. to take a declared config catalog); a host that does not
+    /// map the player API creates it on the first use. The startup fails when <paramref name="aggregateId"/> is not a client-visible
+    /// aggregate, when <typeparamref name="TState"/> is not its state type, or when <paramref name="create"/> throws (027 review r2 m1).
+    /// The filter runs before any wire mapper of the aggregate, a <c>ReplaceWireMapper</c> override included, and on another player's
+    /// state in a query.
+    /// </summary>
+    public static IServiceCollection AddClientStateFilter<TState>(
+        this IServiceCollection services, string aggregateId, Func<IServiceProvider, Func<TState, TState>> create)
+        where TState : class
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentException.ThrowIfNullOrEmpty(aggregateId);
+        ArgumentNullException.ThrowIfNull(create);
+        return services.AddSingleton<IClientStateFilter>(sp => new ClientStateFilter<TState>(aggregateId, () => create(sp)));
     }
 
     /// <summary>Registers the wire mapping of a client-visible aggregate without its message type (no catalog message, no Unity parser).</summary>

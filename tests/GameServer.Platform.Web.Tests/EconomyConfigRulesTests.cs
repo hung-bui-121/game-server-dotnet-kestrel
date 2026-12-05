@@ -65,6 +65,73 @@ public sealed class EconomyConfigRulesTests
         report.Catalog<ResourceCatalog>().Find("CASH")!.Kind.ShouldBe(ResourceKind.Currency);
     }
 
+    /// <summary>Slice 027 T012 (FR-002, US5-1): one exact line per flag that is not a JSON boolean.</summary>
+    [Theory]
+    [InlineData("clientVisible", "\"no\"", "string", "FG-017")]
+    [InlineData("clientVisible", "0", "number", "FG-017")]
+    [InlineData("clientVisible", "null", "null", "FG-017")]
+    [InlineData("ledger", "\"false\"", "string", "FG-017")]
+    [InlineData("ledger", "1", "number", "FG-017")]
+    [InlineData("ledger", "null", "null", "FG-017")]
+    [InlineData("retired", "\"yes\"", "string", "FG-056")]
+    [InlineData("retired", "1", "number", "FG-056")]
+    [InlineData("retired", "null", "null", "FG-056")]
+    public void A_flag_that_is_not_a_boolean_is_one_line(string flag, string value, string kind, string fg)
+    {
+        Errors($$"""{"resources": [{"id": "gold", "kind": "currency", "maxQuantity": 5, "displayName": "G", "{{flag}}": {{value}}}]}""")
+            .ShouldBe([$"{Prefix} row 1: '{flag}' must be a boolean, found {kind}. Fix: write true or false ({fg})."]);
+    }
+
+    [Fact]
+    public void Three_wrong_flags_in_one_row_are_three_lines()
+    {
+        Errors("""{"resources": [{"id": "gold", "kind": "currency", "maxQuantity": 5, "displayName": "G", "clientVisible": "no", "ledger": 0, "retired": []}]}""")
+            .ShouldBe(
+            [
+                Prefix + " row 1: 'clientVisible' must be a boolean, found string. Fix: write true or false (FG-017).",
+                Prefix + " row 1: 'ledger' must be a boolean, found number. Fix: write true or false (FG-017).",
+                Prefix + " row 1: 'retired' must be a boolean, found array. Fix: write true or false (FG-056).",
+            ]);
+    }
+
+    /// <summary>
+    /// 027 review r1 M1: the catalog reads names case-insensitively but the cross-file rules read the exact name, so a flag written in
+    /// another case is one line, whatever its value (a non-boolean one included).
+    /// </summary>
+    [Theory]
+    [InlineData("ClientVisible", "false", "clientVisible", "FG-017")]
+    [InlineData("LEDGER", "false", "ledger", "FG-017")]
+    [InlineData("Retired", "true", "retired", "FG-056")]
+    [InlineData("Retired", "\"yes\"", "retired", "FG-056")]
+    public void A_flag_written_in_another_case_is_one_line(string written, string value, string flag, string fg)
+    {
+        var report = Check($$"""{"resources": [{"id": "gold", "kind": "currency", "maxQuantity": 5, "displayName": "G", "{{written}}": {{value}}}]}""");
+
+        report.Errors.ShouldBe([$"{Prefix} row 1: '{written}' must be written '{flag}'. Fix: rename it '{flag}' ({fg})."]);
+        report.TryGetCatalog<ResourceCatalog>(out _).ShouldBeFalse();
+    }
+
+    /// <summary>FR-003: no cross-flag rule; the catalog reads what the rows say.</summary>
+    [Fact]
+    public void Every_flag_combination_is_valid()
+    {
+        var report = Check("""
+            {"resources": [
+              {"id": "old", "kind": "item", "maxQuantity": 5, "displayName": "Old", "retired": true, "clientVisible": true},
+              {"id": "earned", "kind": "currency", "maxQuantity": 5, "displayName": "Earned", "ledger": false, "clientVisible": true},
+              {"id": "secret", "kind": "currency", "maxQuantity": 5, "displayName": "Secret", "clientVisible": false, "ledger": true},
+              {"id": "all", "kind": "item", "maxQuantity": 5, "displayName": "All", "clientVisible": false, "ledger": false, "retired": true}
+            ]}
+            """);
+
+        report.Errors.ShouldBeEmpty();
+        var catalog = report.Catalog<ResourceCatalog>();
+        catalog.Find("old")!.Retired.ShouldBeTrue();
+        catalog.Find("earned")!.Ledger.ShouldBeFalse();
+        catalog.Find("secret")!.ClientVisible.ShouldBeFalse();
+        catalog.Find("all").ShouldBe(new ResourceDefinition("all", ResourceKind.Item, 5, "All") { ClientVisible = false, Ledger = false, Retired = true });
+    }
+
     [Fact]
     public void A_file_with_rule_errors_builds_no_catalog()
     {
