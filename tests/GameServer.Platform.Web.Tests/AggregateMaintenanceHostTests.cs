@@ -21,7 +21,8 @@ namespace GameServer.Platform.Web.Tests;
 /// a running host (the in-memory store, or the File store's index with its commit writer). The census prints exact counts and writes
 /// nothing; the upgrade materializes the targets with the payload the readers showed at rev 0, a census afterwards shows every document at
 /// the code version without entries, the next pass writes nothing and says so; a damaged document exits 1; a target id prints where its
-/// absent documents come from. Neither mode maps an endpoint or starts a hosted service.
+/// absent documents come from. Neither mode maps an endpoint or starts a hosted service. Review r1 m2: a pass that wrote documents exits 3, one
+/// that wrote nothing but left documents unreadable exits 4, a store failure 5, an interruption 6.
 /// </summary>
 public sealed class AggregateMaintenanceHostTests
 {
@@ -94,7 +95,7 @@ public sealed class AggregateMaintenanceHostTests
         {
             var (code, output, error) = await RunAsync(upgrade, HostMode.UpgradeAggregates);
 
-            code.ShouldBe(HostExitCodes.Ok, error);
+            code.ShouldBe(HostExitCodes.UpgradeIncomplete, error);
             output.ShouldBe(
             [
                 "upgrade stats: scanned 2; written 2; materialized badges=1, streak=2; current 0; unreadable 0; conflict 0; skipped 0",
@@ -135,7 +136,7 @@ public sealed class AggregateMaintenanceHostTests
     }
 
     [Fact]
-    public async Task A_damaged_document_exits_1_and_a_target_id_says_where_its_absent_documents_come_from()
+    public async Task A_damaged_document_exits_4_once_a_pass_writes_nothing_and_a_target_id_says_where_its_absent_documents_come_from()
     {
         await using var host = await SplitHttpModule.StartAsync();
         Seed(host, "d1", new JsonObject { ["schemaVersion"] = 2, ["rev"] = 1, ["state"] = "damaged" });
@@ -144,7 +145,7 @@ public sealed class AggregateMaintenanceHostTests
 
         var (code, output, _) = await RunAsync(app, HostMode.UpgradeAggregates);
 
-        code.ShouldBe(HostExitCodes.InvalidConfiguration);
+        code.ShouldBe(HostExitCodes.UpgradeIncomplete, "the pass wrote a document: the next pass decides");
         output.ShouldBe(
         [
             "upgrade stats: scanned 1; written 0; materialized none; current 0; unreadable 1; conflict 0; skipped 0",
@@ -153,6 +154,44 @@ public sealed class AggregateMaintenanceHostTests
             "upgrade streak: scanned 1; written 1; materialized none; current 0; unreadable 0; conflict 0; skipped 0",
             "upgrade: not complete: this pass wrote 1 documents; run it again until a pass writes nothing (docs/guides/environments-and-local-run.md §6.2).",
         ]);
+
+        await using var again = MaintenanceApp(host, SplitProbe.Stats);
+        var (againCode, againOutput, _) = await RunAsync(again, HostMode.UpgradeAggregates);
+
+        againCode.ShouldBe(HostExitCodes.UpgradeDocumentsFailed);
+        againOutput[^1].ShouldStartWith("upgrade: not complete: 1 documents unreadable, in conflict or skipped;");
+    }
+
+    [Theory]
+    [InlineData(HostMode.AggregateCensus)]
+    [InlineData(HostMode.UpgradeAggregates)]
+    public async Task An_interruption_exits_6_and_a_store_failure_exits_5_each_with_its_line(HostMode mode)
+    {
+        await using var host = await SplitHttpModule.StartAsync();
+        Seed(host, "s1", Doc(2, 1, SplitProbe.StatsV2(1, 1, ["a"], 1, 1)));
+        var prefix = mode == HostMode.AggregateCensus ? "census" : "upgrade";
+
+        await using (var interrupted = MaintenanceApp(host, SplitProbe.Stats))
+        {
+            var (code, _, error) = await RunAsync(interrupted, mode, new CancellationToken(canceled: true));
+
+            code.ShouldBe(HostExitCodes.MaintenanceInterrupted);
+            error.ShouldStartWith($"{prefix}: interrupted (Ctrl+C or SIGTERM); run again (idempotent,");
+        }
+
+        await using var failing = MaintenanceApp(host, SplitProbe.Stats);
+        host.Store.Faults.Unavailable = true;
+        try
+        {
+            var (code, _, error) = await RunAsync(failing, mode);
+
+            code.ShouldBe(HostExitCodes.MaintenanceStoreFailed);
+            error.ShouldStartWith($"{prefix}: stopped, the store failed:");
+        }
+        finally
+        {
+            host.Store.Faults.Unavailable = false;
+        }
     }
 
     /// <summary>A maintenance app (not started) on <paramref name="host"/>'s store with the fixture's modules and the given ids.</summary>
@@ -175,11 +214,11 @@ public sealed class AggregateMaintenanceHostTests
                 }
             });
 
-    private static async Task<(int Code, string[] Output, string Error)> RunAsync(WebApplication app, HostMode mode)
+    private static async Task<(int Code, string[] Output, string Error)> RunAsync(WebApplication app, HostMode mode, CancellationToken cancellationToken = default)
     {
         var output = new StringWriter();
         var error = new StringWriter();
-        var code = await AggregateMaintenanceRunner.RunAsync(app, mode, output, error, CancellationToken.None);
+        var code = await AggregateMaintenanceRunner.RunAsync(app, mode, output, error, cancellationToken);
         return (code, output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), error.ToString());
     }
 

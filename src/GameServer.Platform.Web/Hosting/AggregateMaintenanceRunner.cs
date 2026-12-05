@@ -13,8 +13,9 @@ namespace GameServer.Platform.Web.Hosting;
 /// <summary>
 /// The census and bulk upgrade host modes (slice 026 FR-060..FR-065, docs/guides/environments-and-local-run.md §6.2): the reduced validation
 /// of <c>--provision</c>, the aggregate ids, then the store is opened and one pass runs per aggregate. Maps no endpoint, starts no hosted
-/// service, binds no port. Exit 0, or 1 for invalid configuration, an unknown id, a store failure, an interruption, or (upgrade) a document
-/// unreadable, in conflict or skipped.
+/// service, binds no port. Exit codes (<see cref="HostExitCodes"/>, review r1 m2): 0 done (upgrade: the pass wrote nothing), 1 invalid
+/// configuration or an unknown id, 3 the upgrade pass wrote documents (run it again), 4 the upgrade pass left documents unreadable, in conflict
+/// or skipped, 5 the store failed, 6 interrupted (Ctrl+C or SIGTERM).
 /// </summary>
 internal static class AggregateMaintenanceRunner
 {
@@ -53,14 +54,14 @@ internal static class AggregateMaintenanceRunner
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await error.WriteLineAsync($"{prefix}: interrupted (Ctrl+C); run again (idempotent, {Contract}).");
-            return HostExitCodes.InvalidConfiguration;
+            await error.WriteLineAsync($"{prefix}: interrupted (Ctrl+C or SIGTERM); run again (idempotent, {Contract}).");
+            return HostExitCodes.MaintenanceInterrupted;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             var cause = GameServerRunExtensions.FindStartupException(ex)?.Message ?? $"{ex.GetType().Name}: {ex.Message}";
             await error.WriteLineAsync($"{prefix}: stopped, the store failed: {cause} Fix the cause and run again (idempotent, {Contract}).");
-            return HostExitCodes.InvalidConfiguration;
+            return HostExitCodes.MaintenanceStoreFailed;
         }
     }
 
@@ -107,7 +108,8 @@ internal static class AggregateMaintenanceRunner
         var census = new AggregateCensus(
             services.GetRequiredService<IMaintenanceScanStore>(),
             services.GetRequiredService<ITransactionalDocumentStore>(),
-            options.Aggregates.Maintenance.PageSize);
+            options.Aggregates.Maintenance.PageSize,
+            new AggregateUpgradePacer(services.GetRequiredService<IClock>(), options.Aggregates.Maintenance.MaxCensusDocumentsPerSecond, Task.Delay));
         foreach (var aggregate in aggregates)
         {
             await output.WriteLineAsync((await census.RunAsync(aggregate, cancellationToken)).ToLine());
@@ -162,6 +164,6 @@ internal static class AggregateMaintenanceRunner
                     ? $"upgrade: not complete: {failed} documents unreadable, in conflict or skipped; fix the cause or wait, then run again ({Contract})."
                     : "upgrade: complete: this pass wrote nothing (valid when it started after every server ran the new code and the store had " +
                       $"persisted its writes, {Contract}).");
-        return results.All(r => r.Clean) ? HostExitCodes.Ok : HostExitCodes.InvalidConfiguration;
+        return written > 0 ? HostExitCodes.UpgradeIncomplete : failed > 0 ? HostExitCodes.UpgradeDocumentsFailed : HostExitCodes.Ok;
     }
 }

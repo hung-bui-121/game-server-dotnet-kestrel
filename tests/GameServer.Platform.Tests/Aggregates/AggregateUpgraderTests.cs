@@ -217,6 +217,32 @@ public sealed class AggregateUpgraderTests
         waits.ShouldBe([TimeSpan.FromMilliseconds(250)]);
     }
 
+    [Fact]
+    public async Task The_census_reads_each_page_only_when_its_documents_are_due()
+    {
+        // 026 review r1 m6: 5 stats documents, pages of 2, 4 documents per second: page 1 at once, page 2 after 0.5 s, page 3 after 0.5 s.
+        using var split = SplitDocs.Open(file: false);
+        for (var i = 0; i < 5; i++)
+        {
+            await split.PutAsync(SplitProbe.Stats, SplitDocs.Doc(3, 1, new JsonObject { ["level"] = i, ["xp"] = 0 }), "c" + i);
+        }
+
+        var clock = split.Harness.Clock;
+        var waits = new List<TimeSpan>();
+        var pacer = new AggregateUpgradePacer(clock, 4, (wait, _) =>
+        {
+            waits.Add(wait);
+            clock.Advance(wait);
+            return Task.CompletedTask;
+        });
+        var census = new AggregateCensus(split.Store, split.Harness.TransactionalStore, pageSize: 2, pacer);
+
+        var result = await census.RunAsync(Stats(split), CancellationToken.None);
+
+        result.Documents.ShouldBe(5);
+        waits.ShouldBe([TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500)]);
+    }
+
     private static async Task ProfileAsync(SplitStore split, string player)
     {
         var h = split.Harness;

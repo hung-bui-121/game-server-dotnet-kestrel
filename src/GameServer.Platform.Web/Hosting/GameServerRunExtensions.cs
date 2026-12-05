@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using GameServer.Platform.Registry;
@@ -19,7 +20,7 @@ public static class GameServerRunExtensions
     /// <see cref="GameServerApplicationExtensions.UseGameServer"/> then <c>RunAsync</c>; a <see cref="GameServerStartupException"/>
     /// from validation or from a hosted service's start prints the violations on stderr and returns 1. Provision: see
     /// contracts/operations-cli.md §2. ExportWireContract: see <see cref="ExportAsync"/>. CheckConfig: see <see cref="ConfigCheckRunner"/>
-    /// (slice 021, exit 0/1). AggregateCensus and UpgradeAggregates: see <see cref="AggregateMaintenanceRunner"/> (slice 026, exit 0/1). Never
+    /// (slice 021, exit 0/1). AggregateCensus and UpgradeAggregates: see <see cref="AggregateMaintenanceRunner"/> (slice 026, exit 0, 1, 3-6). Never
     /// calls <c>Environment.Exit</c>
     /// (WebApplicationFactory runs the same entry point).
     /// </summary>
@@ -170,24 +171,28 @@ public static class GameServerRunExtensions
         _ => null,
     };
 
-    /// <summary>Runs a store mode with Ctrl+C as its cancellation (the run reports the interruption) and disposes the app.</summary>
+    /// <summary>
+    /// Runs a store mode with Ctrl+C (SIGINT) and SIGTERM as its cancellation, and disposes the app. The run reports the interruption and
+    /// returns its exit code: a Kubernetes Job stopped with SIGTERM prints the same "interrupted" line as Ctrl+C instead of the process
+    /// ending mid-pass (026 review r1 m2). The host is never started in these modes, so no other handler takes the signals.
+    /// </summary>
     private static async Task<int> RunInterruptibleAsync(WebApplication app, Func<CancellationToken, Task<int>> run)
     {
         using var interrupt = new CancellationTokenSource();
-        void OnCancel(object? sender, ConsoleCancelEventArgs e)
+        void OnSignal(PosixSignalContext context)
         {
-            e.Cancel = true;
+            context.Cancel = true;
             interrupt.Cancel();
         }
 
-        Console.CancelKeyPress += OnCancel;
+        using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, OnSignal);
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnSignal);
         try
         {
             return await run(interrupt.Token);
         }
         finally
         {
-            Console.CancelKeyPress -= OnCancel;
             await app.DisposeAsync();
         }
     }

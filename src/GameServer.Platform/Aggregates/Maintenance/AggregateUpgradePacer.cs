@@ -3,9 +3,10 @@ using GameServer.Time;
 namespace GameServer.Platform.Aggregates.Maintenance;
 
 /// <summary>
-/// Keeps the bulk upgrade at or below <c>GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond</c> (slice 026 FR-064): document n of a run
-/// starts no earlier than <c>start + n / rate</c> on <see cref="IClock"/>. After a stall (a slow store) the schedule restarts from now, so
-/// the documents the stall delayed are not sent in a burst above the rate.
+/// Keeps the bulk upgrade at or below <c>GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond</c> (slice 026 FR-064), and the census at or
+/// below <c>MaxCensusDocumentsPerSecond</c> (026 review r1 m6): document n of a run starts no earlier than <c>start + n / rate</c> on
+/// <see cref="IClock"/>. After a stall (a slow store) the schedule restarts from now, so the documents the stall delayed are not sent in a
+/// burst above the rate.
 /// </summary>
 internal sealed class AggregateUpgradePacer
 {
@@ -32,8 +33,12 @@ internal sealed class AggregateUpgradePacer
     }
 
     /// <summary>Waits until the next document may start.</summary>
-    public async Task WaitAsync(CancellationToken cancellationToken)
+    public Task WaitAsync(CancellationToken cancellationToken) => WaitAsync(1, cancellationToken);
+
+    /// <summary>Waits until the next <paramref name="documents"/> documents may start (a census page read with one call).</summary>
+    public async Task WaitAsync(int documents, CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(documents, 1);
         var now = _clock.UtcNow;
         if (_started < 0)
         {
@@ -54,6 +59,6 @@ internal sealed class AggregateUpgradePacer
             await _delay(due - now, cancellationToken);
         }
 
-        _started++;
+        _started += documents;
     }
 }

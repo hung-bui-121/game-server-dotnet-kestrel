@@ -59,7 +59,7 @@ internal static class ProvisioningRunner
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             report.Failed(cancellationToken.IsCancellationRequested
-                ? "interrupted (Ctrl+C)"
+                ? "interrupted (Ctrl+C or SIGTERM)"
                 : $"timed out after {seconds} s (Couchbase:ProvisioningTimeoutSeconds)");
             return HostExitCodes.ProvisioningFailed;
         }

@@ -252,4 +252,19 @@ public static class HostExitCodes
 
     /// <summary>Provisioning failed or timed out; a re-run continues (idempotent).</summary>
     public const int ProvisioningFailed = 2;
+
+    /// <summary>
+    /// Bulk upgrade (slice 026, review r1 m2): the pass wrote documents, so it does not prove the upgrade complete; run it again until a pass
+    /// exits 0 (a loop <c>until exit 0</c> keeps going).
+    /// </summary>
+    public const int UpgradeIncomplete = 3;
+
+    /// <summary>Bulk upgrade: the pass wrote nothing but left documents unreadable, in conflict or skipped; fix the cause or wait, then run again.</summary>
+    public const int UpgradeDocumentsFailed = 4;
+
+    /// <summary>Census or bulk upgrade: the store failed during the pass; fix the cause and run again (idempotent).</summary>
+    public const int MaintenanceStoreFailed = 5;
+
+    /// <summary>Census or bulk upgrade: interrupted by Ctrl+C or SIGTERM between documents; run again (idempotent).</summary>
+    public const int MaintenanceInterrupted = 6;
 }

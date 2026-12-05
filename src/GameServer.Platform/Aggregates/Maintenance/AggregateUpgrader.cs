@@ -42,7 +42,7 @@ internal sealed class AggregateUpgrader(
     {
         ArgumentNullException.ThrowIfNull(aggregate);
         var result = new AggregateUpgradeResult(aggregate.AggregateId);
-        var pages = AggregateDocumentPages.ReadAsync(scans, store, aggregate.Collection, options.Aggregates.Maintenance.PageSize, cancellationToken);
+        var pages = AggregateDocumentPages.ReadAsync(scans, store, aggregate.Collection, options.Aggregates.Maintenance.PageSize, pacer: null, cancellationToken);
         await foreach (var page in pages)
         {
             foreach (var document in page)
