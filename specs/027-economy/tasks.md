@@ -9,41 +9,61 @@ the round gate list). No production code outside the files named; no change to `
 
 ## Phase 0 — Baseline and pins (before any production change)
 
-- [ ] T001 Baseline on the `improve-r3` commit after 026 (+ this spec commit): `--no-incremental` Release build 0 warnings; full suite
+- [x] T001 Baseline on the `improve-r3` commit after 026 (+ this spec commit): `--no-incremental` Release build 0 warnings; full suite
   totals on in-memory and File. Re-read every file:line of `research.md` R1/R2/R7 against that commit and note moved lines under this
   task (025 may have changed `EconomyAnalytics` / `LedgerFields`, 026 the descriptor or compact check). Done when: totals and the line
   delta list are written under this task. Effort S.
-- [ ] T002 Storage and section pins (SC-006, FR-018), new `tests/SampleGame.Tests/EconomyStatePinTests.cs` (the project that references the economy adapters and the Platform.Tests golden harness): (a) compact
+  — Worktree `../gs-027`, branch `027-economy` from `improve-r3` @ `c58e9f8` (025 + its review fixes; **026 is not merged**: it is
+  implemented in parallel in `../gs-026`, so 027 touches no 026 file). `--no-incremental` Release build 0 warnings / 0 errors. Full suite
+  in-memory 3944 / 3791 passed / 153 skipped / 0 failed; File 3944 / 3791 / 153 / 0 (one earlier in-memory run had
+  `TelemetryTests.Exported_spans_and_metrics_carry_service_version_and_the_framework_version` fail once, green on the rerun: timing).
+  Line delta against research R1/R2/R7: `EconomyAnalytics.Fields` is now `(source, resource, delta, balanceAfter)` and the envelope
+  writes `operation` / `actorId` (025 FR-034); every other R1/R2/R7 line is where research says (± 2 lines).
+- [x] T002 Storage and section pins (SC-006, FR-018), new `tests/SampleGame.Tests/EconomyStatePinTests.cs` (the project that references the economy adapters and the Platform.Tests golden harness): (a) compact
   serialization (`AggregateDocumentSerializer`, the descriptor of `EconomyAggregates.WalletDescriptor` / `InventoryDescriptor`) of
   `WalletState { Balances = {gold: 5, gem: 2} }`, an empty `WalletState`, `InventoryState { Items = {potion: 3} }`, an empty
   `InventoryState` equals fixtures `tests/SampleGame.Tests/Fixtures/economy-state-v080.*.json` byte for byte; (b) the `wallet` / `inventory` section payload bytes
   from the registered mappers equal `Fixtures/economy-section-v080.*.bin`. Fixtures generated **at this commit** with `UPDATE_GOLDEN=1`
   (`Infrastructure/GoldenFiles.cs` pattern of 024 T002) and committed. Done when: green on unmodified code; a one-byte fixture change
   fails the test (checked once, reverted); the 024 goldens (`CommandReceiptGoldenTests`, `IapReceiptGoldenTests`) are green. Effort S.
+  — `f35e0c3`: `tests/SampleGame.Tests/EconomyStatePinTests.cs` (8 cases: wallet / empty wallet / inventory / empty inventory, state
+  and section). **Deviation (format):** section payloads are pinned as lowercase hex text `Fixtures/economy-section-v080.*.hex` (the
+  golden harness compares text), not `.bin`. Fixtures generated on `c58e9f8` with every production change stashed. A one-byte change of
+  two fixtures failed exactly those two cases; restored.
 
 Checkpoint 0: commit `test(economy): pin stored wallet/inventory state and sections before 027 (T001-T002)`.
 
 ## Phase 1 — Resource flags and config rules (US5, FR-001..FR-005, FR-040)
 
-- [ ] T010 `ResourceDefinition` init-only `ClientVisible` (= true), `Ledger` (= true), `Retired` (= false) with XML doc
+- [x] T010 `ResourceDefinition` init-only `ClientVisible` (= true), `Ledger` (= true), `Retired` (= false) with XML doc
   (`src/GameServer.Modules.Economy/EconomyModel.cs:26`); module version `0.3.0` (`EconomyModuleDefinition.cs:16`). Done when: tests in
   new `tests/SampleGame.Tests/ResourceCatalogFlagsTests.cs` — a row without the flags loads `true/true/false`; `clientVisible: false`,
   `ledger: false`, `retired: true` load as written; `ClientVisible` spelled `ClientVisible` also loads (case-insensitive catalog,
   documented); the 4-argument constructor still compiles in every existing test (no edit needed). Effort S.
-- [ ] T011 `ConfigJson.OptionalBoolean(owner, property, at, problems, fix)` in `src/GameServer.Core/Config/ConfigJson.cs` (absent → null,
+  — `ResourceDefinition` gains init-only `ClientVisible` (true), `Ledger` (true), `Retired` (false) with XML doc; module version
+  `0.3.0`. Tests `tests/SampleGame.Tests/ResourceCatalogFlagsTests.cs` (defaults, as written, other case loads). Every existing
+  4-argument construction compiles unchanged. `EconomyErrors.ResourceRetired` (T033's constant) landed in this commit.
+- [x] T011 `ConfigJson.OptionalBoolean(owner, property, at, problems, fix)` in `src/GameServer.Core/Config/ConfigJson.cs` (absent → null,
   no problem; true/false → value; null, string, number, object, array → `'{p}' must be a boolean, found {kind}` with the fix). Done when:
   `tests/GameServer.Platform.Tests/Config/ConfigJsonTests.cs` covers each kind; Core references nothing new (Architecture.Tests green).
   Effort S.
-- [ ] T012 Rule `economy.resources` (`src/GameServer.Modules.Economy/EconomyConfigRules.cs:17-44`): the three optional booleans (FR-002
+  — `ConfigJson.OptionalBoolean` (default fix `set '{p}' to true or false`). `ConfigJsonTests`: true/false, absent, null / string /
+  number / object / array. Architecture.Tests green.
+- [x] T012 Rule `economy.resources` (`src/GameServer.Modules.Economy/EconomyConfigRules.cs:17-44`): the three optional booleans (FR-002
   lines, fixes `(FG-017)` / `(FG-056)`), no cross-flag rule (FR-003). Done when: `tests/GameServer.Platform.Web.Tests/EconomyConfigRulesTests.cs`
   — one exact line per wrong flag (string, number, null), all three wrong in one row → three lines, valid combinations (retired+visible,
   unledgered+visible, hidden+ledgered) → no line; `tests/GameServer.Platform.Tests/Config/ConfigReportLinesTests.cs` still green. Effort S.
-- [ ] T013 `ResourceReferences.IsRetired` and `CheckLine(…, string? retiredFix = null)` (`ResourceReferences.cs:12-102`, the lenient read
+  — `EconomyConfigRules`: three `OptionalBoolean` calls (fixes `FlagFix` / `RetiredFix`). `EconomyConfigRulesTests`: 9 wrong-flag rows,
+  three wrong flags in one row → three lines, every combination valid (catalog reads the flags).
+- [x] T013 `ResourceReferences.IsRetired` and `CheckLine(…, string? retiredFix = null)` (`ResourceReferences.cs:12-102`, the lenient read
   records `retired: true` of well-formed rows only); `IapConfigRules` grant lines pass `retiredFix` (`src/GameServer.Modules.Iap/IapConfigRules.cs:74`,
   FR-040). Done when: tests — `ResourceReferences` unit (retired grant line with fix → line `resource '{id}' is retired in resources.json`;
   without fix → none; non-boolean `retired` → not retired, the economy rule reports it once); `tests/GameServer.Platform.Web.Tests/IapConfigRulesTests.cs`
   gains "`iap.json` grant of a retired resource → one line naming product, grant index and resource"; existing IAP rule tests unchanged.
   Effort S.
+  — `ResourceReferences.IsRetired` (first well-formed row, JSON `true` only) and `CheckLine(…, string? retiredFix = null)` (the unknown
+  line wins over the retired one); `IapConfigRules` grant lines pass the FR-040 fix. Tests: `ResourceCatalogFlagsTests` (probe rule:
+  `IsRetired`, grant with fix → line, price without fix → none, non-boolean → not retired), `IapConfigRulesTests` retired grant line.
 
 Checkpoint 1: commit `feat(economy): resource flags clientVisible, ledger, retired in resources.json (027 T010-T013)`; Platform,
 Platform.Web, SampleGame tests green in-memory and File.

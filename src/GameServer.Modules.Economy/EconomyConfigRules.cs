@@ -8,10 +8,15 @@ public static class EconomyConfigRules
 {
     internal const string RowFix = "write each resource as an object (ECO-07)";
     internal const string MaxQuantityFix = "set the largest quantity a player may hold (ECO-07)";
+    internal const string FlagFix = "write true or false (FG-017)";
+    internal const string RetiredFix = "write true or false (FG-056)";
 
     private static readonly string[] Kinds = ["currency", "item"];
 
-    /// <summary>Rule <c>economy.resources</c>: rows, unique ids, kind, maxQuantity ≥ 1 and displayName.</summary>
+    /// <summary>
+    /// Rule <c>economy.resources</c>: rows, unique ids, kind, maxQuantity ≥ 1, displayName, and the optional booleans
+    /// <c>clientVisible</c>, <c>ledger</c>, <c>retired</c> (slice 027).
+    /// </summary>
     public static ConfigRule Resources { get; } = new("economy.resources", CheckResources);
 
     private static void CheckResources(ConfigContext context)
@@ -40,6 +45,11 @@ public static class EconomyConfigRules
             CheckKind(row, at, problems);
             ConfigJson.RequiredInteger(row, "maxQuantity", at, problems, min: 1, fix: MaxQuantityFix);
             ConfigJson.RequiredString(row, "displayName", at, problems, allowEmpty: true, fix: "give every resource a display name (ECO-07)");
+
+            // Slice 027 (FR-002, FR-003): optional flags, any combination valid.
+            ConfigJson.OptionalBoolean(row, "clientVisible", at, problems, FlagFix);
+            ConfigJson.OptionalBoolean(row, "ledger", at, problems, FlagFix);
+            ConfigJson.OptionalBoolean(row, "retired", at, problems, RetiredFix);
         }
     }
 

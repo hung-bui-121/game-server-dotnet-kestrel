@@ -23,7 +23,27 @@ public enum ResourceKind
 }
 
 /// <summary>Resource Catalog entry (ECO-07). Data is owned by the game (config file), schema by the framework.</summary>
-public sealed record ResourceDefinition(string Id, ResourceKind Kind, long MaxQuantity, string DisplayName);
+public sealed record ResourceDefinition(string Id, ResourceKind Kind, long MaxQuantity, string DisplayName)
+{
+    /// <summary>
+    /// <c>clientVisible</c> (slice 027, FG-017): false keeps the resource off the client — it is held in
+    /// <see cref="WalletState.HiddenBalances"/> / <see cref="InventoryState.HiddenItems"/>, which no section carries and other players'
+    /// queries never see. Default true.
+    /// </summary>
+    public bool ClientVisible { get; init; } = true;
+
+    /// <summary>
+    /// <c>ledger</c> (slice 027, FG-049): false writes no <c>ledger</c> analytics event for any change of this resource (a statistic such
+    /// as a lifetime counter, never money). Default true.
+    /// </summary>
+    public bool Ledger { get; init; } = true;
+
+    /// <summary>
+    /// <c>retired</c> (slice 027, FG-056): true refuses every grant with <c>RESOURCE_RETIRED</c> while debits and balance reads still work,
+    /// so balances can be converted or removed before the row is deleted. Default false.
+    /// </summary>
+    public bool Retired { get; init; }
+}
 
 /// <summary>Resource Catalog loaded from <c>resources.json</c> (CFG-01).</summary>
 public sealed class ResourceCatalog
@@ -55,8 +75,10 @@ public static class EconomyErrors
     public static readonly ErrorCode QuantityLimitExceeded = new(11003, "QUANTITY_LIMIT_EXCEEDED", 200, false, "The quantity limit would be exceeded.");
     public static readonly ErrorCode InvalidQuantity = new(11004, "INVALID_QUANTITY", 200, false, "The quantity must be positive.");
     public static readonly ErrorCode AlreadyGranted = new(11005, "ALREADY_GRANTED", 200, false, "This purchase or grant was already applied.");
+    public static readonly ErrorCode ResourceRetired = new(11006, "RESOURCE_RETIRED", 200, false, "The resource is retired and can no longer be granted.");
 
-    public static ErrorCodeSet All { get; } = new(11000, 11099, InsufficientFunds, UnknownItem, QuantityLimitExceeded, InvalidQuantity, AlreadyGranted);
+    public static ErrorCodeSet All { get; } =
+        new(11000, 11099, InsufficientFunds, UnknownItem, QuantityLimitExceeded, InvalidQuantity, AlreadyGranted, ResourceRetired);
 }
 
 public static class EconomyAggregates

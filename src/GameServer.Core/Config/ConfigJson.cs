@@ -47,6 +47,31 @@ public static class ConfigJson
         JsonElement owner, string property, ConfigLocation at, ConfigProblems problems, long min = long.MinValue, long max = long.MaxValue, string? fix = null) =>
         Integer(owner, property, at, problems, min, max, fix, required: false);
 
+    /// <summary>
+    /// An optional JSON boolean (slice 027 FR-002): absent → null without a problem; <c>true</c> / <c>false</c> → the value; anything else,
+    /// null included, → null and one problem <c>'{property}' must be a boolean, found {kind}</c>.
+    /// </summary>
+    public static bool? OptionalBoolean(JsonElement owner, string property, ConfigLocation at, ConfigProblems problems, string? fix = null)
+    {
+        ArgumentNullException.ThrowIfNull(property);
+        ArgumentNullException.ThrowIfNull(problems);
+        if (owner.ValueKind != JsonValueKind.Object || !owner.TryGetProperty(property, out var value))
+        {
+            return null;
+        }
+
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.True:
+                return true;
+            case JsonValueKind.False:
+                return false;
+            default:
+                problems.Error(at, $"'{property}' must be a boolean, found {KindOf(value)}", fix ?? DefaultFix(property, "true or false"));
+                return null;
+        }
+    }
+
     /// <summary>Requires <paramref name="element"/> to be an object (row of an array); reports at <paramref name="at"/> otherwise.</summary>
     public static bool RequireObject(JsonElement element, ConfigLocation at, ConfigProblems problems, string? fix = null)
     {

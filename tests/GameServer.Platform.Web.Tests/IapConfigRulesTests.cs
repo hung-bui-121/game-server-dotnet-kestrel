@@ -117,6 +117,24 @@ public sealed class IapConfigRulesTests
         report.Catalog<IapCatalog>().Products.ShouldBeEmpty();
     }
 
+    /// <summary>Slice 027 T013 (FR-040, US4-3): the host does not start; the line names the product, the grant and the resource.</summary>
+    [Fact]
+    public void A_grant_of_a_retired_resource_is_one_line_naming_product_grant_and_resource()
+    {
+        const string resources = """
+            {"resources": [
+              {"id": "gem", "kind": "currency", "maxQuantity": 1000000, "displayName": "Gem"},
+              {"id": "voucher", "kind": "item", "maxQuantity": 10, "displayName": "Voucher", "retired": true}
+            ]}
+            """;
+
+        Check(resources, Products("google:voucher_pack", Grant("gem", 1), Grant("voucher", 1))).Errors.ShouldBe(
+        [
+            $"{Prefix} at $.products['google:voucher_pack'].grants[1]: resource 'voucher' is retired in resources.json. " +
+            "Fix: grant a resource that is not retired, or set \"retired\": false (ECO-07, IAP-01, FG-056).",
+        ]);
+    }
+
     [Fact]
     public void Without_resources_json_no_reference_is_checked()
     {

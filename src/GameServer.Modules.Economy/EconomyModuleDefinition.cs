@@ -13,7 +13,7 @@ public static class EconomyModuleDefinition
     public static ModuleDescriptor Describe() => new()
     {
         Name = ModuleName,
-        Version = "0.2.0",
+        Version = "0.3.0",
         DependsOn = ["identity"],
         ConfigFiles = [ConfigFileDeclaration.Required(ResourceCatalog.ConfigFile, EconomyConfigRules.Resources)],
         ConfigCatalogs = [ConfigCatalogDeclaration.Of(c => ResourceCatalog.Load(c.Config), ResourceCatalog.ConfigFile)],

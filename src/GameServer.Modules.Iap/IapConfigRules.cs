@@ -12,13 +12,15 @@ public static class IapConfigRules
     public const int MaxProductIdLength = 128;
 
     private const string GrantFix = "correct the grant (IAP-01)";
+    private const string RetiredFix = "grant a resource that is not retired, or set \"retired\": false (ECO-07, IAP-01, FG-056)";
 
     private static readonly string[] Stores = ["google", "apple"];
 
     /// <summary>
     /// Rule <c>iap.products</c>: <c>"{store}:{productId}"</c> keys, non-empty grants, each naming a resource of
-    /// <c>resources.json</c> (well-formed rows only) with a quantity from 1 to that resource's maxQuantity, and the quantities of one
-    /// resource in a product adding up to at most its maxQuantity (review r1 M1: more could never be delivered, not even parked).
+    /// <c>resources.json</c> (well-formed rows only; not retired, slice 027 FR-040) with a quantity from 1 to that resource's
+    /// maxQuantity, and the quantities of one resource in a product adding up to at most its maxQuantity (review r1 M1: more could
+    /// never be delivered, not even parked).
     /// </summary>
     public static ConfigRule Products { get; } = new("iap.products", CheckProducts);
 
@@ -71,7 +73,9 @@ public static class IapConfigRules
                 continue;
             }
 
-            resources.CheckLine(grant, "quantity", grantAt, problems, capAtMaxQuantity: true, GrantFix, "add it to resources.json or correct the grant (ECO-07, IAP-01)");
+            resources.CheckLine(
+                grant, "quantity", grantAt, problems, capAtMaxQuantity: true, GrantFix, "add it to resources.json or correct the grant (ECO-07, IAP-01)",
+                RetiredFix);
             AddToTotal(grant, resources, totals);
         }
 
