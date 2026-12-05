@@ -30,7 +30,8 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
   restart là một `instanceId` mới, tức một bộ file mới. Đừng giả định một instance = một file mỗi ngày; gom theo `event` và
   ngày trong record. Vận hành (StatefulSet hoặc `Observability:InstanceId`, volume bền): `docs/guides/environments-and-local-run.md` mục 7.2.
 - Retention trên volume của server (`GameServer:Analytics:RetainLocalDays`, slice 025): xoá file cũ của **mọi** instance của game
-  trong thư mục, kể cả file của pod đã bị thay. Shipper phải đẩy file đi trước khi tới hạn đó. Thư mục nằm trên SSD / block volume:
+  trong thư mục, kể cả file của pod đã bị thay. Shipper phải đẩy file đi trước khi tới hạn đó. Một thư mục analytics cho mỗi
+  deployment: Sink ghi marker `.{gameId}.{environmentId}.deployment` vào thư mục lúc start; lượt retention **bỏ qua** (một Error có `Fix:`) khi thư mục có marker của deployment khác, vì tên file không phân biệt được game `x` với `x-y` hay beta với uat (025 review r1 M1). Thư mục nằm trên SSD / block volume:
   mỗi batch có record ít-nhất-một-lần được `fsync` trước khi xác nhận.
 
 ## 3. Field chung (mọi record)
@@ -49,7 +50,7 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 | `utcOffset` | string | offset **tại thời điểm đó** (`+07:00`; `Europe/London` là `+00:00` mùa đông, `+01:00` mùa hè) |
 | `receiptId` | string | receipt của server — chỉ record ít-nhất-một-lần (payment, ledger, dev_command, event của game từ command) |
 | `operation` | string | (slice 025) lệnh server đã ghi record, ví dụ `iap.purchase`, `economy.adjust`, `cheat.grant` — cùng các record có `receiptId` |
-| `actorId` | string, tuỳ chọn | (slice 025) chỉ khi người chạy lệnh không phải chính player: staff id của GM, `system:…` của job |
+| `actorId` | string, tuỳ chọn | (slice 025) chỉ khi người chạy lệnh không phải chính player: staff id của GM (hoặc actor system do consumer tự dựng) |
 
 `{time}` là `chargeTime` với payment, `changeTime` với ledger, `activeTime` với login và `commandTime` với dev_command. Field chung
 đứng trước field riêng của event, theo thứ tự bảng trên. `login` không có `receiptId`, `operation`, `actorId`.

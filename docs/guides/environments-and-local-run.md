@@ -498,7 +498,7 @@ hướng dẫn cho data team: `docs/guides/analytics.md`.
 
 Key còn lại (mặc định thường đủ): `GameServer:Analytics:QueueCapacity` (10 000), `GameServer:Analytics:DeliveryTimeoutMs`
 (500), `GameServer:Analytics:ResumeTrackerCapacity` (200 000), `GameServer:Analytics:LowDiskBytes` (1 GiB),
-`GameServer:Analytics:ErrorWindowSeconds` (300), `GameServer:Analytics:RetainLocalDays` (không đặt = server không xoá file; đặt = xoá file cũ của mọi instance của game trong thư mục, slice 025).
+`GameServer:Analytics:ErrorWindowSeconds` (300), `GameServer:Analytics:RetainLocalDays` (không đặt = server không xoá file; đặt = xoá file cũ của mọi instance của game trong thư mục, slice 025; bỏ qua với một Error khi thư mục có marker `.{gameId}.{environmentId}.deployment` của deployment khác).
 Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secret.
 
 ### 7.2 Checklist deploy
@@ -524,7 +524,8 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
   trùng → process thứ hai exit 1 nêu `Observability:InstanceId`. Kubernetes **Deployment**: `HOSTNAME` = tên pod, đổi mỗi lần
   restart → mỗi lần một bộ file mới. `GameServer:Analytics:RetainLocalDays` (slice 025) dọn file cũ của **mọi** instance của
   game trong thư mục, nên file của pod cũ trên volume dùng lại cũng được dọn; một thư mục analytics cho mỗi deployment (beta và
-  uat, hay game `x` và `x-y`, không dùng chung). Vẫn nên dùng **StatefulSet** (tên pod ổn định, volume theo pod) hoặc đặt
+  uat, hay game `x` và `x-y`, không dùng chung: marker `.{gameId}.{environmentId}.deployment` của deployment khác làm retention dừng,
+  một Error mỗi lượt). Vẫn nên dùng **StatefulSet** (tên pod ổn định, volume theo pod) hoặc đặt
   `Observability:InstanceId` rõ ràng, ổn định cho mỗi volume, để số file không tăng theo số lần restart.
 - **Đĩa treo**: sink ghi file đồng bộ, không theo cancellation; I/O bị treo chặn dispatcher và ngân sách drain lúc dừng
   (`GameServer:Hosting:ShutdownTimeoutSeconds`) **không giới hạn** được trường hợp này — process dừng khi orchestrator kill

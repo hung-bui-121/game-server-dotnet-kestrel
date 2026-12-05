@@ -2684,7 +2684,7 @@ registered with `JobDescriptor` by a test module): a run cancelled mid-pass leav
 ### 18.3 Game analytics events
 
 - Every event a command records with `ctx.AddAnalyticsEvent` gets `operation` (the command's operation) after `receiptId`, and
-  `actorId` when another actor than the player ran the command (a GM, a `system:` job). Do not put either in the fields: a field
+  `actorId` when another actor than the player ran the command (a GM staff id, or a consumer-built system actor). Do not put either in the fields: a field
   with that name is dropped from such a record (one Error log per event type). Best-effort events (`IAnalyticsEmitter.TryEmit`)
   have neither key and keep fields with these names.
 - An event type may leave empty fields out:
@@ -2701,9 +2701,15 @@ public static readonly AnalyticsEventType RewardClaimed = new("reward_claimed", 
 ### 18.4 Analytics files on a reused volume
 
 - `GameServer:Analytics:RetainLocalDays` deletes, at start and at each UTC day change, the old data files of **every** instance
-  of the game in the directory, so the files of a replaced pod are cleaned by the pods that remain. A file that cannot be deleted
-  is skipped (one Warning per pass) and tried again the next day. Lock files and other files stay.
-- Use **one analytics directory per deployment**: beta and uat of one game, or games `x` and `x-y`, must not share one.
+  of the game in the directory, so the files of a replaced pod are cleaned by the pods that remain. The pass runs in the
+  background, never on the write path. A file that cannot be deleted is skipped (one Warning per pass) and tried again the next
+  day. The lock file `.{game}-{instance}.lock` of another instance goes too once nobody holds it and that instance last started
+  before the same day; other files stay.
+- Use **one analytics directory per deployment**: beta and uat of one game, or games `x` and `x-y`, must not share one. File
+  names cannot tell them apart (game `x` with instance `y-pod1` and game `x-y` with instance `pod1` write the same prefix), so
+  every sink writes a marker `.{gameId}.{environmentId}.deployment` at start, and retention **skips the pass** with one Error
+  (`Fix: one analytics directory per deployment …`) while the directory holds another deployment's marker. Delete a marker only
+  once its deployment is gone for good.
 - Keep the directory on SSD or a block volume: every batch with an at-least-once record (payment, ledger, dev_command, game
   events) is fsynced before the command's inline ack; on HDD that is 20–300 ms per batch, enough to push deliveries past
   `DeliveryTimeoutMs`.

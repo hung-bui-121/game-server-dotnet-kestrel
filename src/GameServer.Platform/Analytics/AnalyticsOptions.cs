@@ -39,8 +39,9 @@ public sealed class AnalyticsOptions
 
     /// <summary>
     /// Optional: delete the files of <b>every instance of this game</b> in the analytics directory whose UTC day is more than this many
-    /// days before today (slice 025, FG-064 d; at start and each UTC day change). Null = never. Use one analytics directory per
-    /// deployment: beta and uat of one game, or games <c>x</c> and <c>x-y</c>, must not share one.
+    /// days before today (slice 025, FG-064 d; at start and each UTC day change, in the background). Null = never. Use one analytics
+    /// directory per deployment: beta and uat of one game, or games <c>x</c> and <c>x-y</c>, must not share one; while the directory
+    /// holds another deployment's marker (<c>.{gameId}.{environmentId}.deployment</c>) nothing is deleted (one Error per pass).
     /// </summary>
     public int? RetainLocalDays { get; set; }
 }

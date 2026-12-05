@@ -1008,7 +1008,7 @@ Mỗi record là **một** object JSON trên một dòng (UTF-8, không BOM, `\n
 | 10 | `utcOffset` | string | `±hh:mm` tại thời điểm đó (`+00:00` cho UTC, không bao giờ `Z`) |
 | 11 | `receiptId` | string | chỉ event qua outbox (payment, `ledger`, `dev_command`, event game từ command) |
 | 12 | `operation` | string | slice 025: operation của command đã ghi event (ví dụ `iap.purchase`, `economy.adjust`) — mọi event qua outbox |
-| 13 | `actorId` | string | slice 025: chỉ khi actor của command khác player (`staff-7`, `system:identity.account-purge`); command của chính player không có key này |
+| 13 | `actorId` | string | slice 025: chỉ khi actor của command khác player (staff id của GM `staff-7`, hoặc actor system do consumer tự dựng); command của chính player không có key này |
 | 14.. | field theo type | — | null không ghi (event `Omit = Empty` bỏ thêm field rỗng, mục 27); field trùng tên envelope **mà record này ghi** bị bỏ (log lỗi một lần mỗi type): `operation`/`actorId` chỉ tính là tên envelope trên record có chúng (event best effort giữ field cùng tên) |
 
 `{time}` là `chargeTime` (payment) và `activeTime` (login). `log_month`/`log_date` = 7/10 ký tự đầu của `{time}` (lịch local
@@ -1072,7 +1072,8 @@ xuất hiện (lọc theo `schemaVersion`).
 - Server không xoá file analytics trừ khi đặt `GameServer:Analytics:RetainLocalDays`: khi start và mỗi lần đổi ngày UTC, xoá file dữ liệu
   của **mọi instance của game** (tên bắt đầu bằng `{gameId}-`) có ngày UTC trước hôm nay − N; file lock và file khác giữ nguyên; file
   không xoá được bỏ qua (một Warning mỗi lượt, lượt sau thử lại). **Một thư mục analytics cho mỗi deployment**: beta và uat của một game,
-  hay game `x` và `x-y`, không được dùng chung (slice 025, mục 27).
+  hay game `x` và `x-y`, không được dùng chung; marker `.{gameId}.{environmentId}.deployment` của deployment khác trong thư mục làm
+  lượt retention bỏ qua (một Error) (slice 025, mục 27).
 
 ### Cấu hình (vận hành; section `GameServer:Analytics`, kiểu `AnalyticsOptions`, `ValidateOnStart`)
 
@@ -2347,7 +2348,8 @@ analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn f
 ### Envelope analytics: `operation` và `actorId` (semantic với data team — FR-030..FR-037)
 
 - Mọi dòng của event qua outbox (payment, `ledger`, `dev_command`, event game từ command) có `operation` (operation của command)
-  ngay sau `receiptId`, rồi `actorId` khi actor khác player (so sánh ordinal; GM `staff-7`, system `system:identity.account-purge`).
+  ngay sau `receiptId`, rồi `actorId` khi actor khác player (so sánh ordinal; staff id của GM `staff-7`, hoặc actor system do consumer
+  tự dựng — framework không tạo actor system khác player: tạo account dùng actor system với `ActorId` = player, nên không có key này).
   Command của chính player: không có `actorId`. Event best effort (login): không key nào.
 - Va chạm theo từng record: field của type tên `operation`/`actorId` bị bỏ (một Error mỗi type) chỉ trên record mà envelope ghi key
   đó; event best effort hoặc record không có actor khác giữ field cùng tên.
@@ -2368,16 +2370,30 @@ analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn f
 
 ### Retention analytics (semantic với vận hành — FR-050..FR-056)
 
-- `RetainLocalDays` = N: khi start và mỗi lần đổi ngày UTC, sink xoá file dữ liệu của **mọi instance của game** trong thư mục
-  (`AnalyticsFileNames.IsGameDataFile`: tên parse được, owner bắt đầu bằng `GamePrefix` = `{gameId}-` đã làm sạch) có ngày UTC trước
-  hôm nay − N. File ngày hôm nay − N trở đi không bao giờ bị xoá; file lock và file khác giữ.
+- `RetainLocalDays` = N: khi start và mỗi lần đổi ngày UTC, sink chạy một lượt **nền** (`Task.Run`, cờ `Interlocked`: một lượt một
+  lúc; đổi ngày khi lượt trước còn chạy → không chạy thêm, một Information) — không bao giờ dưới lock ghi (025 review r1 m1). Lượt xoá
+  file dữ liệu của **mọi instance của game** trong thư mục (`AnalyticsFileNames.IsGameDataFile`: tên parse được, owner bắt đầu bằng
+  `GamePrefix` = `{gameId}-` đã làm sạch) có ngày UTC trước hôm nay − N. File ngày hôm nay − N trở đi không bao giờ bị xoá.
+  `StoppedAsync` chờ lượt đang chạy.
+- Lock file: sink ghi lại lock của mình lúc start (giờ ghi = lần start cuối). Lượt xoá lock `.{gameId}-*.lock` của instance khác khi
+  giờ ghi trước hôm nay − N **và** mở được với `FileShare.None` (`DeleteOnClose`): lock đang được giữ (pod sống) giữ nguyên. Một pod
+  start lại đúng id đó trong khoảnh khắc lock bị giữ thì start lỗi một lần (dòng lock) và được orchestrator chạy lại. File khác giữ.
+- **Marker deployment (025 review r1 M1)**: lúc start sink tạo `.{gameId}.{environmentId}.deployment` (làm sạch như tên file; nội dung
+  là id gốc, nên hai deployment có id làm sạch trùng nhau vẫn phân biệt được); không bao giờ ghi đè marker có sẵn. Tên file không
+  phân biệt được game `x` instance `y-pod1` với game `x-y` instance `pod1`, hay beta với uat (`AnalyticsFileNames.GamePrefix` doc,
+  test `Two_games_sharing_a_directory_delete_nothing_of_each_other` ghim điều này) — nên mỗi lượt **bỏ qua toàn bộ** (không xoá file
+  dữ liệu, không xoá lock) và log **một Error** khi thư mục có marker của deployment khác (hoặc không đọc được marker):
+  `Fix: one analytics directory per deployment — …; delete a marker only after its deployment is removed for good`. Marker
+  không ghi được lúc start → `GameServerStartupException`. Deployment chạy bản cũ (chưa có marker) không được bảo vệ.
 - Mỗi file một `try/catch`: file không xoá được bị bỏ qua, lượt chạy tiếp; một Warning mỗi lượt (số file, thư mục); một Information
   khi có file bị xoá (tổng, bao nhiêu của instance khác). Lượt sau (ngày UTC sau) thử lại.
 - **Một thư mục analytics cho mỗi deployment**: beta và uat của một game, hay game `x` và `x-y` (`x-` là prefix của `x-y-…`), không
-  dùng chung một thư mục.
+  dùng chung một thư mục — dùng chung thì retention dừng (marker, ở trên) thay vì xoá file của nhau.
 - Thư mục trên SSD / block volume (FG-064 e, nhắc lại): mỗi batch có record outbox `fsync` trên đường ack inline.
 - Test: `AnalyticsFileSinkTests.Retention_deletes_old_files_of_every_instance_of_the_game`,
-  `An_undeletable_file_does_not_stop_the_retention_pass`.
+  `An_undeletable_file_does_not_stop_the_retention_pass`, `Retention_is_skipped_while_the_directory_holds_the_marker_of_another_deployment`,
+  `Two_games_sharing_a_directory_delete_nothing_of_each_other`, `A_marker_name_shared_by_another_deployment_after_sanitizing_stops_retention`,
+  `A_write_is_not_blocked_by_a_slow_retention_delete`, `Retention_deletes_the_unheld_lock_files_of_instances_last_started_before_the_horizon`.
 
 ### Breaking (slice 025 — so với `v0.8.0`)
 
@@ -2387,4 +2403,4 @@ analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn f
 | BC-2 | `AnalyticsEnvelope` thêm hai tham số vị trí (`Operation`, `ActorId`) | code deconstruct nó hoặc chưa build lại (sink/test tự viết) | build lại; tạo với 6 tham số vẫn compile |
 | BC-3 | Dòng analytics qua outbox thêm `operation` (luôn) và `actorId` (actor ≠ player); field cùng tên của event game qua outbox bị bỏ (envelope thắng, một Error mỗi type) | ingestion của data team (cột mới trên mọi event của command, ví dụ `payment`); event game có field như vậy | nhận cột mới; đổi tên field của game |
 | BC-4 | `EconomyAnalytics.Fields`, `DevCommandAnalytics.Fields` bỏ tham số player/actor (và operation); `LedgerFields.ActorId`, `DevCommandFields.Operation`/`ActorId` bỏ; payload receipt không còn các key đó | code gọi helper; test đọc `actorId`/`operation` từ payload outbox | gọi chữ ký mới; đọc dòng record (key vẫn có, từ envelope) |
-| BC-5 | `RetainLocalDays` xoá file cũ của **mọi** instance của game trong thư mục | vận hành dùng chung một thư mục cho nhiều deployment cùng game id, hoặc game `x` và `x-y` | một thư mục analytics cho mỗi deployment |
+| BC-5 | `RetainLocalDays` xoá file cũ của **mọi** instance của game trong thư mục (và lock của instance đã chết); thư mục có marker của deployment khác → không xoá gì, một Error mỗi lượt | vận hành dùng chung một thư mục cho nhiều deployment cùng game id, hoặc game `x` và `x-y` | một thư mục analytics cho mỗi deployment |
