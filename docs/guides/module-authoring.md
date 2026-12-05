@@ -378,8 +378,9 @@ services.AddAggregateWireMapper<MyState, Wire.MyState>("mything", ToWire, o => o
   `services.AddClientStateFilter<MyState>("mything", sp => { var catalog = sp.GetRequiredService<MyCatalog>(); return s => Strip(s, catalog); })`.
   Platform áp nó trước mọi mapper của aggregate (kể cả `ReplaceWireMapper`): section lúc login, snapshot, `updates`, replay và state
   của người chơi khác trong query; chính người chơi qua query và GM không bị lọc. Filter không được sửa state nó nhận (trả instance mới,
-  hoặc chính nó khi không bỏ gì) và được tạo ở lần dùng đầu (catalog config đã có). `QueryContextDouble` và `WireConformance` không áp
-  filter: kiểm nó qua host.
+  hoặc chính nó khi không bỏ gì) và được tạo lúc startup, sau pha config (catalog config đã có). Startup fail khi id không phải aggregate
+  client-visible, `TState` không phải state của aggregate, hoặc factory ném (027 review r2 m1). `QueryContextDouble` và
+  `WireConformance` không áp filter: kiểm nó qua host.
 
 ### 5.3 Kiểm tra endpoint lúc startup
 

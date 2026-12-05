@@ -367,6 +367,37 @@ Fixed in the `027-economy` worktree. Every finding has a task; tests named in th
   — At the docs commit (code = `980ae43`): `--no-incremental` Release build 0 warnings / 0 errors. Full suite 4 088 tests: in-memory
   3 933 passed / 155 skipped / 0 failed; File 3 933 / 155 / 0 (+29 tests over T071).
 
+## Review r2 (tech-lead — 2026-12-05)
+
+Fixed in the `027-economy` worktree. Every finding has a task.
+
+- [x] T094 **m1** client state filters checked at startup. — `IClientStateFilter.StateType`; `ClientStateFilters.Check(aggregates)` run
+  by `GameServerApplicationExtensions.ValidateServices` (inside `MapPlayerApi`, after the config phase): one line per filter whose id
+  is not a client-visible aggregate, whose state type differs from the aggregate's, or whose factory throws (a
+  `GameServerStartupException` gives its own lines); each ends with "Fix:". A filter needing config or a catalog that is unavailable
+  (provision, config already reported: the `Unavailable` marker) gives no line; when the config phase already reported errors the
+  filters are not created (id and type are still checked), because a host's own throwing catalog registration is not marked
+  unavailable and would repeat the `[catalog …]` line (`ConfigCatalogHostTests.A_throwing_host_factory_gives_the_host_line` pins the
+  single line; found by the full suite). `AddClientStateFilter` registers a deferred filter
+  (internal constructor `ClientStateFilter<TState>(id, Func<Func<TState, TState>>)`, failure kept): resolving the filters runs no
+  factory, so `Apply` finds the aggregate's filters first and a failing factory fails only its own aggregate, without re-running.
+  Deviation: `Apply` still reads the grouped dictionary first, but building it no longer runs any factory (the ids are known without
+  creating the filter functions), which is what scopes the failure. Tests (`WireMapperRegistrationTests`):
+  `A_client_state_filter_of_an_unknown_aggregate_fails_startup`, `A_client_state_filter_of_another_state_type_fails_startup`,
+  `A_throwing_client_state_filter_factory_fails_startup`, `A_throwing_client_state_filter_factory_fails_only_its_own_aggregate`; each
+  of the three startup tests fails with the check removed (checked). Docs: PCR platform, PCR economy, module-authoring §5.2.
+  Commits `21836b0`, `31bd07b` (config-phase skip).
+- [x] T095 **n1** a replay returns the stored result bytes: one sentence in consumer guide §19.1 and PCR iap ("Client không thấy
+  resource ẩn"). Docs commit.
+- [x] T096 **n2** `iap.proto` field 8 comment `// "quantity_limit" | "resource_retired"`; `Runtime/Generated/Iap.cs` regenerated with
+  `dotnet run --project tools/GameServer.WireGen -c Release -- generate --config sdk/GameServer.Client/wiregen.json` (1 written, 5
+  unchanged; the diff is the one doc comment line). Commit `0a38c1e`.
+- [x] T097 **n3** consumer guide §19.1: "`clientVisible: false` hides the balance; the resource row itself ships with GetConfig when
+  `resources.json` is in the manifest's `clientVisible` list." Docs commit.
+- [x] T098 Verification: `--no-incremental` Release build 0 warnings; touched project `GameServer.Platform.Web.Tests` in-memory and File
+  (1 187 tests: 1 183 passed / 4 skipped / 0 failed each) and `SampleGame.Tests` (627: 620 / 7 / 0 each); full suite at `31bd07b`
+  4 092 tests: in-memory 3 937 passed / 155 skipped / 0 failed; File 3 937 / 155 / 0 (+4 tests over T093).
+
 ## Dependency summary
 
 Phase 0 → 1 → 2 → 3 → 4 → 5 → 7; phase 6 after checkpoint 4, parallel with 5. Inside phase 3: T033's error constant first, then T030,

@@ -14,8 +14,9 @@ reach the client; penalties take what is there with `DebitUpTo`, the floor stays
 FG-056 (a resource is taken out of the game with `"retired": true`: grants refused, balances debitable by a command or GM, then the row
 is deleted). **Breaking:** 027/BC-1 to BC-12 (table below; BC-9..BC-12 from review r1); an account that holds no hidden resource stores and sends the `v0.8.0` bytes.
 
-**Unchanged:** proto (`economy.proto`), the generated SDK code and the Unity package (`GameServerFrameworkVersion` bumps at round
-close), the `ledger` v1 fields (no new field; an unledgered resource just has no record), `payment`, receipts (no new field;
+**Unchanged:** proto (`economy.proto`; `iap.proto` changes one comment, review r2 n2), the generated SDK code (except that comment
+in `Iap.cs`) and the Unity package (`GameServerFrameworkVersion` bumps at round close),
+the `ledger` v1 fields (no new field; an unledgered resource just has no record), `payment`, receipts (no new field;
 golden receipts and read keys of 016/024 green unchanged), collections and `--provision` (nothing new), command descriptors (no new
 Touch: a counter lives in the aggregate of what it counts), `wallet` / `inventory` schema 1 and `StateFormat.Compact` (no upgrader),
 the floor (0), `Fits` for visible, unretired resources. The economy module descriptor version is `0.3.0` (informational).
@@ -38,6 +39,10 @@ Commits on `027-economy`:
 | `c75b05f` | review r1 | m3 `GrantUpTo` / `DebitUpTo` refuse a negative stored balance (checked arithmetic); n1 writer takes the definition |
 | `980ae43` | review r1 | m1 sample rules refuse a retired `trophy` / `gold_earned`; n4 retired initializer grant (host `INTERNAL`, kit double `RESOURCE_RETIRED`) |
 | (docs) | review r1 | M2(c)/(d), m1, m2, m4, n3: consumer guide §19, PCR economy / iap / sample-game / platform, module-authoring, this draft, `tasks.md` T080+ |
+| `21836b0` | review r2 | m1 client state filters created and checked at startup (unknown id, wrong state type, throwing factory); a failing filter stays scoped to its aggregate; `IClientStateFilter.StateType` |
+| `31bd07b` | review r2 | m1 a failed config phase skips creating the filters (a throwing host catalog registration keeps its single line) |
+| `0a38c1e` | review r2 | n2 `iap.proto` parked `reason` comment names `resource_retired`; SDK `Iap.cs` regenerated (doc comment only) |
+| (docs) | review r2 | m1, n1, n3: consumer guide §19.1, PCR platform / economy / iap, module-authoring, this draft, `tasks.md` T094+ |
 
 Deviations from the spec / tasks (each recorded in `tasks.md`):
 
@@ -86,6 +91,10 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   mapper API, the 020 hidden-member checks and the export are unchanged. IAP: `iap.purchase` (`granted`, `parked`) and
   `iap.deliver_parked` results and section `iap` (filter `<IapState>`, `IapClientViews`) leave out hidden grants; stored parked
   entries keep them. `cheat.grant` (Development/Test only) still returns the hidden `BalanceAfter` (kept, documented).
+- Client state filters (review r2 m1): created and checked at startup, after the config phase, on hosts that map the player API. A
+  filter of an id that is not a client-visible aggregate, of another state type than the aggregate's, or whose factory throws stops
+  the host with one `[aggregate {id}] … Fix: …` line each (no line when the config or catalog it needs is unavailable: already
+  reported). A failing filter can no longer fail other aggregates' sections or queries.
 
 ## Unledgered resources and clamped operations (FR-020..FR-024)
 
@@ -148,7 +157,8 @@ retired `gold_earned`. The SampleHost config version changes; `tests/Shared/conf
 Additive (no break): `ResourceDefinition.ClientVisible` / `Ledger` / `Retired`, `ConfigJson.OptionalBoolean`,
 `ResourceReferences.IsRetired`, `WalletState.HiddenBalances` / `BalanceOf`, `InventoryState.HiddenItems` / `QuantityOf`,
 `EconomyOperations.GrantUpTo` / `DebitUpTo`, `EconomyChange`, `EconomyErrors.ResourceRetired`, `IIapReporter.ParkedResourceRetired`
-(empty default body); test seam `GmTestHost.StartAsync(storeKind:)` (tests only). Review r1: `IClientStateFilter`,
+(empty default body); test seam `GmTestHost.StartAsync(storeKind:)` (tests only). Review r1: `IClientStateFilter` (`StateType` since
+review r2),
 `ClientStateFilter<TState>`, `ClientStateFilters` (`None`), `AddClientStateFilter<TState>`, `AggregateWireMapperRegistry(mappers,
 filters)`, `EconomyClientViews`, `IapClientViews`, `ResourceReferences.IsUnledgered`, `IapState.RetiredResourceReason` (new parked
 `reason` value `resource_retired`, additive on the wire: the field is a string).
@@ -203,6 +213,8 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 - Review r1 n2: a purchase whose grant is retired parks with reason `resource_retired` (FR-043 intent: park), not rejected.
 - Review r1 m1: a counter must not be retired while counted; stop counting first (no "retired counter skips the count" mode).
 - Review r1 M2(c): `cheat.grant` keeps returning the hidden `BalanceAfter` (Development/Test tool).
+- Review r2 m1: client state filters are created at startup (no longer on the first payload); a filter of an unknown id, a wrong state
+  type or a throwing factory stops the host instead of failing responses.
 
 ## Verification
 
@@ -214,6 +226,8 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
   unchanged; `EconomyStatePinTests` (T002) green unchanged.
 - After review r1 (T093, code at `980ae43`): Release build `--no-incremental` 0 warnings / 0 errors; full suite **4 088 tests:
   in-memory 3 933 passed / 155 skipped / 0 failed; File 3 933 / 155 / 0** (+29 tests); T002 pins and goldens unchanged.
+- After review r2 (T098, code at `31bd07b`): Release build `--no-incremental` 0 warnings / 0 errors; full suite **4 092 tests:
+  in-memory 3 937 passed / 155 skipped / 0 failed; File 3 937 / 155 / 0** (+4 tests).
 
 ### VERIFY (T072; local Couchbase EE 7.6.13, `docs/guides/local-real-env-testing.md` §2)
 
@@ -234,6 +248,10 @@ Read against `deadgate-server` `ba381cc` (no edit there). zh-pvp resets its data
 - An account initializer that grants a retired resource makes account creation fail (`INTERNAL` at login); the sample rule catches it
   for `account.json`, a game's own initializer needs its own rule.
 - Code that writes `wallet` / `inventory` with `context.Set` is not normalized (BC-2).
+- A replay returns the stored result bytes: an `iap.purchase` / `iap.deliver_parked` result committed before a `clientVisible` flip can
+  still name the now hidden grant for up to `ReplayWindowHours` (review r2 n1, documented).
+- `clientVisible: false` hides the balance only; the resource row ships with GetConfig when `resources.json` is client-visible
+  (review r2 n3, documented).
 - The consumer guide's §19.4 `DebitUpTo` fragment is illustrative, not compiled (the §19.3 class and the §19.6 test are).
 
 ## Hand-off to round close (T074)

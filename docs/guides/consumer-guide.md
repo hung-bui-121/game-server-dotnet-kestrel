@@ -2744,6 +2744,10 @@ another case stops it with `'Retired' must be written 'retired'` (the catalog wo
 Flipping `clientVisible` on live data needs no migration: from the next start the economy's client state filter drops the resource from
 every payload, wherever it is stored, and the key moves to its member at the next economy write of that aggregate, without a balance
 change or a ledger record. The other way round (hidden made visible) the client sees the balance only after that write. Accounts that hold no hidden resource store and send exactly the `v0.8.0` bytes.
+A replay returns the stored result bytes, so an `iap.purchase` / `iap.deliver_parked` result committed before the flip can still name
+the now hidden grant when its request is replayed, for up to `GameServer:Commands:ReplayWindowHours` (027 review r2 n1).
+`clientVisible: false` hides the balance; the resource row itself ships with GetConfig when `resources.json` is in the manifest's
+`clientVisible` list.
 
 Paid goods keep their ledger: an `iap.json` grant of a `"ledger": false` resource stops the host. A self-granting IAP resolver is game
 code the rule cannot read: grant only ledgered resources for what a player pays.

@@ -242,6 +242,8 @@ Một purchase đã trả tiền mà quà vượt `maxQuantity` của một reso
 **Client không thấy resource ẩn** (027 review r1 M2): result `iap.purchase` (`granted`, `parked`), result `iap.deliver_parked` (grants
 của entry đã giao) và section `iap` (grants của entry parked, qua client state filter `AddClientStateFilter<IapState>` —
 `IapClientViews`) bỏ grant của resource `"clientVisible": false`. Entry lưu trữ giữ nguyên mọi grant (byte không đổi); GM thấy đủ.
+Replay trả byte result đã lưu, nên result commit trước khi đổi `clientVisible` vẫn có thể nêu grant giờ đã ẩn khi request đó được
+replay, tối đa `GameServer:Commands:ReplayWindowHours` (027 review r2 n1).
 
 **Vòng đời.**
 

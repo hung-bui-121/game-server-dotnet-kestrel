@@ -29,7 +29,8 @@ bị xoá (`null`); chính người chơi và GM player view thấy nó (JSON ch
 nào, và member ẩn. Platform áp filter trước mọi wire mapper (`AggregateWireMapperRegistry.ToPayload`, kể cả mapper thay bằng
 `ReplaceWireMapper`), nên đúng cho section lúc login, snapshot, `updates` của command và replay, và cho state của người chơi khác trong
 query (020). Chính người chơi qua query và GM player view không bị lọc. Byte lưu trữ và golden không đổi; state không có resource ẩn đi
-qua nguyên vẹn (cùng instance). Filter tạo lười ở lần dùng đầu (cần catalog của config phase; provision mode không dựng). TestKit
+qua nguyên vẹn (cùng instance). Filter tạo lúc startup, sau config phase (cần catalog; provision mode không dựng, không báo lỗi);
+factory lỗi làm startup fail (027 review r2 m1, PCR platform). TestKit
 `QueryContextDouble` và `WireConformance` không áp filter (kiểm nó qua host).
 
 ## Resource Catalog (`resources.json`, game sở hữu dữ liệu)
