@@ -68,6 +68,9 @@ public sealed class TestKitArchitectureTests
 
         // Review r1 M1: the double removes hidden members as the runner does and runs the same startup rule.
         "GameServer.Platform.Aggregates.HiddenStateStripper",
+
+        // Slice 026: the carried split entries of a source, a parameter of the LoadedAggregate constructor the double already calls.
+        "GameServer.Platform.Aggregates.CarriedSplit",
     ];
 
     private static readonly string[] AllowedInternalMembers =

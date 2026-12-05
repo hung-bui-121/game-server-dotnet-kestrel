@@ -37,21 +37,17 @@ internal sealed partial class AccountWriter
         run.Creating = true;
         _metrics.TransactionAttempt(AccountCreation.Operation, run.Attempts++ > 0);
 
-        var keys = new DocumentKey[plan.Touches.Count + 1];
-        keys[0] = write.CreationAnchor;
-        for (var i = 0; i < plan.Touches.Count; i++)
-        {
-            keys[i + 1] = AggregateDocumentSerializer.KeyFor(plan.Touches[i], write.PlayerId);
-        }
-
-        var documents = await tx.GetManyAsync(keys);
-        var anchor = RequireAnchor(documents[0], write.CreationAnchor, write.PlayerId);
+        // The anchor, then the initializers' aggregates and the source of any split target among them (slice 026 FR-013).
+        var set = AggregateReadSet.Create(_registry.Splits, plan.Touches, write.PlayerId);
+        var read = await tx.GetManyAsync([write.CreationAnchor, .. set.Keys]);
+        var anchor = RequireAnchor(read[0], write.CreationAnchor, write.PlayerId);
+        var documents = read.Skip(1).ToArray();
 
         // A broken aggregate of an initializer throws its typed read failure here (FG-029): nothing is staged.
         var loaded = new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal);
-        for (var i = 0; i < plan.Touches.Count; i++)
+        foreach (var aggregate in set.Load(_serializer, documents))
         {
-            loaded[plan.Touches[i].AggregateId] = _serializer.Load(plan.Touches[i], write.PlayerId, documents[i + 1]);
+            loaded[aggregate.Descriptor.AggregateId] = aggregate;
         }
 
         // A fresh context per attempt: no outbox entry, claim or state of a discarded attempt survives (trap T2).
@@ -70,7 +66,7 @@ internal sealed partial class AccountWriter
         }
 
         // Every commit rule runs before the first staged write (research R8 "Order").
-        var writes = CollectWrites(plan, loaded, context, writers, now);
+        var writes = CollectWrites(plan, loaded, context, writers, now, _registry, _serializer);
         CheckAudit(views);
         var (receipt, receiptJson, receiptSize) = BuildReceipt(plan, run, actor, writes, context, now);
 
@@ -144,32 +140,39 @@ internal sealed partial class AccountWriter
     }
 
     /// <summary>Changed initializer aggregates with their documents; an aggregate over its HardBytes fails the creation.</summary>
+    /// <remarks>
+    /// The creation probes nothing: a split source it writes keeps every carried entry and adds those of a pre-split document (slice 026
+    /// FR-024), as <see cref="AggregateWritePlanner"/> does for a writer that does not know whether a target exists.
+    /// </remarks>
     private static List<CreationWrite> CollectWrites(
         CreationPlan plan,
         Dictionary<string, LoadedAggregate> loaded,
         CommandContext context,
         Dictionary<string, string> writers,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        ModuleRegistry registry,
+        AggregateDocumentSerializer serializer)
     {
+        var input = new AggregateWriteInput(
+            plan.Touches.Select(t => t.AggregateId).ToArray(),
+            loaded,
+            new Dictionary<string, bool>(StringComparer.Ordinal),
+            id => context.TryGetNewState(id, out var json) ? json : null,
+            registry.Splits,
+            serializer,
+            now);
         var writes = new List<CreationWrite>();
-        foreach (var descriptor in plan.Touches)
+        foreach (var change in AggregateWritePlanner.Changes(input))
         {
-            var before = loaded[descriptor.AggregateId];
-            if (!context.TryGetNewState(descriptor.AggregateId, out var json) || !CommitRules.ChangesState(before, json))
-            {
-                continue;
-            }
-
-            var newRev = before.Rev + 1;
-            var (document, size) = AggregateDocumentSerializer.BuildDocument(before, json, newRev, now);
-            if (CommitRules.ExceedsHardBytes(descriptor, size))
+            var descriptor = change.Before.Descriptor;
+            if (CommitRules.ExceedsHardBytes(descriptor, change.SizeBytes))
             {
                 var writer = writers[descriptor.AggregateId];
-                var line = CommitRules.CheckCreationAggregateSize(AccountCreation.InitializerOperation(writer), before, json, now)!;
+                var line = CommitRules.CheckCreationAggregateSize(AccountCreation.InitializerOperation(writer), descriptor, change.SizeBytes)!;
                 throw AccountInitializerFailedException.Rule(writer, line);
             }
 
-            writes.Add(new CreationWrite(descriptor, before, document, size, newRev));
+            writes.Add(new CreationWrite(change));
         }
 
         return writes;
@@ -244,7 +247,17 @@ internal sealed partial class AccountWriter
     }
 
     /// <summary>A changed initializer aggregate of the creation.</summary>
-    private sealed record CreationWrite(PlayerAggregateDescriptor Descriptor, LoadedAggregate Before, JsonObject Document, int SizeBytes, long NewRev);
+    /// <param name="Planned">The planner's write (its per-document counters are recorded after the commit, slice 026 FR-045).</param>
+    private sealed record CreationWrite(PlannedWrite Planned)
+    {
+        public PlayerAggregateDescriptor Descriptor => Planned.Before.Descriptor;
+
+        public LoadedAggregate Before => Planned.Before;
+
+        public JsonObject Document => Planned.Document;
+
+        public long NewRev => Planned.NewRev;
+    }
 
     /// <summary>The creation descriptor, its aggregates and initializers, built once from the validated registry.</summary>
     private sealed record CreationPlan(

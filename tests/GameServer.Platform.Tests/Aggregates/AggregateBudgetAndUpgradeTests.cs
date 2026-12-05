@@ -10,8 +10,11 @@ namespace GameServer.Platform.Tests.Aggregates;
 /// <summary>DAT-09 size budget (ACC-39) and DAT-02 lazy upgrade (ACC-50).</summary>
 public sealed class AggregateBudgetAndUpgradeTests : IDisposable
 {
-    private readonly MetricCollector _metrics = new();
     private readonly RunnerHarness _h = new();
+    private readonly MetricCollector _metrics;
+
+    // This harness's meter only: other test classes read old counter documents in parallel (slice 026 write-back tests).
+    public AggregateBudgetAndUpgradeTests() => _metrics = new MetricCollector(_h.Metrics);
 
     public void Dispose()
     {
@@ -66,7 +69,7 @@ public sealed class AggregateBudgetAndUpgradeTests : IDisposable
         counter.Rev.ShouldBe(3);
         ((CounterState)counter.State).ShouldBe(new CounterState { Value = 7, Increments = 0 });
         _h.Store.Peek(key)!["schemaVersion"]!.GetValue<int>().ShouldBe(1);
-        _metrics.Sum("aggregate_upgrades_total", "aggregateId", "counter").ShouldBe(1);
+        _metrics.Sum("aggregate_upgrade_reads_total", "aggregateId", "counter").ShouldBe(1);
 
         await _h.RunAsync(IncrementHandler.Operation, new IncrementCommand(1, null));
 

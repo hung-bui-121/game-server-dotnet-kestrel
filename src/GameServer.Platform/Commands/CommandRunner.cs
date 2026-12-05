@@ -226,7 +226,11 @@ public sealed class CommandRunner(
         CancellationToken requestAborted)
     {
         var descriptors = descriptor.Touches.Concat(descriptor.Reads).Distinct(StringComparer.Ordinal).Select(registry.GetAggregate).ToArray();
-        var keys = descriptors.Select(d => AggregateDocumentSerializer.KeyFor(d, playerId)).Append(receiptKey).ToArray();
+
+        // Slice 026 FR-020: the hidden source of a split target and the probes of a touched source's targets join the same read, before
+        // the receipt key (last). A game without a split reads exactly Touches ∪ Reads + receipt.
+        var set = AggregateReadSet.Create(registry.Splits, descriptors, playerId, descriptor.Touches);
+        var keys = set.Keys.Append(receiptKey).ToArray();
         var attempts = 0;
         var stopwatch = Stopwatch.StartNew();
 
@@ -235,7 +239,7 @@ public sealed class CommandRunner(
         {
             // No request token below this line: a client disconnect must not abort the commit (PERF-02).
             result = await store.RunTransactionAsync(
-                tx => RunAttemptAsync(tx, attempts++, registration, descriptor, invocation, playerId, receiptId, receiptKey, descriptors, keys),
+                tx => RunAttemptAsync(tx, attempts++, registration, descriptor, invocation, playerId, receiptId, receiptKey, set, keys),
                 new TransactionRunOptions(TimeSpan.FromSeconds(options.Transactions.ExpirationSeconds)));
         }
         catch (CommandRejectedException rejected)
@@ -285,7 +289,12 @@ public sealed class CommandRunner(
         metrics.ReceiptWritten(result.ReceiptSize);
         foreach (var write in result.Writes)
         {
-            metrics.AggregateWritten(write.Before.Descriptor.AggregateId, write.SizeBytes, write.SizeBytes >= write.Before.Descriptor.WarnBytes);
+            AggregateWritePlanner.Record(metrics, write, AggregateMetricLabels.Command);
+        }
+
+        foreach (var skipped in result.Skipped)
+        {
+            metrics.AggregateUpgradeWriteSkipped(skipped.AggregateId, skipped.Reason);
         }
 
         if (result.Superseded)
@@ -322,7 +331,7 @@ public sealed class CommandRunner(
         string playerId,
         string receiptId,
         DocumentKey receiptKey,
-        PlayerAggregateDescriptor[] descriptors,
+        AggregateReadSet set,
         DocumentKey[] keys)
     {
         metrics.TransactionAttempt(descriptor.Operation, attempt > 0);
@@ -340,10 +349,13 @@ public sealed class CommandRunner(
         }
 
         var loaded = new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal);
-        for (var i = 0; i < descriptors.Length; i++)
+        foreach (var aggregate in set.Load(serializer, documents))
         {
-            loaded[descriptors[i].AggregateId] = serializer.Load(descriptors[i], playerId, documents[i]);
+            loaded[aggregate.Descriptor.AggregateId] = aggregate;
         }
+
+        // Probes (FR-020) are not in the context: existence only, for the carry rule of a written source.
+        var probed = set.Probes.ToDictionary(p => p.AggregateId, p => set.DocumentOf(p.AggregateId, documents) is not null, StringComparer.Ordinal);
 
         var context = new CommandContext(invocation.Actor, now, config, loaded, descriptor, tx, receiptId, registry.ProvisionedCollections, registration.Descriptor);
         var handler = ActivatorUtilities.CreateInstance(services, registration.HandlerType);
@@ -363,23 +375,20 @@ public sealed class CommandRunner(
             throw new CommandRejectedException(resultTooLarge);
         }
 
-        var writes = new List<AggregateWrite>();
-        foreach (var aggregateId in descriptor.Touches)
+        // The handler's changes with the carry rule of split sources (FR-021..FR-025); a carry that cannot be built throws the target's
+        // read failure (FR-024), nothing staged.
+        var input = new AggregateWriteInput(
+            descriptor.Touches,
+            loaded,
+            probed,
+            id => context.TryGetNewState(id, out var json) ? json : null,
+            registry.Splits,
+            serializer,
+            now);
+        var changes = AggregateWritePlanner.Changes(input);
+        if (changes.Any(w => CommitRules.ExceedsHardBytes(w.Before.Descriptor, w.SizeBytes)))
         {
-            var before = loaded[aggregateId];
-            if (!context.TryGetNewState(aggregateId, out var newJson) || !CommitRules.ChangesState(before, newJson))
-            {
-                continue;
-            }
-
-            var newRev = before.Rev + 1;
-            var (document, size) = AggregateDocumentSerializer.BuildDocument(before, newJson, newRev, now);
-            if (CommitRules.ExceedsHardBytes(before.Descriptor, size))
-            {
-                throw new CommandRejectedException(CoreErrorCodes.AggregateTooLarge);
-            }
-
-            writes.Add(new AggregateWrite(before, document, size, newRev, newJson));
+            throw new CommandRejectedException(CoreErrorCodes.AggregateTooLarge);
         }
 
         EnsureAudit(descriptor, context);
@@ -390,12 +399,28 @@ public sealed class CommandRunner(
         }
 
         var resultCode = outcome.Error ?? CoreErrorCodes.Ok;
-        var receipt = BuildReceipt(invocation, descriptor.Operation, playerId, receiptId, resultCode, resultBytes, loaded, writes, context, now);
+        ReceiptDocument Receipt(IReadOnlyList<PlannedWrite> planned) =>
+            BuildReceipt(invocation, descriptor.Operation, playerId, receiptId, resultCode, resultBytes, loaded, planned, context, now);
+
+        var receipt = Receipt(changes);
         var receiptJson = receipt.ToJson();
         var receiptSize = ReceiptDocument.SizeOf(receiptJson);
         if (CommitRules.CheckReceiptSize(descriptor.Operation, receiptSize, options.Commands) is { } receiptTooLarge)
         {
             throw new CommandRejectedException(receiptTooLarge);
+        }
+
+        // FR-040, FR-041: write-backs come after every business rule and never change the outcome.
+        var (writes, skipped) = AggregateWritePlanner.WithWriteBacks(
+            input,
+            changes,
+            options.Aggregates.WriteBackUpgrades,
+            planned => CommitRules.CheckReceiptSize(descriptor.Operation, ReceiptDocument.SizeOf(Receipt(planned).ToJson()), options.Commands) is null);
+        if (!ReferenceEquals(writes, changes))
+        {
+            receipt = Receipt(writes);
+            receiptJson = receipt.ToJson();
+            receiptSize = ReceiptDocument.SizeOf(receiptJson);
         }
 
         foreach (var write in writes)
@@ -425,7 +450,7 @@ public sealed class CommandRunner(
             await tx.ReplaceAsync(receiptDocument, receiptJson);
         }
 
-        return AttemptResult.Commit(receipt, receiptSize, writes, resultBytes, superseded: receiptDocument is not null);
+        return AttemptResult.Commit(receipt, receiptSize, writes, skipped, resultBytes, superseded: receiptDocument is not null);
     }
 
     /// <summary>
@@ -472,7 +497,7 @@ public sealed class CommandRunner(
         GameServer.Errors.ErrorCode resultCode,
         byte[] resultBytes,
         Dictionary<string, LoadedAggregate> loaded,
-        List<AggregateWrite> writes,
+        IReadOnlyList<PlannedWrite> writes,
         CommandContext context,
         DateTimeOffset now) =>
         ReceiptBuilder.Build(new ReceiptInputs(
@@ -509,9 +534,8 @@ public sealed class CommandRunner(
             .Select(a => (Committed: a, Descriptor: registry.Aggregates.GetValueOrDefault(a.AggregateId)))
             .Where(x => x.Descriptor is { ClientVisible: true })
             .ToArray();
-        var documents = await store.GetManyAsync(
-            visible.Select(x => AggregateDocumentSerializer.KeyFor(x.Descriptor!, receipt.PlayerId)).ToArray(),
-            cancellationToken);
+        var set = AggregateReadSet.Create(registry.Splits, visible.Select(x => x.Descriptor!).ToArray(), receipt.PlayerId);
+        var documents = await store.GetManyAsync(set.Keys, cancellationToken);
 
         // Current state with rev >= committed newRev, full = true (CMD-04). An aggregate that cannot be read now is listed instead
         // (FG-029): the committed result is still the answer.
@@ -519,8 +543,8 @@ public sealed class CommandRunner(
         var unavailable = new List<AggregateReadFailure>();
         for (var i = 0; i < visible.Length; i++)
         {
-            var (committed, descriptor) = visible[i];
-            if (serializer.TryLoad(descriptor!, receipt.PlayerId, documents[i], out var current, out var failure))
+            var committed = visible[i].Committed;
+            if (set.TryLoad(serializer, documents, i, out var current, out var failure))
             {
                 updates.Add(new AggregateChange(committed.AggregateId, committed.NewRev - 1, current.Rev, current.State));
             }
@@ -553,8 +577,6 @@ public sealed class CommandRunner(
     private bool IsInReplayWindow(ReceiptDocument receipt, DateTimeOffset now) =>
         receipt.CommittedAt + TimeSpan.FromHours(options.Commands.ReplayWindowHours) > now;
 
-    private sealed record AggregateWrite(LoadedAggregate Before, JsonObject Document, int SizeBytes, long NewRev, byte[] NewStateJson);
-
     private sealed class AttemptResult
     {
         public ReceiptDocument? AlreadyCommitted { get; private init; }
@@ -563,7 +585,9 @@ public sealed class CommandRunner(
 
         public int ReceiptSize { get; private init; }
 
-        public IReadOnlyList<AggregateWrite> Writes { get; private init; } = [];
+        public IReadOnlyList<PlannedWrite> Writes { get; private init; } = [];
+
+        public IReadOnlyList<SkippedWriteBack> Skipped { get; private init; } = [];
 
         public byte[] ResultBytes { get; private init; } = [];
 
@@ -572,8 +596,14 @@ public sealed class CommandRunner(
 
         public static AttemptResult Replay(ReceiptDocument committed) => new() { AlreadyCommitted = committed };
 
-        public static AttemptResult Commit(ReceiptDocument receipt, int size, IReadOnlyList<AggregateWrite> writes, byte[] result, bool superseded) =>
-            new() { Receipt = receipt, ReceiptSize = size, Writes = writes, ResultBytes = result, Superseded = superseded };
+        public static AttemptResult Commit(
+            ReceiptDocument receipt,
+            int size,
+            IReadOnlyList<PlannedWrite> writes,
+            IReadOnlyList<SkippedWriteBack> skipped,
+            byte[] result,
+            bool superseded) =>
+            new() { Receipt = receipt, ReceiptSize = size, Writes = writes, Skipped = skipped, ResultBytes = result, Superseded = superseded };
     }
 
     /// <summary>

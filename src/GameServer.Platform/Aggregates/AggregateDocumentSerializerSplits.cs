@@ -1,0 +1,214 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using GameServer.Aggregates;
+using GameServer.Platform.Persistence;
+
+namespace GameServer.Platform.Aggregates;
+
+/// <summary>The split state of a target without a document (slice 026 FR-011) and the carried entries of a source (FR-022).</summary>
+public sealed partial class AggregateDocumentSerializer
+{
+    private const string SplitsField = "splits";
+    private const string EntryVersionField = "schemaVersion";
+    private const string EntryStateField = "state";
+
+    /// <summary>
+    /// FR-011, the one implementation: source absent → default; source stored at or below <see cref="AggregateSplit.SourceSchemaVersion"/> →
+    /// source upgraders up to it, <see cref="AggregateSplit.InitialState"/>, target upgraders; source newer → its carried entry for the target
+    /// (target upgraders) or the default. Rev 0, no document; <see cref="LoadedAggregate.FromSplit"/> unless the result is the default.
+    /// A source failure never reports the source (it may not even be requested): only the target's failure is returned.
+    /// </summary>
+    private AggregateReadFailure? ReadSplit(PlayerAggregateDescriptor target, string playerId, AggregateSplitInput input, out LoadedAggregate? loaded)
+    {
+        loaded = null;
+        var split = target.SplitFrom!;
+        var source = input.Source;
+        if (input.SourceDocument is not { } document)
+        {
+            loaded = Default(target, playerId);
+            return null;
+        }
+
+        var content = document.Content;
+        int version;
+        try
+        {
+            version = JsonNumbers.ToInt32(content["schemaVersion"]) ?? 1;
+        }
+        catch (Exception ex) when (IsDamage(ex))
+        {
+            return SplitFailure(target, playerId, ex.GetType());
+        }
+
+        if (version > source.SchemaVersion)
+        {
+            // The source was written by newer code: so may the target be soon (deploy order, retryable), never a default.
+            return new AggregateReadFailure(target.AggregateId, playerId, AggregateReadFailureReason.VersionAhead, string.Empty, version, source.SchemaVersion);
+        }
+
+        JsonObject? state;
+        int stateVersion;
+        try
+        {
+            if (version <= split.SourceSchemaVersion)
+            {
+                state = InitialState(source, split, content, version);
+                stateVersion = split.InitialSchemaVersion;
+            }
+            else
+            {
+                if (!TryReadCarried(content[SplitsField], out var carried))
+                {
+                    return SplitFailure(target, playerId, typeof(JsonException));
+                }
+
+                var entry = carried.GetValueOrDefault(target.AggregateId);
+                if (entry is not null && entry.SchemaVersion > target.SchemaVersion)
+                {
+                    return new AggregateReadFailure(
+                        target.AggregateId, playerId, AggregateReadFailureReason.VersionAhead, string.Empty, entry.SchemaVersion, target.SchemaVersion);
+                }
+
+                state = (JsonObject?)entry?.State.DeepClone();
+                stateVersion = entry?.SchemaVersion ?? target.SchemaVersion;
+            }
+
+            if (state is null)
+            {
+                loaded = Default(target, playerId);
+                return null;
+            }
+
+            state = Upgrade(target, state, stateVersion);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            // Game code (source upgraders, InitialState, target upgraders) may throw anything: only its type is kept (API-04).
+            return SplitFailure(target, playerId, ex.GetType());
+        }
+
+        object typed;
+        byte[] canonical;
+        try
+        {
+            typed = DeserializeState(JsonSerializer.SerializeToUtf8Bytes(state, GameServerJson.Options), target);
+            canonical = SerializeState(typed, target);
+        }
+        catch (Exception ex) when (IsDamage(ex))
+        {
+            return SplitFailure(target, playerId, ex.GetType());
+        }
+
+        _metrics.AggregateSplitRead(target.AggregateId);
+        loaded = new LoadedAggregate(target, playerId, null, 0, target.SchemaVersion, false, typed, canonical, fromSplit: true);
+        return null;
+    }
+
+    /// <summary>The source state upgraded to <see cref="AggregateSplit.SourceSchemaVersion"/>, then <see cref="AggregateSplit.InitialState"/>.</summary>
+    private static JsonObject? InitialState(PlayerAggregateDescriptor source, AggregateSplit split, JsonObject content, int version)
+    {
+        if (content["state"] is not JsonObject stored)
+        {
+            throw new JsonException($"The state of '{source.AggregateId}' is not a JSON object.");
+        }
+
+        var state = (JsonObject)stored.DeepClone();
+        for (var v = version; v < split.SourceSchemaVersion; v++)
+        {
+            state = Step(source, state, v);
+        }
+
+        return split.InitialState(state);
+    }
+
+    /// <summary>Runs <paramref name="descriptor"/>'s upgraders from <paramref name="fromVersion"/> to its code version.</summary>
+    private static JsonObject Upgrade(PlayerAggregateDescriptor descriptor, JsonObject state, int fromVersion)
+    {
+        for (var v = fromVersion; v < descriptor.SchemaVersion; v++)
+        {
+            state = Step(descriptor, state, v);
+        }
+
+        return state;
+    }
+
+    private static JsonObject Step(PlayerAggregateDescriptor descriptor, JsonObject state, int fromVersion)
+    {
+        var upgrader = descriptor.Upgraders.FirstOrDefault(u => u.FromVersion == fromVersion)
+            ?? throw new InvalidOperationException($"No upgrader from schemaVersion {fromVersion} of '{descriptor.AggregateId}'.");
+        return upgrader.Upgrade(state)
+            ?? throw new InvalidOperationException($"The upgrader from schemaVersion {fromVersion} of '{descriptor.AggregateId}' returned null.");
+    }
+
+    private static LoadedAggregate Default(PlayerAggregateDescriptor descriptor, string playerId)
+    {
+        var initial = descriptor.CreateDefault();
+        return new LoadedAggregate(descriptor, playerId, null, 0, descriptor.SchemaVersion, false, initial, SerializeState(initial, descriptor));
+    }
+
+    private static AggregateReadFailure SplitFailure(PlayerAggregateDescriptor target, string playerId, Type exceptionType) =>
+        new(target.AggregateId, playerId, AggregateReadFailureReason.SplitFailed, exceptionType.FullName ?? exceptionType.Name, 0, target.SchemaVersion);
+
+    /// <summary>FR-015: a reader that forgot the source would show the default instead of the player's data; it fails loudly instead.</summary>
+    private static InvalidOperationException MissingSource(PlayerAggregateDescriptor target) =>
+        new($"Aggregate '{target.AggregateId}' is split from '{target.SplitFrom!.SourceAggregateId}': read it with its source (AggregateReadSet). " +
+            "Fix: read player aggregates through PlayerSnapshotReader, the command runner or the test kit, or pass the AggregateSplitInput (slice 026 FR-015).");
+
+    /// <summary>
+    /// The entries of a <c>splits</c> field: absent or null → none; an object of <c>{schemaVersion ≥ 1, state: object}</c> per target →
+    /// those; anything else → false (damage).
+    /// </summary>
+    private static bool TryReadCarried(JsonNode? node, out IReadOnlyDictionary<string, CarriedSplit> carried)
+    {
+        carried = new Dictionary<string, CarriedSplit>(StringComparer.Ordinal);
+        if (node is null)
+        {
+            return true;
+        }
+
+        if (node is not JsonObject entries)
+        {
+            return false;
+        }
+
+        var result = new Dictionary<string, CarriedSplit>(StringComparer.Ordinal);
+        foreach (var (target, value) in entries)
+        {
+            int? version;
+            try
+            {
+                version = JsonNumbers.ToInt32(value?[EntryVersionField]);
+            }
+            catch (Exception ex) when (IsDamage(ex))
+            {
+                return false;
+            }
+
+            if (value is not JsonObject || version is not >= 1 || value[EntryStateField] is not JsonObject state)
+            {
+                return false;
+            }
+
+            result[target] = new CarriedSplit(version.Value, state);
+        }
+
+        carried = result;
+        return true;
+    }
+
+    /// <summary>The <c>splits</c> field of <paramref name="splits"/>, targets in ordinal order (FR-022).</summary>
+    private static JsonObject CarriedNode(IReadOnlyDictionary<string, CarriedSplit> splits)
+    {
+        var node = new JsonObject();
+        foreach (var (target, entry) in splits.OrderBy(s => s.Key, StringComparer.Ordinal))
+        {
+            node[target] = new JsonObject
+            {
+                [EntryVersionField] = entry.SchemaVersion,
+                [EntryStateField] = entry.State.DeepClone(),
+            };
+        }
+
+        return node;
+    }
+}

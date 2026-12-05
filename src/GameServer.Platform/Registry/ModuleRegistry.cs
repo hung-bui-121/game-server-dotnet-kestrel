@@ -141,6 +141,7 @@ public sealed partial class ModuleRegistry
         ValidateAccountInitializers(errors);
         errors.AddRange(options.Commands.Validate());
         errors.AddRange(options.Queries.Validate());
+        errors.AddRange(options.Aggregates.Validate());
         ValidateErrorCodes(errors);
         ValidateOutbox(errors);
         ValidateDeletion(errors);

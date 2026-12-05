@@ -68,6 +68,9 @@ public sealed class GameServerOptions
     /// <summary>Section <c>GameServer:Queries</c> (slice 020, FR-030).</summary>
     public QuerySettings Queries { get; set; } = new();
 
+    /// <summary>Section <c>GameServer:Aggregates</c> (slice 026): upgrade write-back, census and bulk upgrade.</summary>
+    public AggregateSettings Aggregates { get; set; } = new();
+
     public OutboxSettings Outbox { get; set; } = new();
 
     public LimitSettings Limits { get; set; } = new();

@@ -20,7 +20,9 @@ public sealed class LoadedAggregate
         int storedSchemaVersion,
         bool upgraded,
         object state,
-        byte[] stateJson)
+        byte[] stateJson,
+        bool fromSplit = false,
+        IReadOnlyDictionary<string, CarriedSplit>? carriedSplits = null)
     {
         Descriptor = descriptor;
         PlayerId = playerId;
@@ -30,7 +32,11 @@ public sealed class LoadedAggregate
         Upgraded = upgraded;
         State = state;
         StateJson = stateJson;
+        FromSplit = fromSplit;
+        CarriedSplits = carriedSplits ?? NoCarriedSplits;
     }
+
+    private static readonly IReadOnlyDictionary<string, CarriedSplit> NoCarriedSplits = new Dictionary<string, CarriedSplit>(StringComparer.Ordinal);
 
     public PlayerAggregateDescriptor Descriptor { get; }
 
@@ -52,7 +58,25 @@ public sealed class LoadedAggregate
 
     /// <summary>Canonical JSON of <see cref="State"/> in the descriptor's <see cref="StateFormat"/>, used for change detection.</summary>
     public byte[] StateJson { get; }
+
+    /// <summary>
+    /// The aggregate has no document and its state was built from the aggregate it was split from, or from the entry carried in that
+    /// aggregate's document (slice 026 FR-010, FR-011); false for a stored aggregate and for a default state.
+    /// </summary>
+    public bool FromSplit { get; }
+
+    /// <summary>The split entries carried in this (source) document's <c>splits</c> field, by target id (FR-022); empty when none.</summary>
+    internal IReadOnlyDictionary<string, CarriedSplit> CarriedSplits { get; }
 }
+
+/// <summary>One entry of a source document's <c>splits</c> field: a split target's state at <see cref="SchemaVersion"/> (slice 026 FR-022).</summary>
+internal sealed record CarriedSplit(int SchemaVersion, JsonObject State);
+
+/// <summary>
+/// What a reader passes to load a split target (slice 026 FR-010): the descriptor of the aggregate it was split from and that aggregate's
+/// stored document (null when the player has none). Readers get it from <c>AggregateReadSet</c>.
+/// </summary>
+public sealed record AggregateSplitInput(PlayerAggregateDescriptor Source, StoredDocument? SourceDocument);
 
 /// <summary>
 /// Maps player aggregate documents (data-model.md) to typed state: default when missing, lazy upgrade
@@ -60,7 +84,7 @@ public sealed class LoadedAggregate
 /// <c>updatedAtUtc</c>, <c>state</c>), state in the descriptor's <see cref="StateFormat"/> (FR-030). A document that cannot be
 /// read is a typed read failure (FG-029): <see cref="TryLoad"/> reports it once and returns it, <see cref="Load"/> throws it.
 /// </summary>
-public sealed class AggregateDocumentSerializer
+public sealed partial class AggregateDocumentSerializer
 {
     private readonly PlatformMetrics _metrics;
     private readonly AggregateReadFailures _failures;
@@ -87,8 +111,20 @@ public sealed class AggregateDocumentSerializer
     /// (<c>AGGREGATE_VERSION_AHEAD</c> or <c>AGGREGATE_UNREADABLE</c>, <see cref="AggregateReadFailure.ToException"/>), reported once
     /// (BC-5: was INTERNAL or the raw exception).
     /// </summary>
+    /// <remarks>
+    /// Throws <see cref="InvalidOperationException"/> for a split target without a document (slice 026 FR-015, BC-3): its state comes from
+    /// its source, so read it with the <see cref="AggregateSplitInput"/> overload (the host readers and the test kit do).
+    /// </remarks>
     public LoadedAggregate Load(PlayerAggregateDescriptor descriptor, string playerId, StoredDocument? document) =>
-        TryLoad(descriptor, playerId, document, out var loaded, out var failure) ? loaded : throw failure.ToException();
+        Load(descriptor, playerId, document, split: null);
+
+    /// <summary>
+    /// <see cref="Load(PlayerAggregateDescriptor, string, StoredDocument?)"/> for a split target (slice 026 FR-010): without a document its
+    /// state is built from <paramref name="split"/> (FR-011); with one, <paramref name="split"/> is ignored (FR-012). Null for an aggregate
+    /// without <see cref="PlayerAggregateDescriptor.SplitFrom"/>.
+    /// </summary>
+    public LoadedAggregate Load(PlayerAggregateDescriptor descriptor, string playerId, StoredDocument? document, AggregateSplitInput? split) =>
+        TryLoad(descriptor, playerId, document, split, out var loaded, out var failure) ? loaded : throw failure.ToException();
 
     /// <summary>
     /// Loads the aggregate, or classifies why it cannot be read (data-model §2.1, in the loader's order) and reports the failure
@@ -99,10 +135,26 @@ public sealed class AggregateDocumentSerializer
         string playerId,
         StoredDocument? document,
         [NotNullWhen(true)] out LoadedAggregate? loaded,
+        [NotNullWhen(false)] out AggregateReadFailure? failure) =>
+        TryLoad(descriptor, playerId, document, split: null, out loaded, out failure);
+
+    /// <summary>
+    /// <see cref="TryLoad(PlayerAggregateDescriptor, string, StoredDocument?, out LoadedAggregate?, out AggregateReadFailure?)"/> for a split
+    /// target (FR-010); a split state that cannot be built is <see cref="AggregateReadFailureReason.SplitFailed"/> (or
+    /// <see cref="AggregateReadFailureReason.VersionAhead"/> when the source is ahead), reported once as the target's failure (FR-014).
+    /// </summary>
+    public bool TryLoad(
+        PlayerAggregateDescriptor descriptor,
+        string playerId,
+        StoredDocument? document,
+        AggregateSplitInput? split,
+        [NotNullWhen(true)] out LoadedAggregate? loaded,
         [NotNullWhen(false)] out AggregateReadFailure? failure)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
-        var found = Read(descriptor, playerId, document, out var read);
+        var found = document is null && descriptor.SplitFrom is not null
+            ? ReadSplit(descriptor, playerId, split ?? throw MissingSource(descriptor), out var read)
+            : Read(descriptor, playerId, document, out read);
         if (read is not null)
         {
             loaded = read;
@@ -175,7 +227,7 @@ public sealed class AggregateDocumentSerializer
 
         if (upgraded)
         {
-            _metrics.AggregateUpgraded(descriptor.AggregateId);
+            _metrics.AggregateUpgradeRead(descriptor.AggregateId);
         }
 
         object state;
@@ -194,7 +246,14 @@ public sealed class AggregateDocumentSerializer
             return Failure(descriptor, playerId, AggregateReadFailureReason.Unreadable, ex.GetType(), version);
         }
 
-        loaded = new LoadedAggregate(descriptor, playerId, document, rev, version, upgraded, state, canonical);
+        // A source document of a split carries its targets' entries until they are stored (FR-022); a damaged field is damage of the
+        // document (reading it as "no entry" would let the next write drop the moved data).
+        if (!TryReadCarried(content["splits"], out var carried))
+        {
+            return Failure(descriptor, playerId, AggregateReadFailureReason.Unreadable, typeof(JsonException), version);
+        }
+
+        loaded = new LoadedAggregate(descriptor, playerId, document, rev, version, upgraded, state, canonical, carriedSplits: carried);
         return null;
     }
 
@@ -215,7 +274,20 @@ public sealed class AggregateDocumentSerializer
     /// the test kit measure, FR-022): <c>schemaVersion</c>, <c>rev</c>, <c>updatedAtUtc</c>, <c>state</c> and nothing else (FR-020).
     /// Game, environment, player and aggregate are given by the bucket, scope, collection and key.
     /// </summary>
-    public static (JsonObject Document, int SizeBytes) BuildDocument(LoadedAggregate before, byte[] newStateJson, long newRev, DateTimeOffset now)
+    public static (JsonObject Document, int SizeBytes) BuildDocument(LoadedAggregate before, byte[] newStateJson, long newRev, DateTimeOffset now) =>
+        BuildDocument(before, newStateJson, newRev, now, splits: null);
+
+    /// <summary>
+    /// <see cref="BuildDocument(LoadedAggregate, byte[], long, DateTimeOffset)"/> with the split entries a source carries (slice 026 FR-022):
+    /// a fifth field <c>splits</c> after <c>state</c>, targets in ordinal order, only when <paramref name="splits"/> is not empty. The size
+    /// includes it (checked against <see cref="PlayerAggregateDescriptor.HardBytes"/> like any document).
+    /// </summary>
+    internal static (JsonObject Document, int SizeBytes) BuildDocument(
+        LoadedAggregate before,
+        byte[] newStateJson,
+        long newRev,
+        DateTimeOffset now,
+        IReadOnlyDictionary<string, CarriedSplit>? splits)
     {
         ArgumentNullException.ThrowIfNull(before);
         var document = new JsonObject
@@ -225,6 +297,10 @@ public sealed class AggregateDocumentSerializer
             ["updatedAtUtc"] = FormatTime(now),
             ["state"] = JsonNode.Parse(newStateJson),
         };
+        if (splits is { Count: > 0 })
+        {
+            document["splits"] = CarriedNode(splits);
+        }
 
         var size = Encoding.UTF8.GetByteCount(document.ToJsonString(GameServerJson.Options));
         return (document, size);

@@ -40,6 +40,10 @@ public sealed class PlatformMetrics : IDisposable
     private readonly Counter<long> _requestLogFailures;
     private readonly Counter<long> _configCompressionSkipped;
     private readonly Counter<long> _aggregateReadFailures;
+    private readonly Counter<long> _aggregateSplitReads;
+    private readonly Counter<long> _aggregateUpgradeWrites;
+    private readonly Counter<long> _aggregateSplitWrites;
+    private readonly Counter<long> _aggregateUpgradeWritesSkipped;
     private readonly Counter<long> _commandOutputTooLarge;
     private readonly Counter<long> _accountCreations;
     private readonly Counter<long> _accountInitializerFailures;
@@ -52,7 +56,21 @@ public sealed class PlatformMetrics : IDisposable
         _meter = new Meter(MeterName);
         _aggregateSize = _meter.CreateHistogram<int>("aggregate_size_bytes", "By", "Serialized size of written player aggregates");
         _aggregateWarn = _meter.CreateCounter<long>("aggregate_size_warnings_total", description: "Aggregates written above the warning size");
-        _aggregateUpgrades = _meter.CreateCounter<long>("aggregate_upgrades_total", description: "Aggregates lazily upgraded on read");
+        _aggregateUpgrades = _meter.CreateCounter<long>(
+            "aggregate_upgrade_reads_total",
+            description: "Reads that ran the upgrade chain (one per read, not per document; slice 026 renamed aggregate_upgrades_total)");
+        _aggregateUpgradeWrites = _meter.CreateCounter<long>(
+            "aggregate_upgrade_writes_total",
+            description: "Documents written at the code version whose stored version was older, by writer (slice 026)");
+        _aggregateSplitWrites = _meter.CreateCounter<long>(
+            "aggregate_split_writes_total",
+            description: "Split targets materialized, entries carried in and pruned from source documents (slice 026)");
+        _aggregateUpgradeWritesSkipped = _meter.CreateCounter<long>(
+            "aggregate_upgrade_writes_skipped_total",
+            description: "Write-backs dropped so the command's outcome does not change, by reason (slice 026)");
+        _aggregateSplitReads = _meter.CreateCounter<long>(
+            "aggregate_split_reads_total",
+            description: "Reads of a split target without a document whose state came from its source or a carried entry (slice 026)");
         _txnAttempts = _meter.CreateCounter<long>("txn_attempts_total");
         _txnRetries = _meter.CreateCounter<long>("txn_retries_total");
         _txnAmbiguous = _meter.CreateCounter<long>("txn_ambiguous_total");
@@ -112,8 +130,42 @@ public sealed class PlatformMetrics : IDisposable
         }
     }
 
-    public void AggregateUpgraded(string aggregateId) =>
+    /// <summary>A read ran the upgrade chain (FR-044: one per read, not per document).</summary>
+    public void AggregateUpgradeRead(string aggregateId) =>
         _aggregateUpgrades.Add(1, new KeyValuePair<string, object?>("aggregateId", aggregateId));
+
+    /// <summary>
+    /// FR-045: a document was written at the code version and its stored version was older; <paramref name="writer"/> =
+    /// <c>command</c> | <c>write_back</c> | <c>writer</c> | <c>bulk</c>.
+    /// </summary>
+    public void AggregateUpgradeWritten(string aggregateId, string writer) =>
+        _aggregateUpgradeWrites.Add(
+            1,
+            new KeyValuePair<string, object?>("aggregateId", aggregateId),
+            new KeyValuePair<string, object?>("writer", writer));
+
+    /// <summary>FR-023, FR-025: <paramref name="kind"/> = <c>materialized</c> | <c>carried</c> | <c>pruned</c>, on the split target's id.</summary>
+    public void AggregateSplitWritten(string aggregateId, string kind, int count = 1)
+    {
+        if (count > 0)
+        {
+            _aggregateSplitWrites.Add(
+                count,
+                new KeyValuePair<string, object?>("aggregateId", aggregateId),
+                new KeyValuePair<string, object?>("kind", kind));
+        }
+    }
+
+    /// <summary>FR-041: a write-back was dropped; <paramref name="reason"/> = <c>too_large</c> | <c>receipt_limit</c>.</summary>
+    public void AggregateUpgradeWriteSkipped(string aggregateId, string reason) =>
+        _aggregateUpgradeWritesSkipped.Add(
+            1,
+            new KeyValuePair<string, object?>("aggregateId", aggregateId),
+            new KeyValuePair<string, object?>("reason", reason));
+
+    /// <summary>FR-017: a split target's state was built from its source document or a carried entry (not a default).</summary>
+    public void AggregateSplitRead(string aggregateId) =>
+        _aggregateSplitReads.Add(1, new KeyValuePair<string, object?>("aggregateId", aggregateId));
 
     public void TransactionAttempt(string operation, bool retry)
     {

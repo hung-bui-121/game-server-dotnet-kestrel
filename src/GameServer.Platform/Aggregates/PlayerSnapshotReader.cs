@@ -11,24 +11,23 @@ public sealed record PlayerSnapshot(IReadOnlyList<LoadedAggregate> Sections, IRe
 /// <summary>
 /// Reads client-visible aggregates outside a transaction, in parallel (PLY-02, DAT-11). Each aggregate is
 /// consistent at its own <c>rev</c>; no cross-aggregate consistency is promised (API-10). A stored aggregate that cannot be read
-/// throws its typed read failure from the <c>Read*</c> members and is listed by the <c>Read*AvailableAsync</c> members (FG-029).
+/// throws its typed read failure from the <c>Read*</c> members and is listed by the <c>Read*AvailableAsync</c> members (FG-029). A split
+/// target without a document reads its state from its source, loaded in the same store call (slice 026 FR-013, <see cref="AggregateReadSet"/>).
 /// </summary>
 public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactionalDocumentStore store, AggregateDocumentSerializer serializer)
 {
     /// <summary>Throws the typed read failure of the first broken aggregate (BC-5).</summary>
     public async Task<IReadOnlyList<LoadedAggregate>> ReadAsync(string playerId, IReadOnlyList<string>? aggregateIds, CancellationToken cancellationToken)
     {
-        var descriptors = Requested(aggregateIds);
-        var documents = await ReadDocumentsAsync(descriptors, playerId, cancellationToken);
-        return descriptors.Select((d, i) => serializer.Load(d, playerId, documents[i])).ToArray();
+        var set = ReadSet(Requested(aggregateIds), playerId);
+        return set.Load(serializer, await set.ReadAsync(store, cancellationToken));
     }
 
     /// <summary>Reads every registered aggregate of a player, hidden ones included (GM inspection, GM-02); throws like <see cref="ReadAsync"/>.</summary>
     public async Task<IReadOnlyList<LoadedAggregate>> ReadAllAsync(string playerId, CancellationToken cancellationToken)
     {
-        var descriptors = All();
-        var documents = await ReadDocumentsAsync(descriptors, playerId, cancellationToken);
-        return descriptors.Select((d, i) => serializer.Load(d, playerId, documents[i])).ToArray();
+        var set = ReadSet(All(), playerId);
+        return set.Load(serializer, await set.ReadAsync(store, cancellationToken));
     }
 
     /// <summary>
@@ -38,9 +37,7 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
     /// </summary>
     public async Task<LoadedAggregate> ReadOneAsync(string playerId, string aggregateId, CancellationToken cancellationToken)
     {
-        var descriptor = registry.GetAggregate(aggregateId);
-        var document = await store.GetAsync(AggregateDocumentSerializer.KeyFor(descriptor, playerId), cancellationToken);
-        return serializer.Load(descriptor, playerId, document);
+        return await ReadSingleAsync(registry.GetAggregate(aggregateId), playerId, cancellationToken);
     }
 
     /// <summary>
@@ -56,8 +53,7 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
             throw new InvalidOperationException(ServerOnlyMessage(aggregateId));
         }
 
-        var document = await store.GetAsync(AggregateDocumentSerializer.KeyFor(descriptor, playerId), cancellationToken);
-        return serializer.Load(descriptor, playerId, document);
+        return await ReadSingleAsync(descriptor, playerId, cancellationToken);
     }
 
     /// <summary>The refusal of <see cref="ReadClientVisibleAsync"/> for a server-only aggregate (shared with the test kit's query double).</summary>
@@ -71,24 +67,24 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
     /// </summary>
     public async Task<PlayerSnapshot> ReadAvailableAsync(string playerId, IReadOnlyList<string>? aggregateIds, CancellationToken cancellationToken)
     {
-        var descriptors = Requested(aggregateIds);
-        return Load(descriptors, playerId, await ReadDocumentsAsync(descriptors, playerId, cancellationToken));
+        var set = ReadSet(Requested(aggregateIds), playerId);
+        return Load(set, await set.ReadAsync(store, cancellationToken));
     }
 
     /// <summary>Like <see cref="ReadAllAsync"/> (GM), with broken aggregates listed.</summary>
     public async Task<PlayerSnapshot> ReadAllAvailableAsync(string playerId, CancellationToken cancellationToken)
     {
-        var descriptors = All();
-        return Load(descriptors, playerId, await ReadDocumentsAsync(descriptors, playerId, cancellationToken));
+        var set = ReadSet(All(), playerId);
+        return Load(set, await set.ReadAsync(store, cancellationToken));
     }
 
-    private PlayerSnapshot Load(PlayerAggregateDescriptor[] descriptors, string playerId, IReadOnlyList<StoredDocument?> documents)
+    private PlayerSnapshot Load(AggregateReadSet set, IReadOnlyList<StoredDocument?> documents)
     {
-        var sections = new List<LoadedAggregate>(descriptors.Length);
+        var sections = new List<LoadedAggregate>(set.Requested.Count);
         var unavailable = new List<AggregateReadFailure>();
-        for (var i = 0; i < descriptors.Length; i++)
+        for (var i = 0; i < set.Requested.Count; i++)
         {
-            if (serializer.TryLoad(descriptors[i], playerId, documents[i], out var loaded, out var failure))
+            if (set.TryLoad(serializer, documents, i, out var loaded, out var failure))
             {
                 sections.Add(loaded);
             }
@@ -113,6 +109,13 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
 
     private PlayerAggregateDescriptor[] All() => registry.Aggregates.Values.OrderBy(a => a.AggregateId, StringComparer.Ordinal).ToArray();
 
-    private Task<IReadOnlyList<StoredDocument?>> ReadDocumentsAsync(PlayerAggregateDescriptor[] descriptors, string playerId, CancellationToken cancellationToken) =>
-        store.GetManyAsync(descriptors.Select(d => AggregateDocumentSerializer.KeyFor(d, playerId)).ToArray(), cancellationToken);
+    private AggregateReadSet ReadSet(PlayerAggregateDescriptor[] descriptors, string playerId) =>
+        AggregateReadSet.Create(registry.Splits, descriptors, playerId);
+
+    /// <summary>One aggregate: a single <c>GetAsync</c>, or one <c>GetManyAsync</c> with its source for a split target.</summary>
+    private async Task<LoadedAggregate> ReadSingleAsync(PlayerAggregateDescriptor descriptor, string playerId, CancellationToken cancellationToken)
+    {
+        var set = ReadSet([descriptor], playerId);
+        return set.Load(serializer, await set.ReadAsync(store, cancellationToken, singleRead: true))[0];
+    }
 }

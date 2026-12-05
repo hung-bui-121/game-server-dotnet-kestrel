@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using GameServer.Errors;
+using GameServer.Platform.Commands;
 using GameServer.Platform.Diagnostics;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Registry;
@@ -68,14 +69,13 @@ public sealed class PlayerAggregateWriter(
         where TState : class
     {
         var descriptor = registry.GetAggregate(aggregateId);
-        var key = AggregateDocumentSerializer.KeyFor(descriptor, playerId);
         cancellationToken.ThrowIfCancellationRequested();
 
         for (var round = 1; ; round++)
         {
             try
             {
-                return await UpdateOnceAsync(descriptor, key, playerId, aggregateId, mutate, creationAnchor);
+                return await UpdateOnceAsync(descriptor, playerId, aggregateId, mutate, creationAnchor);
             }
             catch (Exception ex) when (round < MaxRaceRounds && ex is DocumentExistsException or StaleReadException)
             {
@@ -88,7 +88,6 @@ public sealed class PlayerAggregateWriter(
 
     private async Task<(TState State, long Rev)> UpdateOnceAsync<TState>(
         GameServer.Aggregates.PlayerAggregateDescriptor descriptor,
-        DocumentKey key,
         string playerId,
         string aggregateId,
         Func<TState, TState> mutate,
@@ -98,7 +97,11 @@ public sealed class PlayerAggregateWriter(
         // The request token is not passed to the commit (PERF-02).
         return await store.RunTransactionAsync(async tx =>
         {
-            var loaded = serializer.Load(descriptor, playerId, (await tx.GetManyAsync([key]))[0]);
+            // A split target reads its source in the same call (slice 026 FR-013); this writer probes nothing, so a split source it
+            // writes keeps every carried entry and adds those of a pre-split document (FR-024).
+            var set = AggregateReadSet.Create(registry.Splits, [descriptor], playerId);
+            var documents = await tx.GetManyAsync(set.Keys);
+            var loaded = set.Load(serializer, documents)[0];
             var next = mutate((TState)AggregateDocumentSerializer.DeserializeState(loaded.StateJson, descriptor));
             var json = AggregateDocumentSerializer.SerializeState(next, descriptor);
             if (json.AsSpan().SequenceEqual(loaded.StateJson))
@@ -106,7 +109,16 @@ public sealed class PlayerAggregateWriter(
                 return (next, loaded.Rev);
             }
 
-            var (document, size) = AggregateDocumentSerializer.BuildDocument(loaded, json, loaded.Rev + 1, clock.UtcNow);
+            var input = new AggregateWriteInput(
+                [aggregateId],
+                new Dictionary<string, LoadedAggregate>(StringComparer.Ordinal) { [aggregateId] = loaded },
+                new Dictionary<string, bool>(StringComparer.Ordinal),
+                _ => json,
+                registry.Splits,
+                serializer,
+                clock.UtcNow);
+            var write = AggregateWritePlanner.Changes(input)[0];
+            var (document, size) = (write.Document, write.SizeBytes);
             if (size > descriptor.HardBytes)
             {
                 throw new GameServerException(CoreErrorCodes.AggregateTooLarge, $"{aggregateId} of {playerId} would be {size} bytes.");
@@ -119,14 +131,14 @@ public sealed class PlayerAggregateWriter(
                     await RewriteAnchorAsync(tx, anchorKey, playerId);
                 }
 
-                await tx.InsertAsync(key, document);
+                await tx.InsertAsync(AggregateDocumentSerializer.KeyFor(descriptor, playerId), document);
             }
             else
             {
                 await tx.ReplaceAsync(loaded.Document, document);
             }
 
-            metrics.AggregateWritten(aggregateId, size, size >= descriptor.WarnBytes);
+            AggregateWritePlanner.Record(metrics, write, AggregateMetricLabels.Writer);
             return (next, loaded.Rev + 1);
         }, new TransactionRunOptions(TimeSpan.FromSeconds(options.Transactions.ExpirationSeconds)));
     }

@@ -190,6 +190,9 @@ internal sealed class IapSelfGrantContext(ICommandContext inner, IIapSelfGrantin
         inner.Set(aggregateId, state);
     }
 
+    /// <summary>Slice 026 FR-051: forwarded.</summary>
+    public AggregatePresence Presence(string aggregateId) => inner.Presence(aggregateId);
+
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey) => inner.TryClaimAsync(collection, claimKey);
 
     public ValueTask<bool> TryClaimAsync(string collection, string claimKey, IReadOnlyDictionary<string, string>? attributes) =>
