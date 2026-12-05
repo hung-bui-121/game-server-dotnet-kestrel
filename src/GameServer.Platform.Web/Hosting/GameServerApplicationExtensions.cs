@@ -1,4 +1,5 @@
 using GameServer.Config;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Config;
 using GameServer.Platform.Diagnostics;
 using GameServer.Platform.Outbox;
@@ -422,6 +423,9 @@ public static class GameServerApplicationExtensions
                     $"[aggregate {aggregate.AggregateId}] is client-visible but has no wire mapper. " +
                     "Fix: services.AddAggregateWireMapper<TState, TWire>(id, map) in the module adapter (API-10).");
             }
+
+            // 027 review r2 m1: after the config phase, so a filter taking a declared catalog is created here, not on the first payload.
+            errors.AddRange(services.GetRequiredService<ClientStateFilters>().Check(registry.Aggregates));
         }
     }
 }

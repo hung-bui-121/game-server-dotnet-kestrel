@@ -190,9 +190,12 @@ public static class AggregateWireMapperServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers a client state filter of <paramref name="aggregateId"/> (027 review r1 M2): <paramref name="create"/> runs once, on the
-    /// first payload or other-player query read, with the host's services (e.g. to take a declared config catalog). The filter runs before
-    /// any wire mapper of the aggregate, a <c>ReplaceWireMapper</c> override included, and on another player's state in a query.
+    /// Registers a client state filter of <paramref name="aggregateId"/> (027 review r1 M2): <paramref name="create"/> runs once, at the
+    /// startup validation after the config phase, with the host's services (e.g. to take a declared config catalog); a host that does not
+    /// map the player API creates it on the first use. The startup fails when <paramref name="aggregateId"/> is not a client-visible
+    /// aggregate, when <typeparamref name="TState"/> is not its state type, or when <paramref name="create"/> throws (027 review r2 m1).
+    /// The filter runs before any wire mapper of the aggregate, a <c>ReplaceWireMapper</c> override included, and on another player's
+    /// state in a query.
     /// </summary>
     public static IServiceCollection AddClientStateFilter<TState>(
         this IServiceCollection services, string aggregateId, Func<IServiceProvider, Func<TState, TState>> create)
@@ -201,7 +204,7 @@ public static class AggregateWireMapperServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrEmpty(aggregateId);
         ArgumentNullException.ThrowIfNull(create);
-        return services.AddSingleton<IClientStateFilter>(sp => new ClientStateFilter<TState>(aggregateId, create(sp)));
+        return services.AddSingleton<IClientStateFilter>(sp => new ClientStateFilter<TState>(aggregateId, () => create(sp)));
     }
 
     /// <summary>Registers the wire mapping of a client-visible aggregate without its message type (no catalog message, no Unity parser).</summary>

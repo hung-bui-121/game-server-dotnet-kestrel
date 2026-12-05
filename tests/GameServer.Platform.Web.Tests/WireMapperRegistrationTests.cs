@@ -286,6 +286,74 @@ public sealed class WireMapperRegistrationTests
             "Fix: register the filter with the aggregate's state type (AddClientStateFilter<TState>).");
     }
 
+    // 027 review r2 m1: a filter registered for a typo'd id would never run, so the data it was meant to hide reaches the client.
+    [Fact]
+    public void A_client_state_filter_of_an_unknown_aggregate_fails_startup()
+    {
+        using var app = SampleTestHost.BuildApp(
+            b => b.AddModule<IdentityModule>().AddModule<EconomyModule>(),
+            services: s => s.AddClientStateFilter<WalletState>("wallett", _ => wallet => wallet));
+
+        var ex = Should.Throw<GameServerStartupException>(() => app.UseGameServer());
+
+        ex.Violations.ShouldContain(
+            "[aggregate wallett] has a client state filter, but no client-visible aggregate has this id, so the filter never runs. " +
+            "Fix: register the filter with the id of the client-visible aggregate it filters (AddClientStateFilter<TState>(aggregateId, …)).");
+    }
+
+    // 027 review r2 m1: a wrong state type failed only at the first payload.
+    [Fact]
+    public void A_client_state_filter_of_another_state_type_fails_startup()
+    {
+        using var app = SampleTestHost.BuildApp(
+            b => b.AddModule<IdentityModule>().AddModule<EconomyModule>(),
+            services: s => s.AddClientStateFilter<InventoryState>(EconomyAggregates.Wallet, _ => inventory => inventory));
+
+        var ex = Should.Throw<GameServerStartupException>(() => app.UseGameServer());
+
+        ex.Violations.ShouldContain(
+            "[aggregate wallet] its client state filter filters InventoryState, but the aggregate's state is WalletState. " +
+            "Fix: register the filter with the aggregate's state type (AddClientStateFilter<WalletState>).");
+    }
+
+    // 027 review r2 m1: a throwing factory failed every section of every aggregate (MapperFailed) and every other-player query.
+    [Fact]
+    public void A_throwing_client_state_filter_factory_fails_startup()
+    {
+        using var app = SampleTestHost.BuildApp(
+            b => b.AddModule<IdentityModule>().AddModule<EconomyModule>(),
+            services: s => s.AddClientStateFilter<WalletState>(
+                EconomyAggregates.Wallet, _ => throw new InvalidOperationException("The probe factory failed.")));
+
+        var ex = Should.Throw<GameServerStartupException>(() => app.UseGameServer());
+
+        ex.Violations.ShouldContain(
+            "[aggregate wallet] its client state filter could not be created: InvalidOperationException: The probe factory failed. " +
+            "Fix: correct the factory given to AddClientStateFilter; it runs once at startup, after the config phase.");
+    }
+
+    // 027 review r2 m1: resolving the filters creates no filter function, so a failing one stays scoped to its own aggregate.
+    [Fact]
+    public void A_throwing_client_state_filter_factory_fails_only_its_own_aggregate()
+    {
+        var services = new ServiceCollection();
+        var created = 0;
+        services.AddClientStateFilter<WalletState>(EconomyAggregates.Wallet, _ =>
+        {
+            created++;
+            throw new InvalidOperationException("The probe factory failed.");
+        });
+        using var provider = services.BuildServiceProvider();
+        var filters = new ClientStateFilters(() => provider.GetServices<IClientStateFilter>());
+        var inventory = new InventoryState();
+
+        filters.Apply(EconomyAggregates.Inventory, inventory).ShouldBeSameAs(inventory);
+        Should.Throw<InvalidOperationException>(() => filters.Apply(EconomyAggregates.Wallet, new WalletState()));
+        Should.Throw<InvalidOperationException>(() => filters.Apply(EconomyAggregates.Wallet, new WalletState()));
+        filters.Apply(EconomyAggregates.Inventory, inventory).ShouldBeSameAs(inventory);
+        created.ShouldBe(1, "a failure is kept: the factory does not run again on every response");
+    }
+
     // T086 M1: the client parses a framework section with the framework parser, so an override must keep the message.
     [Fact]
     public void Replace_wire_mapper_with_another_message_fails_startup()
