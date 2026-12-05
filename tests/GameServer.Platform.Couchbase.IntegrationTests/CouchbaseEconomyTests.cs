@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text.Json.Nodes;
 using GameServer.Modules;
 using GameServer.Modules.Economy;
 using GameServer.Modules.Identity;
@@ -21,10 +22,10 @@ using IdentityWire = GameServer.Modules.Identity.Protocol.V1;
 namespace GameServer.Platform.Couchbase.IntegrationTests;
 
 /// <summary>
-/// Slice 027 T053 (FR-052, VERIFY V-CB20..V-CB22) on a real Couchbase: a hidden balance is stored in the compact <c>hiddenBalances</c>
-/// member and read back by the economy; an account without hidden resources stores the bytes pinned by T002
-/// (<c>tests/SampleGame.Tests/Fixtures/economy-state-v080.wallet.json</c>); another player's query gets the wallet without its hidden
-/// member (020 strip), the player's own query keeps it.
+/// Slice 027 T053 (FR-052, VERIFY V-CB20, V-CB21) on a real Couchbase: a hidden balance is stored in the compact <c>hiddenBalances</c>
+/// member and read back by the economy; an account without hidden resources stores the state pinned by T002
+/// (<c>tests/SampleGame.Tests/Fixtures/economy-state-v080.wallet.json</c>; JSON-equal with the same length, as Couchbase hands object keys
+/// back in its own order); another player's query gets the wallet without its hidden member (020 strip), the player's own query keeps it.
 /// </summary>
 public sealed class CouchbaseEconomyTests(CouchbaseGameFixture fixture) : IClassFixture<CouchbaseGameFixture>
 {
@@ -37,6 +38,9 @@ public sealed class CouchbaseEconomyTests(CouchbaseGameFixture fixture) : IClass
           {"id": "sword", "kind": "item", "maxQuantity": 10, "displayName": "Sword"}
         ]}
         """;
+
+    /// <summary>The stored state pinned by T002 (<c>tests/SampleGame.Tests/Fixtures/economy-state-v080.wallet.json</c>).</summary>
+    private const string V080Wallet = """{"balances":{"gold":5,"gem":2}}""";
 
     private static readonly FakeClock Clock = new();
 
@@ -69,7 +73,11 @@ public sealed class CouchbaseEconomyTests(CouchbaseGameFixture fixture) : IClass
         (await player.CheatAsync("gold", 5)).Code.ShouldBe("OK");
         (await player.CheatAsync("gem", 2)).Code.ShouldBe("OK");
 
-        (await StoredStateAsync(host, player.PlayerId)).ShouldBe("""{"balances":{"gold":5,"gem":2}}""");
+        // The serializer writes the T002 bytes (in-memory and File store them as written); Couchbase hands the object back with its
+        // keys in its own order (gem before gold), so the comparison here is JSON-equal with the same length and no hidden member.
+        var stored = await StoredStateAsync(host, player.PlayerId);
+        JsonNode.DeepEquals(JsonNode.Parse(stored), JsonNode.Parse(V080Wallet)).ShouldBeTrue(stored);
+        stored.Length.ShouldBe(V080Wallet.Length);
     }
 
     private Task<CouchbaseGameHost> StartHostAsync(SeededConfig config)

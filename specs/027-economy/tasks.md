@@ -277,7 +277,7 @@ Checkpoint 6: commit `docs(economy): resource flags, clamped operations, retired
 
 ## Phase 7 — Release and verify
 
-- [ ] T070 `specs/027-economy/release-notes-draft.md` in the format of `specs/024-iap-grant-resolver/release-notes-draft.md`: status,
+- [x] T070 `specs/027-economy/release-notes-draft.md` in the format of `specs/024-iap-grant-resolver/release-notes-draft.md`: status,
   **Fixed** (FG-049, FG-017 visibility/floor — audit part was 019/DG-396 —, FG-056), **Unchanged** list (proto, SDK, Unity package, `ledger`
   v1 fields, `payment`, receipts, collections, provisioning, descriptors, floor 0), Implementation (commits per phase, deviations),
   sections per feature, Breaking changes table `027/BC-1..BC-8` with "how it surfaces" and fix, **zh-pvp migration checklist** (spec items
@@ -285,17 +285,32 @@ Checkpoint 6: commit `docs(economy): resource flags, clamped operations, retired
   taken without the owner ([DEFAULT] list of the spec), Verification (test totals), VERIFY table (T072 items), Known limitations (flip lag,
   no automatic cleanup, initializer + retired). Done when: the draft exists and names only shipped types/files. Effort M. Depends on phases
   1–6.
-- [ ] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; architecture tests and the Unity SDK public API pin
+  — `specs/027-economy/release-notes-draft.md` (024 format): status, Fixed, Unchanged, Implementation (7 commits, deviations), per
+  feature sections, BC-1..BC-8, zh-pvp checklist (8 items) re-read at `deadgate-server` `ba381cc` (= HEAD of `develop`; every file:line
+  verified at that commit — its working tree has uncommitted DG-488 work), [DEFAULT] list, Verification, VERIFY V-CB20..V-CB23, known
+  limitations, T074 hand-off texts.
+- [x] T071 `--no-incremental` Release build 0 warnings; full suite in-memory and File; architecture tests and the Unity SDK public API pin
   (`tests/GameServer.Client.Tests/TestData/sdk-public-api.txt`, expected unchanged) green. Done when: totals recorded in the draft and here.
   Effort S.
-- [ ] T072 Couchbase / gate items (VERIFY V-027-1..3): T053 tests; `CouchbaseStoreConformanceTests` + `SampleHostFlavorTests` serial
+  — `--no-incremental` Release build 0 warnings / 0 errors. Full suite 4 059 tests: in-memory 3 904 passed / 155 skipped / 0 failed;
+  File 3 904 / 155 / 0 (baseline 3 944 / 3 791 / 153). `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99; SDK public API pin
+  unchanged.
+- [x] T072 Couchbase / gate items (VERIFY V-027-1..3): T053 tests; `CouchbaseStoreConformanceTests` + `SampleHostFlavorTests` serial
   (`-- --parallel none`); storage footprint measurement (`StorageFootprintMeasurement.cs`) unchanged for the sample account without hidden
   resources. Done when: results (pass / not run + reason) in the draft's VERIFY table. Effort S.
+  — Local Couchbase EE 7.6.13, `-- --parallel none`, full IT project: 191 / 185 passed / 4 skipped / 2 failed. V-CB20 pass. V-CB21
+  failed on exact text (Couchbase returns `{"gem":2,"gold":5}`; in-memory/File keep the writer's order, probed) → test now compares
+  JSON-equal + same length; rerun pass. `CouchbaseProvisioningTests.A_missing_collection_…` failed twice (index creation query
+  timeout in the out-of-process host's provision step; 027 touches no provisioning) → open for the round gate. Footprint measurement
+  pass (the sample account now holds `gold_earned` / `trophy`). Rows V-CB20..V-CB23 in the draft.
 - [ ] T073 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or accepted by
   the owner. Effort M.
-- [ ] T074 Hand-off to round close: the 027 section for `docs/releases/v0.8.1.md` (intro line, fixed FG ids, BC rows, zh-pvp items) and the
+  — Not done by the implementing session: left to the orchestrator (separate reviewer). Branch `027-economy` is ready for review.
+- [x] T074 Hand-off to round close: the 027 section for `docs/releases/v0.8.1.md` (intro line, fixed FG ids, BC rows, zh-pvp items) and the
   round summary row in `AgentMemories/features/improve-r3/00_summary.md`. Done when: both texts are ready (round close writes the release
   page). Effort S.
+  — Both texts are in the draft's section "Hand-off to round close (T074)". `00_summary.md` is not edited here (avoid merge conflicts
+  with 025/026/028; round close writes it and the release page).
 
 ## Dependency summary
 
