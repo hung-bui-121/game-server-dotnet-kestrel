@@ -98,6 +98,7 @@ message AggregateRev {
 message OutboxEntryView {
   string entry_id = 1;
   string kind = 2;
+  // Empty on the player receipt lookup since v0.8.1 (027/BC-14); the GM receipt view carries the payload.
   string payload_json = 3;
 }
 
