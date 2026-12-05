@@ -74,16 +74,28 @@ public sealed class ExceptionMiddleware(RequestDelegate next, ErrorResponseWrite
         }
     }
 
-    /// <summary>The exception's details plus <c>retry=new_request</c> when it asks for a new request id (slice 028 FR-081).</summary>
+    /// <summary>
+    /// The exception's details plus <c>retry=new_request</c> when it asks for a new request id (slice 028 FR-081) and
+    /// <c>subject=target</c> when it is about another player (FR-080, review r1 m1).
+    /// </summary>
     private static IReadOnlyDictionary<string, string>? DetailsOf(GameServerException exception)
     {
-        if (!exception.RetryWithNewRequestId)
+        if (!exception.RetryWithNewRequestId && !exception.AboutTarget)
         {
             return exception.Details;
         }
 
         var details = exception.Details is null ? new Dictionary<string, string>() : new Dictionary<string, string>(exception.Details);
-        details[ErrorDetails.Retry] = ErrorDetails.RetryNewRequest;
+        if (exception.RetryWithNewRequestId)
+        {
+            details[ErrorDetails.Retry] = ErrorDetails.RetryNewRequest;
+        }
+
+        if (exception.AboutTarget)
+        {
+            details[ErrorDetails.Subject] = ErrorDetails.SubjectTarget;
+        }
+
         return details;
     }
 }

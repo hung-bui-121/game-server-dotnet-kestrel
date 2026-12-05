@@ -16,7 +16,8 @@ namespace GameServer.Platform.Web.Tests;
 /// <summary>
 /// Slice 016 T036 (FR-026, research R5 "Middleware", Planning note 7): a reported read failure gets its typed envelope from the
 /// error middleware but no second log line; any other 5xx code is still logged once. Slice 028 T050 (FR-081): a failure asking for a new
-/// request id gains <c>retry=new_request</c> merged with its own details.
+/// request id gains <c>retry=new_request</c> merged with its own details; review r1 m1 (FR-080): a failure about another player gains
+/// <c>subject=target</c> the same way.
 /// </summary>
 public sealed class ExceptionMiddlewareTests
 {
@@ -24,6 +25,8 @@ public sealed class ExceptionMiddlewareTests
     private static readonly RouteDeclaration Unmarked = RouteDeclaration.Post("test.unmarked", "/api/v1/test/unmarked", SecurityProfile.Player);
     private static readonly RouteDeclaration NewRequest = RouteDeclaration.Post("test.new_request", "/api/v1/test/new-request", SecurityProfile.Player);
     private static readonly RouteDeclaration NewRequestBare = RouteDeclaration.Post("test.new_request_bare", "/api/v1/test/new-request-bare", SecurityProfile.Player);
+    private static readonly RouteDeclaration Target = RouteDeclaration.Post("test.target", "/api/v1/test/target", SecurityProfile.Player);
+    private static readonly RouteDeclaration TargetBoth = RouteDeclaration.Post("test.target_both", "/api/v1/test/target-both", SecurityProfile.Player);
 
     private static readonly string MiddlewareCategory = typeof(ExceptionMiddleware).FullName!;
 
@@ -73,9 +76,28 @@ public sealed class ExceptionMiddlewareTests
         other.Details.ShouldBe(new Dictionary<string, string> { ["aggregate"] = "wallet" });
     }
 
+    [Fact]
+    public async Task A_failure_about_the_target_player_merges_subject_target_into_its_details()
+    {
+        await using var host = await StartAsync();
+
+        var target = await host.PlayerClient("p1").PostAsync(Target.Template, null);
+        var both = await (await host.PlayerClient("p1").PostAsync(TargetBoth.Template, null)).ReadErrorAsync();
+
+        target.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        var error = await target.ReadErrorAsync();
+        error.Code.ShouldBe("ACCOUNT_SUSPENDED");
+        error.Details.ShouldBe(new Dictionary<string, string> { ["until"] = "never", [ErrorDetails.Subject] = ErrorDetails.SubjectTarget });
+        both.Details.ShouldBe(new Dictionary<string, string>
+        {
+            [ErrorDetails.Retry] = ErrorDetails.RetryNewRequest,
+            [ErrorDetails.Subject] = ErrorDetails.SubjectTarget,
+        });
+    }
+
     private static Task<TestHost> StartAsync() =>
         SampleTestHost.StartAsync(
-            modules: SampleTestHost.WithRoutes(Marked, Unmarked, NewRequest, NewRequestBare),
+            modules: SampleTestHost.WithRoutes(Marked, Unmarked, NewRequest, NewRequestBare, Target, TargetBoth),
             beforeUseGameServer: app =>
             {
                 app.MapDeclared(Marked, (Func<IResult>)(() =>
@@ -89,5 +111,12 @@ public sealed class ExceptionMiddlewareTests
                 })).AsPlayerEndpoint();
                 app.MapDeclared(NewRequestBare, (Func<IResult>)(() =>
                     throw new GameServerException(CoreErrorCodes.BadRequest) { RetryWithNewRequestId = true })).AsPlayerEndpoint();
+                app.MapDeclared(Target, (Func<IResult>)(() => throw new GameServerException(CoreErrorCodes.AccountSuspended)
+                {
+                    Details = new Dictionary<string, string> { ["until"] = "never" },
+                    AboutTarget = true,
+                })).AsPlayerEndpoint();
+                app.MapDeclared(TargetBoth, (Func<IResult>)(() =>
+                    throw new GameServerException(CoreErrorCodes.BadRequest) { RetryWithNewRequestId = true, AboutTarget = true })).AsPlayerEndpoint();
             });
 }

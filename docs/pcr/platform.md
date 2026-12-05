@@ -2617,7 +2617,10 @@ caller" với "player thứ ba"). Cùng luật collection như `ClaimAsync`, hai
 - Core `ErrorDetails`: `subject=target` = lỗi nói về player mà request nhắm tới (không phải session đang gọi); `retry=new_request` =
   không gì commit và gửi lại cùng request id không bao giờ thành công.
 - `GameServerException.RetryWithNewRequestId = true` → `ExceptionMiddleware` gộp `retry=new_request` vào details của exception (không
-  có thì không thêm). Response của command (`CommandResponse`) không đổi. SDK cũ bỏ qua key lạ (hành vi như trước).
+  có thì không thêm). `GameServerException.AboutTarget = true` (review r1 m1) → gộp `subject=target` cùng cách; một
+  `CommandOutcome.Reject` mã non-200 đặt thẳng `subject=target` trong details. Framework không đặt `subject=target` ở đâu: mọi lỗi về
+  player kia của take-over (`LINK_HOLDER_*`, `LINK_NOT_CONFLICTED`) là mã nghiệp vụ HTTP 200, không tới luật session của SDK. Response
+  của command (`CommandResponse`) không đổi. SDK cũ bỏ qua key lạ (hành vi như trước).
 
 ### Breaking (slice 028 — so với `v0.8.0` + 025..027)
 

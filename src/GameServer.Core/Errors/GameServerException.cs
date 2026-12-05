@@ -30,6 +30,14 @@ public sealed class GameServerException : Exception
     public bool RetryWithNewRequestId { get; init; }
 
     /// <summary>
+    /// The error is about another player the request targets, not about the caller's account or session (for example a game command
+    /// refused because the other player is banned): the error envelope gains <c>subject=target</c> (<see cref="ErrorDetails.Subject"/>),
+    /// merged with <see cref="Details"/>, and the SDK keeps the caller's session and raises no account event (slice 028 FR-080, review
+    /// r1 m1). Business codes (HTTP 200) never reach those SDK rules and need no mark.
+    /// </summary>
+    public bool AboutTarget { get; init; }
+
+    /// <summary>
     /// Field errors of an invalid JSON body (JSON path → messages), written as the Problem Details member <c>errors</c> of a
     /// GM endpoint; ignored by the Protobuf error envelope. Messages must be safe to show (API-04).
     /// </summary>

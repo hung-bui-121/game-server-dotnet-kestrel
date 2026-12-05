@@ -414,7 +414,8 @@ Luật (semantic):
 
 - **`subject=target` (FR-080, D-I [DEFAULT]):** lỗi có details `subject=target` nói về player mà request nhắm tới, không phải session
   này: trên **mọi** route SDK không xoá session, không phát `AccountBlocked` / `SessionReplaced` / `Maintenance` / `UpdateRequired`, chỉ
-  ném `GameServerException` bình thường. Không có detail đó → hành vi như trước (kể cả luật riêng của login provider).
+  ném `GameServerException` bình thường. Không có detail đó → hành vi như trước (kể cả luật riêng của login provider). Server đặt nó
+  qua `GameServerException.AboutTarget` (review r1 m1); framework không có lỗi non-200 nào về player khác (mã của take-over là HTTP 200).
 - **`retry=new_request` (FR-082):** vòng retry không bao giờ gửi lại lỗi đó với cùng request id, kể cả mã retryable. Pending store coi
   đó là câu trả lời cuối (xoá entry) **kể cả sau một attempt trước có thể đã commit** (`COMMIT_UNKNOWN_RETRY`, mất response): attempt
   cùng id tới được server đã thấy không có receipt ở bước replay. `EarlierAttemptMayHaveCommitted` của lỗi vẫn true (SDK không suy

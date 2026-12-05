@@ -3146,7 +3146,11 @@ catch (GameServerException ex) when (LinkConflicts.TicketOf(ex.Error) is { } tic
 - `GetLinkConflictAsync` is a read: send it again freely. `TakeOverLinkAsync` is a command: after an unknown outcome (no answer,
   `COMMIT_UNKNOWN_RETRY`) resend it with the **same request id** (the SDK does while retrying; with the pending-command store, after a
   restart, `ResendPendingAsync`) — a committed take-over replays. A new request id after a move answers `already_linked = true`.
-- An error about the other account carries details `subject=target`: the SDK keeps this session and raises no `AccountBlocked`.
+- The holder's state (`LINK_HOLDER_SUSPENDED`, `LINK_HOLDER_PURGING`, `LINK_NOT_CONFLICTED`) comes back as a business code (HTTP 200):
+  it never touches this session. Your own server code that refuses a request because of **another** player with an error envelope
+  (non-200, e.g. a ban code) marks it about that player: `throw new GameServerException(code) { AboutTarget = true }`, or put
+  `[ErrorDetails.Subject] = ErrorDetails.SubjectTarget` in a non-200 `CommandOutcome.Reject` details. Such an error carries
+  `subject=target`: the SDK keeps this session and raises no `AccountBlocked` (review r1 m1).
 - `IDENTITY_PROOF_INVALID` from a link or a provider login carries `retry=new_request` (`GameServerError.RetryWithNewRequest`): Google
   codes are single-use, so the SDK never resends it and drops its pending entry. Get a new code and call again (a new request id).
 - The other account, still logged in somewhere, gets `ACCOUNT_DELETED` (default policy) or `SESSION_REPLACED` (policy `Keep`) on its
