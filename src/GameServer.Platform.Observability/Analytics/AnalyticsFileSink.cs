@@ -13,7 +13,8 @@ namespace GameServer.Platform.Observability.Analytics;
 /// are taken in <see cref="StartingAsync"/>, before any hosted service starts and before the server listens; handles are
 /// closed in <see cref="StoppedAsync"/>, after the pipeline drained. Inactive analytics: no directory, lock or file. At start the sink
 /// also writes the deployment marker <c>.{gameId}.{environmentId}.deployment</c>. With a retention, start and each UTC day change run
-/// a pass of <see cref="AnalyticsRetention"/> in the background, off the write lock (slice 025, review r1 M1, m1).
+/// a pass of <see cref="AnalyticsRetention"/> in the background, off the write lock (slice 025, review r1 M1, m1); the host's stop
+/// ends a running pass at its next file (review r2 m1).
 /// </summary>
 public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService, IDisposable
 {
@@ -26,6 +27,9 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
     private readonly ILogger<AnalyticsFileSink> _logger;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, FileStream> _handles = new(StringComparer.Ordinal);
+
+    // Cancelled when the host starts stopping: a running retention pass stops at its next file (review r2 m1).
+    private readonly CancellationTokenSource _stopping = new();
     private FileStream? _lock;
     private DateOnly _day;
 
@@ -48,7 +52,7 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
         IsActive = isActive;
         _clock = clock;
         _logger = logger;
-        _retention = new AnalyticsRetention(directoryPath, _names, gameId, environmentId, retainDays, logger);
+        _retention = new AnalyticsRetention(directoryPath, _names, gameId, environmentId, instanceId, retainDays, logger);
     }
 
     public string Name => "file";
@@ -72,6 +76,10 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
 
     /// <summary>The last retention pass started (completed when none ran); tests await it.</summary>
     internal Task RetentionPass => Volatile.Read(ref _retentionPass);
+
+    /// <summary>Opens the lock file (<see cref="FileShare.None"/>). A seam so tests can stage the Linux unlink race of review r2 n1 on any OS.</summary>
+    internal Func<string, FileStream> OpenLockFile { get; set; } =
+        static path => new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
     /// <summary>Flushes one file of a batch; <c>true</c> = to disk. A seam so tests can observe the per-file rule.</summary>
     internal Action<FileStream, bool> FlushFile { get; set; } = static (stream, flushToDisk) => stream.Flush(flushToDisk);
@@ -144,8 +152,17 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
     {
         try
         {
-            // A running retention pass ends with the host, not after it. It never faults (see StartRetention).
+            // A running retention pass ends with the host, not after it: StoppingAsync told it to stop at its next file. It never
+            // faults (see StartRetention).
             await RetentionPass.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The host's stop timed out while one deletion still blocks: the files close now, the pass ends after that deletion.
+            _logger.LogWarning(
+                "Analytics retention in {Directory} was still deleting a file when the host stop timed out; the analytics files are closed " +
+                "without waiting, the pass ends after that deletion.",
+                DirectoryPath);
         }
         finally
         {
@@ -157,11 +174,19 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StoppingAsync(CancellationToken cancellationToken)
+    {
+        _stopping.Cancel();
+        return Task.CompletedTask;
+    }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public void Dispose() => Close();
+    public void Dispose()
+    {
+        Close();
+        _stopping.Dispose();
+    }
 
     private void Open()
     {
@@ -187,7 +212,7 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
             try
             {
                 // Single writer per (game, instance, directory): held for the process lifetime, released by the OS on a crash.
-                _lock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                _lock = OpenLock(lockPath);
             }
             catch (UnauthorizedAccessException ex)
             {
@@ -222,6 +247,33 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
             _day = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
             StartRetention();
         }
+    }
+
+    /// <summary>
+    /// Opens and holds the lock file. On Linux, retention of another instance may unlink this lock file (a dead instance's, last started
+    /// before the horizon) between our open and our lock: we would then hold a lock on a file no longer in the directory, and the next
+    /// process with this instance id would take a new one beside us. So when the path is gone after the open, the lock is taken once
+    /// more: the file it creates has a fresh write time, which retention never deletes (review r2 n1). Windows refuses the open instead.
+    /// </summary>
+    private FileStream OpenLock(string lockPath)
+    {
+        var stream = OpenLockFile(lockPath);
+        if (File.Exists(lockPath))
+        {
+            return stream;
+        }
+
+        stream.Dispose();
+        stream = OpenLockFile(lockPath);
+        if (File.Exists(lockPath))
+        {
+            return stream;
+        }
+
+        stream.Dispose();
+        throw new GameServerStartupException(
+            $"[analytics] the lock {_names.LockFile} in '{DirectoryPath}' was deleted twice while being taken. Fix: make sure only the " +
+            "analytics retention of this deployment deletes files in the directory, then restart.");
     }
 
     private FileStream Handle(string eventName)
@@ -269,6 +321,7 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
         }
 
         var today = _day;
+        var stopping = _stopping.Token;
         if (Interlocked.CompareExchange(ref _retentionRunning, 1, 0) != 0)
         {
             _logger.LogInformation(
@@ -282,7 +335,7 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
         {
             try
             {
-                _retention.Run(today);
+                _retention.Run(today, stopping);
             }
             catch (Exception ex)
             {

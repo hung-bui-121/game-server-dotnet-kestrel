@@ -5,7 +5,7 @@ Framework `0.8.0` + slice 025 (unreleased; target tag `v0.8.1`, the version is n
 below are the shipped ones; commits, deviations and test totals are in "Implementation" and "Verification". Dead Gate facts below were
 re-read (read-only) at `deadgate-server` `ba381cc` (HEAD of the game repository on 2026-12-05): every file and line of the checklist
 exists as written, with the corrections marked "(corrected)". **Review r1 (CONDITIONAL, 2026-12-05): every finding fixed** (M1, m1–m6,
-N1–N4; `tasks.md` "Review r1", T080–T091).
+N1–N4; `tasks.md` "Review r1", T080–T091). **Review r2: m1, m2, n1 fixed** (`tasks.md` "Review r2", T092–T095).
 
 **Fixed:** FG-060 (renew an expiry in one operation: `IKeyValueStore.TouchAsync`), FG-061 (list the documents of a collection with no
 field or index: `IMaintenanceScanStore.ScanKeysAsync`, one unordered streamed pass — orchestrator decision 2026-12-05), FG-064 a (the
@@ -92,9 +92,12 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
   kept; array items keep their positions. Default `Null` = `v0.8.0` behaviour.
 - `RetainLocalDays`: every instance of the game in the directory; per-file failures skipped with one Warning per pass; one Information
   line per pass that deleted files; foreign files kept. The pass runs in the background (never under the write lock; one at a time;
-  `StoppedAsync` waits for it). Unheld lock files of other instances last started before the horizon are deleted (review r1 N3).
+  `StoppedAsync` waits for it; the host's stop ends it at the next file, and a stop timeout during one slow deletion logs a Warning
+  instead of failing the stop — review r2 m1). Unheld lock files of other instances last started before the horizon are deleted (review r1 N3).
 - **Deployment marker (review r1 M1):** every sink writes `.{gameId}.{environmentId}.deployment` at start (sanitized name, raw ids as
-  content; never overwrites one). A pass skips entirely, with one Error (`Fix: one analytics directory per deployment …`), while the
+  content; never overwrites one, except an empty one left by an earlier build). Written atomically through
+  `.{gameId}.{environmentId}.deployment.{instanceId}.tmp` (a moment at start; a leftover is deleted by a pass once older than the horizon
+  — review r2 m2). A pass skips entirely, with one Error (`Fix: one analytics directory per deployment …`), while the
   directory holds another deployment's marker: file names cannot tell game `x` (instance `y-pod1`) from game `x-y` (instance `pod1`),
   nor beta from uat — pinned by `Two_games_sharing_a_directory_delete_nothing_of_each_other`. A marker that cannot be written fails
   startup.
@@ -197,5 +200,6 @@ the scan (5 failures), and a `ConsistentWith` wait hung for 15 min.
 - `AnalyticsFileNames.IsOwnDataFile` is no longer used by the sink (public, kept for compatibility).
 - The deployment marker protects only deployments on `v0.8.1`+ (an older one writes no marker); a marker left by a removed deployment
   stops retention (one Error per day) until an operator deletes it. A pod restarting with a dead instance's id in the very instant its
-  lock file is being deleted fails its start once and is restarted by its orchestrator.
+  lock file is being deleted fails its start once and is restarted by its orchestrator (on Linux, a lock file unlinked between the
+  pod's open and its lock is taken again — review r2 n1).
 - A UTC day change while the previous pass still runs starts no second pass (one Information line); the next day's pass covers it.

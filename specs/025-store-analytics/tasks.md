@@ -359,6 +359,33 @@ Checkpoint 6: commit `docs: store touch, key scan and analytics envelope (025)`.
   never_fails_a_login_or_purchase_and_payments_arrive_after_the_fix` fail once (sweep delivered 0, expected 1; no retention in that
   test); not reproduced in 4 class runs and 2 full runs — recorded as a load flake.
 
+### Review r2 (2026-12-05) — fix tasks, all done
+
+- [x] T092 **m1** shutdown during a slow retention pass: `StoppedAsync` awaited `RetentionPass.WaitAsync(hostToken)` on a pass that
+  could not be cancelled, so a stop timeout threw `OperationCanceledException` ("Hosting failed to stop"). Now the sink owns a
+  `CancellationTokenSource` cancelled in `StoppingAsync`; `AnalyticsRetention.Run(today, stopping)` checks it before each file of the
+  data, dead-lock and temporary-marker loops (what was deleted is still logged, plus one Information "stopped early"); `StoppedAsync`
+  catches the stop timeout with one Warning and closes the files in `finally`. Test
+  `Stopping_during_a_slow_retention_pass_completes_without_throwing_and_stops_deleting` (blocked delete, 100 ms stop timeout: no
+  exception, lock released, 1 of 3 files deleted after release). This commit.
+- [x] T093 **m2** the marker was created, then written: a failed write left an empty marker (foreign forever), and a second pod
+  starting at the same moment could read it empty. Now `WriteMarker` writes `{marker}.{instanceId}.tmp` (flushed to disk) and
+  `File.Move(tmp, marker, overwrite: false)`; an existing marker → the temporary file is deleted (`finally`); an existing **empty**
+  marker of the own name (an older build) is replaced atomically (`overwrite: true`). `*.deployment` never lists a `.tmp` (plus an
+  ordinal suffix check against 8.3 short-name matches); a pass deletes `{marker}.*.tmp` last written before the horizon. Tests
+  `The_marker_is_written_through_a_temporary_file_and_stale_temporary_markers_are_deleted`,
+  `An_empty_own_marker_left_by_an_older_build_is_repaired_and_retention_runs`; the unwritable-marker test still passes (move onto a
+  directory fails). This commit.
+- [x] T094 **n1** Linux: a restarting pod could open its lock file just before another pod's retention unlinked it and lock it just
+  after, then hold a lock on a file outside the directory. `AnalyticsFileSink.OpenLock`: when the lock path is gone after the open, the
+  stream is disposed and the lock taken once more (the new file has a fresh write time, which retention never deletes); gone again →
+  its own startup line. Internal seam `OpenLockFile`; tests `A_lock_file_deleted_while_being_taken_is_taken_again`,
+  `A_lock_file_deleted_twice_while_being_taken_fails_startup` (the seam opens with `FileShare.Delete` and deletes the path: runs on
+  Windows). This commit.
+- [x] T095 Verification: Release `--no-incremental` 0 warnings / 0 errors; `GameServer.Observability.Tests` 82 passed (in-memory and
+  File; +5 over r1), `GameServer.Platform.Web.Tests` classes `AnalyticsLineParityTests`, `AnalyticsSeamTests`, `AnalyticsStartupTests`,
+  `LoginAnalyticsTests` 40 passed (in-memory and File), `GameServer.Architecture.Tests` 99 passed; `AnalyticsFileSinkTests` 3 more runs green.
+
 ### VERIFY rows (for the draft)
 
 | # | What | Procedure | Expected |

@@ -12,24 +12,34 @@ namespace GameServer.Platform.Observability.Analytics;
 /// marker of another deployment: the file names cannot tell game <c>x</c> from game <c>x-y</c>, nor beta from uat of one game, so a
 /// shared directory stops retention (one Error per pass) instead of deleting another deployment's ledger or payment files.
 /// </para>
+/// <para>
+/// The marker is written whole or not at all: to <c>{marker}.{instanceId}.tmp</c>, then moved onto its name (review r2 m2). A pass
+/// stops at the next file once the host stops (review r2 m1).
+/// </para>
 /// </summary>
 internal sealed class AnalyticsRetention
 {
     private const string DayFormat = "yyyy-MM-dd";
+    private const string TempExtension = ".tmp";
 
     private readonly string _directoryPath;
     private readonly AnalyticsFileNames _names;
     private readonly string _markerContent;
+    private readonly string _markerTempFile;
     private readonly int? _retainDays;
     private readonly ILogger _logger;
 
-    public AnalyticsRetention(string directoryPath, AnalyticsFileNames names, string gameId, string environmentId, int? retainDays, ILogger logger)
+    public AnalyticsRetention(
+        string directoryPath, AnalyticsFileNames names, string gameId, string environmentId, string instanceId, int? retainDays, ILogger logger)
     {
         _directoryPath = directoryPath;
         _names = names;
         _retainDays = retainDays;
         _logger = logger;
         MarkerFile = AnalyticsFileNames.DeploymentMarkerFile(gameId, environmentId);
+
+        // Per instance: the lock makes this sink the only writer of it. Ends in .tmp, so the *.deployment listing never sees it.
+        _markerTempFile = MarkerFile + "." + ObservabilityExtensions.Sanitize(instanceId) + TempExtension;
 
         // The raw ids: two deployments whose ids sanitize to the same marker name still differ here.
         _markerContent = "gameId=" + gameId + "\nenvironmentId=" + environmentId + "\n";
@@ -45,27 +55,42 @@ internal sealed class AnalyticsRetention
     internal Action<string> DeleteFile { get; set; } = File.Delete;
 
     /// <summary>
-    /// Creates this deployment's marker when it is missing. An existing marker is never rewritten: one with other content belongs to
-    /// another deployment whose ids sanitize to the same name, and the pass then treats it as foreign. IO failures go to the caller.
+    /// Creates this deployment's marker when it is missing, atomically: the content goes to <c>{marker}.{instanceId}.tmp</c>, which is
+    /// then moved onto the marker name without overwriting, so no instance ever reads a half-written marker (review r2 m2). An existing
+    /// marker is never rewritten: one with other content belongs to another deployment whose ids sanitize to the same name, and the
+    /// pass then treats it as foreign. Only an empty one is replaced: no deployment writes that any more; an older build left it after
+    /// a failed write. IO failures go to the caller; a leftover temporary file is deleted by a later pass.
     /// </summary>
     public void WriteMarker()
     {
         var path = Path.Combine(_directoryPath, MarkerFile);
+        var temp = Path.Combine(_directoryPath, _markerTempFile);
         try
         {
-            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
-            stream.Write(Encoding.UTF8.GetBytes(_markerContent));
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(Encoding.UTF8.GetBytes(_markerContent));
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (!TryMoveNew(temp, path) && new FileInfo(path).Length == 0)
+            {
+                File.Move(temp, path, overwrite: true);
+            }
         }
-        catch (IOException) when (File.Exists(path))
+        finally
         {
-            // Already written by an earlier start or another instance of this deployment: each pass compares its content.
+            DeleteQuietly(temp);
         }
     }
 
-    /// <summary>One retention pass for the UTC day <paramref name="today"/>; never throws for IO failures (they are logged).</summary>
-    public void Run(DateOnly today)
+    /// <summary>
+    /// One retention pass for the UTC day <paramref name="today"/>; never throws for IO failures (they are logged).
+    /// <paramref name="stopping"/> (the host stops) ends it before the next file; what was deleted so far is still logged.
+    /// </summary>
+    public void Run(DateOnly today, CancellationToken stopping)
     {
-        if (_retainDays is not { } days)
+        if (_retainDays is not { } days || stopping.IsCancellationRequested)
         {
             return;
         }
@@ -84,6 +109,11 @@ internal sealed class AnalyticsRetention
         {
             foreach (var path in Directory.EnumerateFiles(_directoryPath, _names.GamePrefix + "*" + AnalyticsFileNames.Extension))
             {
+                if (stopping.IsCancellationRequested)
+                {
+                    break;
+                }
+
                 var fileName = Path.GetFileName(path);
                 if (!_names.IsGameDataFile(fileName, out var fileDay) || fileDay >= oldest)
                 {
@@ -132,7 +162,12 @@ internal sealed class AnalyticsRetention
                 _directoryPath);
         }
 
-        DeleteDeadLocks(oldest);
+        DeleteDeadLocks(oldest, stopping);
+        DeleteStaleMarkerTemps(oldest, stopping);
+        if (stopping.IsCancellationRequested)
+        {
+            _logger.LogInformation("Analytics retention in {Directory} stopped early: the host is stopping; the next start runs a pass.", _directoryPath);
+        }
     }
 
     /// <summary>
@@ -147,6 +182,12 @@ internal sealed class AnalyticsRetention
             foreach (var path in Directory.EnumerateFiles(_directoryPath, "*" + AnalyticsFileNames.DeploymentMarkerExtension))
             {
                 var fileName = Path.GetFileName(path);
+                if (!fileName.EndsWith(AnalyticsFileNames.DeploymentMarkerExtension, StringComparison.Ordinal))
+                {
+                    // Defensive: a pattern match through a Windows 8.3 short name; a temporary marker is never a marker.
+                    continue;
+                }
+
                 if (!string.Equals(fileName, MarkerFile, StringComparison.Ordinal) || !string.Equals(ReadShared(path), _markerContent, StringComparison.Ordinal))
                 {
                     foreign.Add(fileName);
@@ -185,15 +226,22 @@ internal sealed class AnalyticsRetention
     /// Deletes the lock file of every other instance of the game that was last started before <paramref name="oldest"/> and is not
     /// held: opened with <see cref="FileShare.None"/> and deleted on close, so a live holder keeps it. The sink rewrites its lock file at
     /// start, so the write time is the instance's last start; an instance that restarts with that id in the very instant the lock is
-    /// held here fails its start once (the lock line) and is restarted by its orchestrator.
+    /// held here fails its start once (the lock line) and is restarted by its orchestrator. On Linux the restarting instance may open
+    /// the file just before it is unlinked here and lock it just after: the sink then sees its lock path gone and takes it again
+    /// (review r2 n1, <c>AnalyticsFileSink.OpenLock</c>).
     /// </summary>
-    private void DeleteDeadLocks(DateOnly oldest)
+    private void DeleteDeadLocks(DateOnly oldest, CancellationToken stopping)
     {
         var deleted = 0;
         try
         {
             foreach (var path in Directory.EnumerateFiles(_directoryPath, _names.GameLockPrefix + "*.lock"))
             {
+                if (stopping.IsCancellationRequested)
+                {
+                    break;
+                }
+
                 if (string.Equals(Path.GetFileName(path), _names.LockFile, StringComparison.Ordinal)
                     || DateOnly.FromDateTime(File.GetLastWriteTimeUtc(path)) >= oldest)
                 {
@@ -226,6 +274,61 @@ internal sealed class AnalyticsRetention
                 deleted,
                 oldest.ToString(DayFormat, CultureInfo.InvariantCulture),
                 _directoryPath);
+        }
+    }
+
+    /// <summary>
+    /// Deletes this deployment's temporary markers (<c>{marker}.*.tmp</c>) last written before <paramref name="oldest"/>: left by a
+    /// start that failed between writing and moving one. A start in progress writes its own just before the move, so it is never that old.
+    /// </summary>
+    private void DeleteStaleMarkerTemps(DateOnly oldest, CancellationToken stopping)
+    {
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(_directoryPath, MarkerFile + ".*" + TempExtension))
+            {
+                if (stopping.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                if (Path.GetFileName(path).EndsWith(TempExtension, StringComparison.Ordinal)
+                    && DateOnly.FromDateTime(File.GetLastWriteTimeUtc(path)) < oldest)
+                {
+                    DeleteQuietly(path);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Analytics retention could not list the temporary markers in {Directory}; the next pass (next UTC day) tries again.", _directoryPath);
+        }
+    }
+
+    /// <summary>Moves <paramref name="source"/> to <paramref name="destination"/>; false when the destination file already exists.</summary>
+    private static bool TryMoveNew(string source, string destination)
+    {
+        try
+        {
+            File.Move(source, destination, overwrite: false);
+            return true;
+        }
+        catch (IOException) when (File.Exists(destination))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Deletes a temporary file; a failure only leaves it for a later pass.</summary>
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Kept: DeleteStaleMarkerTemps removes it once it is older than the horizon.
         }
     }
 

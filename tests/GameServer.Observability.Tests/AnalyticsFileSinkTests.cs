@@ -479,4 +479,155 @@ public sealed class AnalyticsFileSinkTests : IDisposable
             .ShouldBe($"Analytics retention deleted 1 lock file(s) of instances last started before 2026-10-27 in {Dir}.");
         logs.Lines.ShouldNotContain(l => l.Level >= LogLevel.Warning);
     }
+
+    /// <summary>
+    /// 025 review r2 m1: the host stops while a deletion of the pass blocks. The stop timeout ends <see cref="AnalyticsFileSink.StoppedAsync"/>
+    /// without an exception (one Warning; the lock is released), and the pass deletes no further file once that deletion returns.
+    /// </summary>
+    [Fact]
+    public async Task Stopping_during_a_slow_retention_pass_completes_without_throwing_and_stops_deleting()
+    {
+        var logs = new CapturingLoggerFactory();
+        using var sink = await StartedAsync(retainDays: 3, logs: logs);
+        var old = new[] { File("login", "20261020", "inst-2"), File("login", "20261021", "inst-2"), File("ledger", "20261021", "inst-3") };
+        foreach (var path in old)
+        {
+            await System.IO.File.WriteAllTextAsync(path, "{}\n");
+        }
+
+        var deletes = 0;
+        using var deleting = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        sink.DeleteFile = path =>
+        {
+            Interlocked.Increment(ref deletes);
+            deleting.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            System.IO.File.Delete(path);
+        };
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        await WriteAsync(sink, Record("login", 1));
+        deleting.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+
+        await sink.StoppingAsync(CancellationToken.None);
+        using (var stopTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
+        {
+            await sink.StoppedAsync(stopTimeout.Token).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        logs.Lines.Where(l => l.Level == LogLevel.Warning).ShouldHaveSingleItem().Message.ShouldContain("host stop timed out");
+        new FileStream(Path.Combine(Dir, ".g-inst-1.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+
+        release.Set();
+        await sink.RetentionPass.WaitAsync(TimeSpan.FromSeconds(10));
+        deletes.ShouldBe(1);
+        old.Count(System.IO.File.Exists).ShouldBe(2);
+        logs.Lines.ShouldContain(l => l.Level == LogLevel.Information && l.Message.Contains("stopped early", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 025 review r2 m2: the marker is moved into place whole; this instance's temporary file is gone after the start. A pass deletes
+    /// the temporary markers of this deployment last written before the horizon, keeps a recent one, and never takes one for a marker.
+    /// </summary>
+    [Fact]
+    public async Task The_marker_is_written_through_a_temporary_file_and_stale_temporary_markers_are_deleted()
+    {
+        Directory.CreateDirectory(Dir);
+        var stale = Path.Combine(Dir, ".g.e.deployment.inst-old.tmp");
+        var recent = Path.Combine(Dir, ".g.e.deployment.inst-new.tmp");
+        var otherDeployment = Path.Combine(Dir, ".g.uat.deployment.inst-old.tmp");
+        foreach (var path in new[] { stale, recent, otherDeployment })
+        {
+            await System.IO.File.WriteAllTextAsync(path, string.Empty);
+            System.IO.File.SetLastWriteTimeUtc(path, new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc));
+        }
+
+        System.IO.File.SetLastWriteTimeUtc(recent, new DateTime(2026, 10, 29, 0, 0, 0, DateTimeKind.Utc));
+        var old = File("login", "20261020", "inst-2");
+        await System.IO.File.WriteAllTextAsync(old, "{}\n");
+
+        var logs = new CapturingLoggerFactory();
+        using var sink = await StartedAsync(retainDays: 3, logs: logs);
+
+        ObservedHost.ReadShared(Path.Combine(Dir, ".g.e.deployment")).ShouldBe("gameId=g\nenvironmentId=e\n");
+        System.IO.File.Exists(Path.Combine(Dir, ".g.e.deployment.inst-1.tmp")).ShouldBeFalse();
+        System.IO.File.Exists(stale).ShouldBeFalse();
+        System.IO.File.Exists(recent).ShouldBeTrue();
+        System.IO.File.Exists(otherDeployment).ShouldBeTrue();
+        System.IO.File.Exists(old).ShouldBeFalse();
+        logs.Lines.ShouldNotContain(l => l.Level >= LogLevel.Warning);
+    }
+
+    /// <summary>
+    /// 025 review r2 m2: an empty marker of this deployment's own name (an older build failed between creating and writing it) is
+    /// repaired at start instead of stopping retention forever; a marker with content is never rewritten (see the sanitize test).
+    /// </summary>
+    [Fact]
+    public async Task An_empty_own_marker_left_by_an_older_build_is_repaired_and_retention_runs()
+    {
+        Directory.CreateDirectory(Dir);
+        var marker = Path.Combine(Dir, ".g.e.deployment");
+        await System.IO.File.WriteAllTextAsync(marker, string.Empty);
+        var old = File("login", "20261020", "inst-2");
+        await System.IO.File.WriteAllTextAsync(old, "{}\n");
+
+        var logs = new CapturingLoggerFactory();
+        using var sink = await StartedAsync(retainDays: 3, logs: logs);
+
+        ObservedHost.ReadShared(marker).ShouldBe("gameId=g\nenvironmentId=e\n");
+        System.IO.File.Exists(old).ShouldBeFalse();
+        System.IO.File.Exists(Path.Combine(Dir, ".g.e.deployment.inst-1.tmp")).ShouldBeFalse();
+        logs.Lines.ShouldNotContain(l => l.Level >= LogLevel.Warning);
+    }
+
+    /// <summary>
+    /// 025 review r2 n1: on Linux another instance's retention may unlink the lock file between our open and our lock. Staged through
+    /// the open seam (the first open's file is deleted under it): the sink sees the path gone and takes the lock on a new file.
+    /// </summary>
+    [Fact]
+    public async Task A_lock_file_deleted_while_being_taken_is_taken_again()
+    {
+        var sink = Sink();
+        var opens = 0;
+        sink.OpenLockFile = path =>
+        {
+            if (++opens == 1)
+            {
+                var unlinked = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Delete);
+                System.IO.File.Delete(path);
+                return unlinked;
+            }
+
+            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        };
+
+        await sink.StartingAsync(CancellationToken.None);
+
+        opens.ShouldBe(2);
+        var lockPath = Path.Combine(Dir, ".g-inst-1.lock");
+        Should.Throw<IOException>(() => new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite).Dispose());
+        await WriteAsync(sink, Record("login", 1));
+        sink.Dispose();
+        ObservedHost.ReadShared(lockPath).ShouldBe("inst-1\n");
+        Parsed(File("login", "20261030")).ShouldBe([1]);
+    }
+
+    /// <summary>025 review r2 n1: a lock file deleted again under the second open fails startup with its own line, holding nothing.</summary>
+    [Fact]
+    public async Task A_lock_file_deleted_twice_while_being_taken_fails_startup()
+    {
+        var sink = Sink();
+        sink.OpenLockFile = path =>
+        {
+            var unlinked = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Delete);
+            System.IO.File.Delete(path);
+            return unlinked;
+        };
+
+        var ex = await Should.ThrowAsync<GameServerStartupException>(() => sink.StartingAsync(CancellationToken.None));
+
+        ex.Message.ShouldContain(".g-inst-1.lock");
+        ex.Message.ShouldContain("deleted twice");
+        System.IO.File.Exists(Path.Combine(Dir, ".g-inst-1.lock")).ShouldBeFalse();
+    }
 }
