@@ -287,8 +287,8 @@ liệu; không gửi lại credential ở bước take-over. Hướng dẫn cho 
 
 | Mục | Giá trị (semantic) |
 | --- | --- |
-| Nội dung | `{callerId, mappingKey, provider, holderId, holderSessionEpoch, expiresAtUtc}` mã hoá xác thực bằng key ring Data Protection dùng chung, purpose `gameserver.identity.link-conflict.v1`, application name `gameserver:{GameId}:{EnvironmentId}` (instance khác cùng deployment mở được; environment khác thì không); base64url, tối đa 1024 ký tự |
-| Hạn | `Identity:LinkConflict:TicketSeconds` (mặc định 300, 60..1800, kiểm khi khởi động) **[DEFAULT]**; hết hạn kiểm theo đồng hồ server |
+| Nội dung | `{callerId, mappingKey, provider, holderId, holderSessionEpoch, expiresAtUtc}` mã hoá xác thực bằng key ring Data Protection dùng chung, purpose `gameserver.identity.link-conflict.v2` (v1 tới review r1 M1: ticket v1 không mở được nữa), application name `gameserver:{GameId}:{EnvironmentId}` (instance khác cùng deployment mở được; environment khác thì không); base64url, tối đa 1024 ký tự |
+| Hạn | `Identity:LinkConflict:TicketSeconds` (mặc định 300, 60..1800, kiểm khi khởi động) **[DEFAULT]**, tính từ 409 của `identity.link` (lúc credential được verify) và **không bao giờ gia hạn** (review r1 M1): tóm tắt chỉ gắn lại epoch, giữ nguyên hạn; hết hạn kiểm theo đồng hồ server |
 | Mở | sửa byte, purpose khác, caller khác, thiếu field, holder = caller → coi như không có ticket (`state=changed`); > 1024 ký tự → 400 `BAD_REQUEST` trước mọi việc |
 | Phát ở `identity.link` | endpoint filter bắt 409 `IDENTITY_CONFLICT`, đọc claim (`IdentityMappings`) và profile của holder (đọc mới), thêm details `provider` + `conflict_ticket` (`holderSessionEpoch` = 0 khi holder không còn profile). Đọc lỗi → 409 không ticket + một dòng Warning. Envelope không bao giờ chứa id của holder. Đường thành công và `PROVIDER_ALREADY_LINKED` không đổi |
 
@@ -301,8 +301,9 @@ liệu; không gửi lại credential ở bước take-over. Hướng dẫn cho 
   `unlinked`; claim là của A → `self`; claim không phải holder của ticket → `changed`; holder không có profile hoặc purge đã bắt đầu
   → `LINK_HOLDER_PURGING`; holder bị ban (bất kỳ scope, còn hiệu lực) → `LINK_HOLDER_SUSPENDED`; còn lại OK. Mọi code HTTP 200
   trong `QueryResponse`; `result` rỗng khi không OK.
-- OK (FR-032): `pending_deletion_until_utc_ms` (0 khi B không chờ xoá), `summary` = byte của game, `conflict_ticket` **mới** (epoch
-  hiện tại của B, hạn mới) — take-over sau đó chỉ từ chối thay đổi xảy ra sau khi người chơi đã xem.
+- OK (FR-032): `pending_deletion_until_utc_ms` (0 khi B không chờ xoá), `summary` = byte của game, `conflict_ticket` gắn lại epoch
+  **hiện tại** của B và **giữ nguyên hạn** của ticket gửi lên (review r1 M1) — take-over sau đó chỉ từ chối thay đổi xảy ra sau khi
+  người chơi đã xem; gọi tóm tắt bao nhiêu lần, bằng chứng credential cũng chỉ dùng được tối đa `TicketSeconds` sau khi verify.
 - Hook game (FR-033): `ILinkConflictSummaryProvider { Reads; IMessage? Summarize(LinkConflictHolder) }`, tuỳ chọn
   (`services.AddSingleton<ILinkConflictSummaryProvider, T>()`). `LinkConflictHolder.Get<TState>(id)` trên các `Reads` đọc một lần
   bundle: aggregate client-visible đi qua `OtherPlayerStates` (bỏ member hidden + bộ lọc client-state 027, như query của player khác

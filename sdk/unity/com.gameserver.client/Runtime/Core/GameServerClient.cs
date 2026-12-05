@@ -290,9 +290,12 @@ namespace GameServer.Client
         /// <summary>
         /// What the player would take over (slice 028): the holder's summary for the conflict ticket of an IDENTITY_CONFLICT
         /// (<see cref="LinkConflicts.TicketOf"/>). OK carries <c>summary</c> (the game's message, empty without a game provider),
-        /// <c>pending_deletion_until_utc_ms</c> and a fresh <c>conflict_ticket</c> to pass to <see cref="TakeOverLinkAsync"/>. Business
-        /// codes: LINK_NOT_CONFLICTED (details <c>state</c>: <c>changed</c>, <c>expired</c>, <c>unlinked</c>, <c>self</c>),
-        /// LINK_HOLDER_SUSPENDED, LINK_HOLDER_PURGING. Read-only: sent again freely, never recorded in the pending store.
+        /// <c>pending_deletion_until_utc_ms</c> and a <c>conflict_ticket</c> bound to what this answer showed, to pass to
+        /// <see cref="TakeOverLinkAsync"/>; it keeps the expiry of the ticket sent (the server's
+        /// <c>Identity:LinkConflict:TicketSeconds</c> after the IDENTITY_CONFLICT): calling again never extends it. Business codes:
+        /// LINK_NOT_CONFLICTED (details <c>state</c>: <c>changed</c>, <c>expired</c>, <c>unlinked</c>, <c>self</c>; after
+        /// <c>expired</c>, link again with a new credential), LINK_HOLDER_SUSPENDED, LINK_HOLDER_PURGING. Read-only: sent again
+        /// freely, never recorded in the pending store.
         /// </summary>
         public Task<QueryResult<LinkConflictResult>> GetLinkConflictAsync(string conflictTicket, CancellationToken cancellationToken = default) =>
             SendQueryAsync(

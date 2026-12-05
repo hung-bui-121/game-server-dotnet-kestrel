@@ -2530,8 +2530,9 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
   /// <summary>
   /// POST /api/v1/identity/link  (Player command identity.link, IDN-05)
   /// 409 IDENTITY_CONFLICT (details provider, conflict_ticket) when another player has the identity; business code PROVIDER_ALREADY_LINKED.
-  /// conflict_ticket (slice 028): opaque, at most 1024 characters, valid Identity:LinkConflict:TicketSeconds (default 300 s), bound to
-  /// this player; send it to identity.link_conflict and identity.take_over_link. Absent when the server could not read the holder.
+  /// conflict_ticket (slice 028): opaque, at most 1024 characters, valid Identity:LinkConflict:TicketSeconds (default 300 s) from this
+  /// answer, never extended, bound to this player; send it to identity.link_conflict and identity.take_over_link. Absent when the server
+  /// could not read the holder.
   /// </summary>
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class LinkIdentityRequest : pb::IMessage<LinkIdentityRequest>
@@ -3260,7 +3261,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     public const int ConflictTicketFieldNumber = 3;
     private string conflictTicket_ = "";
     /// <summary>
-    /// fresh ticket bound to what this answer showed
+    /// the ticket bound to what this answer showed; same expiry as the one sent
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]

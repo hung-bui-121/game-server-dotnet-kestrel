@@ -69,8 +69,9 @@ internal sealed record LinkConflictAnswer(
 
 /// <summary>
 /// Reads <c>identity.link_conflict</c> (slice 028 FR-030..FR-034, decision D-D) outside any transaction: opens the ticket, reads the claim
-/// and the holder fresh, decides in the order of FR-031 and, on OK, issues a fresh ticket at the holder's current session epoch. A
-/// dedicated reader, not a 020 query: a query sees no player pending deletion and its handler may not reach the store (FR-034 verified).
+/// and the holder fresh, decides in the order of FR-031 and, on OK, re-binds the ticket to the holder's current session epoch keeping its
+/// expiry (review r1 M1). A dedicated reader, not a 020 query: a query sees no player pending deletion and its handler may not reach the
+/// store (FR-034 verified).
 /// Writes nothing.
 /// </summary>
 internal sealed class LinkConflictReader(
@@ -135,7 +136,7 @@ internal sealed class LinkConflictReader(
         var pendingUntil = holder.Deleted?.PurgeAfterUtc;
         var declared = reads.Distinct(StringComparer.Ordinal).ToDictionary(id => id, id => states.StateOf(loaded[id]), StringComparer.Ordinal);
         var summary = Summarize(new LinkConflictHolder(pendingUntil, declared));
-        var fresh = tickets.Seal(callerId, ticket.MappingKey, ticket.HolderId, holder.SessionEpoch);
+        var fresh = tickets.Refresh(ticket, holder.SessionEpoch);
         return new LinkConflictAnswer(CoreErrorCodes.Ok, NoDetails, pendingUntil, summary, fresh);
     }
 

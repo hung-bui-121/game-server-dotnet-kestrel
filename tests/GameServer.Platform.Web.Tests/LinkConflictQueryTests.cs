@@ -17,7 +17,7 @@ namespace GameServer.Platform.Web.Tests;
 
 /// <summary>
 /// Slice 028 T045 (FR-030..FR-034): <c>identity.link_conflict</c> answers every FR-031 branch in a <see cref="QueryResponse"/> with no
-/// receipt; OK carries a fresh ticket at the holder's current epoch and the game's summary built from a client-visible aggregate (as
+/// receipt; OK carries the ticket re-bound to the holder's current epoch with its own expiry (review r1 M1) and the game's summary built from a client-visible aggregate (as
 /// another player's query sees it) and a server-only one of a holder pending deletion; without a provider the summary is empty; a
 /// throwing or oversized provider answers 500 <c>INTERNAL</c>; an unknown read id fails startup; nothing of the holder leaks.
 /// </summary>
@@ -75,12 +75,13 @@ public sealed class LinkConflictQueryTests
     }
 
     [Fact]
-    public async Task Ok_carries_a_fresh_ticket_at_the_holders_current_epoch_and_an_empty_summary_without_a_provider()
+    public async Task Ok_carries_the_ticket_at_the_holders_current_epoch_with_its_expiry_and_an_empty_summary_without_a_provider()
     {
         await using var host = await TestHost.StartAsync();
         var (holder, pgsId) = await HolderAsync(host);
         var caller = await GuestAsync(host);
         var stale = await ConflictTicketAsync(host, caller, pgsId);
+        var linkedExpiry = Open(host, stale, caller.PlayerId).ExpiresAtUtc;
         (await host.Client().PostProtobufAsync(IdentityModule.ProviderLoginRoute, new ProviderLoginRequest { Credential = Pgs(pgsId) }))
             .StatusCode.ShouldBe(HttpStatusCode.OK, "the holder logs in: its epoch moves");
         host.Clock.Advance(TimeSpan.FromSeconds(60));
@@ -95,9 +96,39 @@ public sealed class LinkConflictQueryTests
         result.Summary.IsEmpty.ShouldBeTrue();
         var fresh = Open(host, result.ConflictTicket, caller.PlayerId);
         fresh.HolderSessionEpoch.ShouldBe(Profile(host, holder.PlayerId)!.SessionEpoch);
-        fresh.ExpiresAtUtc.ShouldBe(host.Clock.UtcNow.AddSeconds(300));
+        fresh.ExpiresAtUtc.ShouldBe(linkedExpiry, "the summary never extends the proof (review r1 M1)");
         (await TakeOverCommandAsync(host, caller, stale)).Details[LinkTakeOverRules.StateDetail].ShouldBe("changed");
         (await TakeOverCommandAsync(host, caller, result.ConflictTicket)).Code.ShouldBe("OK");
+    }
+
+    /// <summary>
+    /// Review r1 M1: polling the summary just before each expiry used to renew the ticket forever. The chain keeps the expiry set when
+    /// <c>identity.link</c> verified the credential, so after <c>TicketSeconds</c> both calls answer <c>expired</c>.
+    /// </summary>
+    [Fact]
+    public async Task A_summary_read_near_the_expiry_does_not_extend_it_and_the_expired_chain_is_refused()
+    {
+        await using var host = await TestHost.StartAsync();
+        var (holder, pgsId) = await HolderAsync(host);
+        var caller = await GuestAsync(host);
+        var ticket = await ConflictTicketAsync(host, caller, pgsId);
+        var linkedExpiry = Open(host, ticket, caller.PlayerId).ExpiresAtUtc;
+
+        for (var poll = 0; poll < 2; poll++)
+        {
+            host.Clock.Advance(TimeSpan.FromSeconds(140));
+            var answer = await SummaryQueryAsync(host, caller, ticket);
+            answer.Code.ShouldBe("OK");
+            ticket = LinkConflictResult.Parser.ParseFrom(answer.Result).ConflictTicket;
+            Open(host, ticket, caller.PlayerId).ExpiresAtUtc.ShouldBe(linkedExpiry);
+        }
+
+        host.Clock.Advance(TimeSpan.FromSeconds(20));
+        (await StateOf(host, caller, ticket)).ShouldBe(("LINK_NOT_CONFLICTED", "expired"));
+        var takeOver = await TakeOverCommandAsync(host, caller, ticket);
+        takeOver.Code.ShouldBe("LINK_NOT_CONFLICTED");
+        takeOver.Details[LinkTakeOverRules.StateDetail].ShouldBe("expired");
+        Owner(host, pgsId).ShouldBe(holder.PlayerId, "nothing moved");
     }
 
     [Fact]

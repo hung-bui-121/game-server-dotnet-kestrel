@@ -3055,9 +3055,12 @@ account on the player's confirmation. Nothing is merged. Contract: PCR identity 
 
 1. `LinkProviderAsync(credential)` throws `IDENTITY_CONFLICT` (409) with details `provider` and `conflict_ticket` (valid
    `Identity:LinkConflict:TicketSeconds`, default 300 s, bound to this player and to the other account's current session epoch).
-2. `GetLinkConflictAsync(ticket)` → the other account's summary (the game's message), `pending_deletion_until_utc_ms` and a fresh ticket.
-3. The player chooses:
-   - **USE LOCAL** (keep this device's progress): `TakeOverLinkAsync(freshTicket)` moves the Google account to this player in one
+   The ticket is the proof that the Google code was verified: its expiry is set here and **never extended**.
+2. `GetLinkConflictAsync(ticket)` → the other account's summary (the game's message), `pending_deletion_until_utc_ms` and the ticket
+   re-bound to what the summary showed (the other account's current epoch), with the **same expiry**. Reading the summary again does
+   not buy time: once the ticket expires (`LINK_NOT_CONFLICTED` `state=expired`), link again with a new Google code.
+3. The player chooses within that time:
+   - **USE LOCAL** (keep this device's progress): `TakeOverLinkAsync(conflict.ConflictTicket)` moves the Google account to this player in one
      transaction. The other account loses it, all its sessions end, and with the default policy it is put on the deletion path
      (`Identity:LinkTakeOver:FormerHolder` = `RequestDeletion`, purged after `Identity:Deletion:GraceDays`; `Keep` only takes the
      identity and the sessions).

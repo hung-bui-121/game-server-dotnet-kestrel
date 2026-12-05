@@ -73,8 +73,9 @@ message ProviderLoginRequest {
 
 // POST /api/v1/identity/link  (Player command identity.link, IDN-05)
 // 409 IDENTITY_CONFLICT (details provider, conflict_ticket) when another player has the identity; business code PROVIDER_ALREADY_LINKED.
-// conflict_ticket (slice 028): opaque, at most 1024 characters, valid Identity:LinkConflict:TicketSeconds (default 300 s), bound to
-// this player; send it to identity.link_conflict and identity.take_over_link. Absent when the server could not read the holder.
+// conflict_ticket (slice 028): opaque, at most 1024 characters, valid Identity:LinkConflict:TicketSeconds (default 300 s) from this
+// answer, never extended, bound to this player; send it to identity.link_conflict and identity.take_over_link. Absent when the server
+// could not read the holder.
 message LinkIdentityRequest {
   ProviderCredential credential = 1;
 }
@@ -95,7 +96,7 @@ message LinkConflictRequest {
 message LinkConflictResult {
   int64 pending_deletion_until_utc_ms = 1;   // 0 when the holder is not pending deletion
   bytes summary = 2;                         // the game's ILinkConflictSummaryProvider message; empty without a provider
-  string conflict_ticket = 3;                // fresh ticket bound to what this answer showed
+  string conflict_ticket = 3;                // the ticket bound to what this answer showed; same expiry as the one sent
 }
 
 // POST /api/v1/identity/link-take-over  (Player command identity.take_over_link; slice 028)
