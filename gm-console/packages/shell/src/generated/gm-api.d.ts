@@ -555,6 +555,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/gm/v1/players/{playerId}/iap/parked/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard a parked purchase of the player after refunding it in the store console (grants nothing). */
+        post: operations["iap.discard_parked"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/gm/v1/players/{playerId}/progression": {
         parameters: {
             query?: never;
@@ -616,6 +633,10 @@ export interface components {
             subject?: null | string;
             roles?: null | string[];
             permissions?: null | string[];
+            reason: string;
+        };
+        DiscardParkedBody: {
+            parkedId: string;
             reason: string;
         };
         GateView: {
@@ -2072,6 +2093,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GmOptionList"];
+                };
+            };
+            /** @description Problem Details (application/problem+json) with `code` and `codeNumber` from the error-code catalog. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem Details; `retryable` tells whether the same request may be retried. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "iap.discard_parked": {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Request-Id": string;
+            };
+            path: {
+                playerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscardParkedBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GmCommandResponse"];
                 };
             };
             /** @description Problem Details (application/problem+json) with `code` and `codeNumber` from the error-code catalog. */
