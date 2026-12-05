@@ -9,16 +9,21 @@ Module framework `economy` (slice 003, version 0.2.0 từ slice 004, 0.3.0 từ 
 
 | Aggregate | Collection | Schema | Client-visible | State / wire |
 | --- | --- | --- | --- | --- |
-| `wallet` | `pa_wallet` | 1 | có | `balances: resource → int64`, `hiddenBalances?: resource → int64` (`WalletState`) |
-| `inventory` | `pa_inventory` | 1 | có | `items: itemId → int64`, `hiddenItems?: itemId → int64` (`InventoryState`), chỉ stackable ở P0 |
+| `wallet` | `pa_wallet` | 2 (1 đến `v0.8.0`) | có | `balances: resource → int64`, `hiddenBalances?: resource → int64` (`WalletState`) |
+| `inventory` | `pa_inventory` | 2 (1 đến `v0.8.0`) | có | `items: itemId → int64`, `hiddenItems?: itemId → int64` (`InventoryState`), chỉ stackable ở P0 |
 
 Số dư 0 không được lưu (key bị xoá). Cả hai aggregate lưu state dạng compact (`StateFormat.Compact`, slice 019 — PCR platform
 mục 25): `StorageConformance.Check` của kit qua cho `WalletState` và `InventoryState`.
 
 Member ẩn (slice 027 — FR-010, FR-011, FR-018): `HiddenBalances` / `HiddenItems` giữ resource có `clientVisible: false`, mọi resource
 khác của catalog nằm ở `Balances` / `Items`; key không có trong catalog không bao giờ bị chuyển. Member ẩn là `null` khi rỗng, và
-compact không ghi member `null`: tài khoản không giữ resource ẩn nào lưu **đúng từng byte** như `v0.8.0` (pin
-`tests/SampleGame.Tests/EconomyStatePinTests.cs`). Schema vẫn 1, không upgrader. Đọc số dư bằng `WalletState.BalanceOf(resource)` /
+compact không ghi member `null`: tài khoản không giữ resource ẩn nào lưu state **đúng từng byte** như `v0.8.0` (pin
+`tests/SampleGame.Tests/EconomyStatePinTests.cs`); document chỉ khác `schemaVersion`. **Schema 2** (027/BC-13, r3 close review M2,
+`EconomyAggregates.SchemaVersion`): version 2 có thể giữ member ẩn, mà server `v0.8.0` (STJ bỏ qua member lạ) sẽ đọc như version hiện
+hành rồi xoá ở lần ghi kế tiếp; ở version 2 nó trả `AGGREGATE_VERSION_AHEAD`. Upgrader 1 → 2 là identity (state 1 = state 2 không có
+resource ẩn); write-back (PCR platform mục 6) lưu document `v0.8.0` ở version 2 khi một command chạm nó; `--upgrade-aggregates
+wallet,inventory` viết lại phần còn lại. Receipt ghi `schemaVersions` `wallet: 2, inventory: 2`. `wallet` / `inventory` không được làm
+split source (có client state filter, PCR platform mục 6). Đọc số dư bằng `WalletState.BalanceOf(resource)` /
 `InventoryState.QuantityOf(resource)` (= member thường + member ẩn, checked; 0 khi không có) hoặc `EconomyOperations.Balance`; code
 đọc thẳng `Balances[id]` của một resource ẩn sẽ thấy 0 (027/BC-1). Người chơi khác đọc qua query (020) nhận state với member ẩn đã
 bị xoá (`null`); chính người chơi và GM player view thấy nó (JSON chuẩn có `hiddenBalances` / `hiddenItems`).
@@ -283,4 +288,9 @@ là của entry `ledger` cũ; entry analytics nhỏ hơn và receipt mất outbo
 - 027/BC-10 (review r1 m2): grant `iap.json` của resource `"ledger": false` làm startup fail (PCR iap).
 - 027/BC-11 (review r1 M2): result IAP và section `iap` bỏ resource ẩn (PCR iap).
 - 027/BC-12 (review r1 M2): constructor `QueryRunner` thêm tham số `ClientStateFilters` (chỉ DI tạo nó).
-- Không đổi: proto, SDK, gói Unity, field `ledger` v1, `payment`, receipt, collection, provisioning, descriptor (schema 1), sàn 0.
+- 027/BC-13 (r3 close review M2): `wallet` / `inventory` lên `schemaVersion: 2` (upgrader identity 1 → 2). Server `v0.8.0` trả
+  `AGGREGATE_VERSION_AHEAD` cho document version 2 (không quay lại `v0.8.0` sau khi `v0.8.1` đã phục vụ); test ghim `schemaVersion`
+  của document hoặc `schemaVersions` của receipt → 2.
+- 027/BC-14 (r3 close review M1, PCR platform mục 3): lookup receipt của player (`GET /api/v1/player/receipts/{id}`) để
+  `OutboxEntryView.payload_json` rỗng; GM receipt view vẫn có payload.
+- Không đổi: proto, SDK, gói Unity, field `ledger` v1, `payment`, collection, provisioning, sàn 0.

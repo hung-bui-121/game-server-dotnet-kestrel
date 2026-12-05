@@ -116,13 +116,26 @@ public static class EconomyAggregates
     public const string Wallet = "wallet";
     public const string Inventory = "inventory";
 
+    /// <summary>
+    /// The schemaVersion of <see cref="Wallet"/> and <see cref="Inventory"/>. 2 since slice 027 (r3 close review M2): version 2 may hold
+    /// <see cref="WalletState.HiddenBalances"/> / <see cref="InventoryState.HiddenItems"/>, which a <c>v0.8.0</c> server would drop
+    /// silently on its next write; at version 2 it refuses the document with <c>AGGREGATE_VERSION_AHEAD</c> instead.
+    /// </summary>
+    public const int SchemaVersion = 2;
+
+    /// <summary>1 → 2 changes no member: a version 1 state is a version 2 state without hidden resources.</summary>
+    private static readonly IAggregateUpgrader[] Upgraders = [new DelegateAggregateUpgrader(1, state => state)];
+
     /// <summary>Compact (slice 019 FR-030): the test kit's StorageConformance check passes for <see cref="WalletState"/>.</summary>
     public static PlayerAggregateDescriptor<WalletState> WalletDescriptor { get; } =
-        new(Wallet, schemaVersion: 1, clientVisible: true, createDefault: () => new WalletState()) { StateFormat = StateFormat.Compact };
+        new(Wallet, SchemaVersion, clientVisible: true, createDefault: () => new WalletState(), upgraders: Upgraders) { StateFormat = StateFormat.Compact };
 
     /// <summary>Compact (slice 019 FR-030): the test kit's StorageConformance check passes for <see cref="InventoryState"/>.</summary>
     public static PlayerAggregateDescriptor<InventoryState> InventoryDescriptor { get; } =
-        new(Inventory, schemaVersion: 1, clientVisible: true, createDefault: () => new InventoryState()) { StateFormat = StateFormat.Compact };
+        new(Inventory, SchemaVersion, clientVisible: true, createDefault: () => new InventoryState(), upgraders: Upgraders)
+        {
+            StateFormat = StateFormat.Compact,
+        };
 
     /// <summary>
     /// The aggregate that holds <paramref name="resource"/> (slice 024, FG-057 Q7): <see cref="Wallet"/> for a currency,

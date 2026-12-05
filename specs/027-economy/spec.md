@@ -55,7 +55,7 @@ direct `wallet` write.
    `HiddenBalances == null`; the player's own query sees it (FR-015).
 3. **Given** a GM with `player.read`, **When** they open the player, **Then** the view shows `hiddenBalances` (FR-016).
 4. **Given** an account that holds no hidden resource, **Then** its stored `pa_wallet` / `pa_inventory` documents are byte-identical to
-   `v0.8.0` (compact storage leaves a null member out) (FR-018, SC-006).
+   `v0.8.0` except `schemaVersion` (2 since the r3 close review M2; compact storage leaves a null member out) (FR-018, SC-006).
 5. **Given** a resource switched from visible to hidden in config while players hold it, **When** any economy operation next writes that
    player's `wallet`, **Then** the balance moves to `hiddenBalances` unchanged and no ledger record is written for the move (FR-013).
 
@@ -154,7 +154,7 @@ direct `wallet` write.
   player's own read keeps it. No platform change (the declared hidden members drive `QueryContext.cs:85`).
 - **FR-016** GM player view: unchanged code; the standard JSON shows `hiddenBalances` / `hiddenItems`.
 - **FR-017** Command `updates`: unchanged (`CommandRunner.cs:304-311`) **[DEFAULT]**.
-- **FR-018** Storage: both descriptors stay schema 1, `StateFormat.Compact`, no upgrader; the startup compact round trip and
+- **FR-018** Storage: `StateFormat.Compact`; r3 close review M2: both descriptors at schema 2 with an identity upgrader 1 → 2 (was: stay schema 1, no upgrader); the startup compact round trip and
   `StorageConformance.Check<WalletState>()` / `<InventoryState>()` pass; a state with a null hidden member serializes byte-identically to
   `v0.8.0`.
 
@@ -306,7 +306,7 @@ command descriptors (no new Touch), the floor (0).
 - **SC-004** A retired resource is refused by every grant path (runtime) and in `iap.json` (startup); it can be debited by a command and
   by GM.
 - **SC-005** Release build 0 warnings; full suite green on in-memory and File; Couchbase VERIFY items run on the gate machine.
-- **SC-006** `pa_wallet` / `pa_inventory` documents of an account without hidden resources are byte-identical to `v0.8.0` (pin T002).
+- **SC-006** `pa_wallet` / `pa_inventory` documents of an account without hidden resources are identical to `v0.8.0` except `schemaVersion` (2, r3 close review M2): state bytes pinned by T002.
 
 ## Assumptions / Defaults applied (owner may override)
 
