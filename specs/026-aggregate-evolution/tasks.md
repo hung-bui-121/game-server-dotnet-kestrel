@@ -15,20 +15,35 @@ combination (`stats` only, `badges` only, `badges` read-only, `stats` + `badges`
 
 ## Phase 0 — Baseline and pins (before any production change)
 
-- [ ] T001 Record the baseline on `improve-r3` after 025 is merged (+ this spec commit): `--no-incremental` Release build 0 warnings; full
+- [x] T001 Record the baseline on `improve-r3` after 025 is merged (+ this spec commit): `--no-incremental` Release build 0 warnings; full
   suite totals in-memory and File; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests. Re-read the merged 025 spec / code and write here the exact
   scan API (type, method, parameters, page/cursor semantics, Couchbase requirement) that phase 6 uses; if it differs from
   `IMaintenanceScanStore.ScanKeysAsync(collection, prefix, after, limit)`, update research R6 and spec FR-061/FR-066 names (no design change).
   Done when: numbers and the API line are written under this task. Effort S.
-- [ ] T002 Golden read-key pins of reads without splits (SC-001, FR-016): `tests/GameServer.Platform.Tests/Aggregates/
+  — Worktree `../gs-026` on `5d39850` (025 merged + docs): `--no-incremental` Release build 0 warnings / 0 errors; in-memory 3 936 / 3 783
+  passed / 153 skipped / 0 failed; File 3 936 / 3 783 / 153 / 0; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99. **Scan API (025, merged):**
+  `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery(collection, prefix = ""), CancellationToken)` → `IAsyncEnumerable<string>`: one
+  unordered streamed pass, no cursor / `afterKey` / page size; every key that exists for the whole pass is yielded once; Couchbase = KV
+  range scan of the on-disk snapshot (7.6+, Data Reader): a key written shortly before or during the pass may be missing and a yielded key
+  may read back null (skip it). **Deviation (design, no API change):** phase 6 does not page by cursor; census and bulk upgrade stream the
+  pass, batch the yielded keys `PageSize` at a time into one `GetManyAsync`, are idempotent per key and restartable, and report "complete"
+  only after a pass that found no work (025 review input).
+- [x] T002 Golden read-key pins of reads without splits (SC-001, FR-016): `tests/GameServer.Platform.Tests/Aggregates/
   SnapshotReadKeysGoldenTests.cs` — `PlayerSnapshotReader.ReadAvailableAsync` (all sections, and an explicit list) and `ReadOneAsync` on
   `tests/GameServer.Platform.Tests/Infrastructure/RecordingStore.cs` (`ReadKeys`), fixtures `Aggregates/Fixtures/snapshot-read-keys*.txt`
   generated at this commit with `UPDATE_GOLDEN=1` (`Infrastructure/GoldenFiles.cs`); the 024 command goldens
   (`Commands/CommandReceiptGoldenTests.cs`, `tests/SampleGame.Tests/IapReceiptGoldenTests.cs`) are re-run unchanged. Done when: green on
   unmodified code; fixtures committed; a one-line fixture change fails the test (checked once, reverted). Effort S.
-- [ ] T003 Split fixture module `tests/Shared/SplitProbeModule.cs` (linked source, like `StartingStateModule.cs`) as described above, **without**
+  — `SnapshotReadKeysGoldenTests` + fixture `Aggregates/Fixtures/snapshot-read-keys.txt` (every `PlayerSnapshotReader` member: `getMany` /
+  `get` with ordered keys); `RecordingStore.KeyValueReads` records reads outside transactions. Generated on `5d39850`; a one-line fixture
+  change (`get` → `getMany`) failed the test, restored.
+- [x] T003 Split fixture module `tests/Shared/SplitProbeModule.cs` (linked source, like `StartingStateModule.cs`) as described above, **without**
   `SplitFrom` yet (the property does not exist): the module compiles with the targets as plain aggregates; T012 adds the declarations.
   Done when: Platform.Tests and Platform.Web.Tests build with it; no test uses it yet. Effort S.
+  — `tests/Shared/SplitProbeModule.cs` (`SplitProbe.Describe()`, Core types only: `stats` v3, `badges` v1, `streak` v2, `split_note` v1;
+  commands `split.stats`, `split.badges`, `split.badges_read`, `split.both`, `split.stats_noop`, `split.targets_noop`; query
+  `split.badges_of`); linked into Platform.Tests explicitly (Platform.Web.Tests links `tests/Shared/*.cs`). The web tests add routes and
+  wire mappers around it (T025).
 
 Checkpoint 0: commit `test(platform): snapshot read-key pins and split fixture module (026 T002-T003)`.
 

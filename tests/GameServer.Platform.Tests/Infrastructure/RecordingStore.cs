@@ -44,9 +44,16 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
     /// <summary>Key-value reads outside transactions (<see cref="GetAsync"/>, <see cref="GetManyAsync"/>).</summary>
     public int Reads { get; private set; }
 
+    /// <summary>
+    /// Every key-value read outside transactions, in call order: <c>get collection/key</c> or <c>getMany collection/key,…</c> (slice 026
+    /// T002 snapshot read-key pins).
+    /// </summary>
+    public List<string> KeyValueReads { get; } = [];
+
     public async Task<StoredDocument?> GetAsync(DocumentKey key, CancellationToken cancellationToken)
     {
         Reads++;
+        KeyValueReads.Add("get " + key);
         var document = await inner.GetAsync(key, cancellationToken);
         if (AfterGet is { } afterGet)
         {
@@ -60,6 +67,7 @@ public sealed class RecordingStore(ITransactionalDocumentStore inner) : ITransac
     public Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys, CancellationToken cancellationToken)
     {
         Reads++;
+        KeyValueReads.Add("getMany " + string.Join(",", keys));
         return inner.GetManyAsync(keys, cancellationToken);
     }
 
