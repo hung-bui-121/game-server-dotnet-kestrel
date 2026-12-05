@@ -4,6 +4,8 @@ using GameServer.Platform;
 using GameServer.Platform.Analytics;
 using GameServer.Platform.Observability.Analytics;
 using GameServer.Platform.Testing;
+using GameServer.Platform.Tests.Infrastructure;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 
@@ -21,12 +23,20 @@ public sealed class AnalyticsFileSinkTests : IDisposable
 
     private string Dir => Path.Combine(_temp.Path, "analytics");
 
-    private AnalyticsFileSink Sink(string instanceId = "inst-1", int? retainDays = null, bool active = true, string? directory = null) =>
-        new(directory ?? Dir, "g", instanceId, active, retainDays, _clock, NullLogger<AnalyticsFileSink>.Instance);
+    private AnalyticsFileSink Sink(
+        string instanceId = "inst-1", int? retainDays = null, bool active = true, string? directory = null, CapturingLoggerFactory? logs = null) =>
+        new(
+            directory ?? Dir,
+            "g",
+            instanceId,
+            active,
+            retainDays,
+            _clock,
+            logs?.CreateLogger<AnalyticsFileSink>() ?? NullLogger<AnalyticsFileSink>.Instance);
 
-    private async Task<AnalyticsFileSink> StartedAsync(string instanceId = "inst-1", int? retainDays = null)
+    private async Task<AnalyticsFileSink> StartedAsync(string instanceId = "inst-1", int? retainDays = null, CapturingLoggerFactory? logs = null)
     {
-        var sink = Sink(instanceId, retainDays);
+        var sink = Sink(instanceId, retainDays, logs: logs);
         await sink.StartingAsync(CancellationToken.None);
         return sink;
     }
@@ -68,6 +78,15 @@ public sealed class AnalyticsFileSinkTests : IDisposable
         parsedEvent.ShouldBe(eventName);
         day.ShouldBe(new DateOnly(2026, 10, 30));
         names.IsOwnDataFile(file, out _).ShouldBeTrue();
+
+        // Slice 025: the game prefix and any instance of the game.
+        names.GamePrefix.ShouldBe(lockFile[1..lockFile.IndexOf('-', StringComparison.Ordinal)] + "-");
+        names.IsGameDataFile(file, out var gameDay).ShouldBeTrue();
+        gameDay.ShouldBe(new DateOnly(2026, 10, 30));
+        new AnalyticsFileNames(game, "another-pod").IsGameDataFile(file, out _).ShouldBeTrue();
+        new AnalyticsFileNames("other", instance).IsGameDataFile(file, out _).ShouldBeFalse();
+        names.IsGameDataFile(lockFile, out _).ShouldBeFalse();
+        names.IsGameDataFile(names.GamePrefix + "login-20261030.jsonl", out _).ShouldBeFalse();
         new AnalyticsFileNames(game, instance + "-x").IsOwnDataFile(file, out _).ShouldBeFalse();
         AnalyticsFileNames.TryParse("g-inst-login-2026103.jsonl", out _, out _, out _).ShouldBeFalse();
         AnalyticsFileNames.TryParse(".g-inst.lock", out _, out _, out _).ShouldBeFalse();
@@ -166,12 +185,22 @@ public sealed class AnalyticsFileSinkTests : IDisposable
         Parsed(File("payment", "20261030")).ShouldBe([5]);
     }
 
+    /// <summary>Slice 025 T051 (FR-050, FR-051, FR-053): the old files of every instance of the game go; the rest stays.</summary>
     [Fact]
-    public async Task Retention_deletes_only_this_instances_files_older_than_n_days()
+    public async Task Retention_deletes_old_files_of_every_instance_of_the_game()
     {
         Directory.CreateDirectory(Dir);
-        string[] old = [File("login", "20261020"), File("payment", "20261026")];
-        string[] kept = [File("login", "20261027"), File("login", "20261020", "inst-2"), Path.Combine(Dir, "notes.txt")];
+
+        // Today is 2026-10-30; with 3 days, 2026-10-27 is the oldest day kept.
+        string[] old = [File("login", "20261020"), File("payment", "20261026"), File("login", "20261026", "inst-2")];
+        string[] kept =
+        [
+            File("login", "20261027"),
+            File("login", "20261027", "inst-2"),
+            Path.Combine(Dir, "other-inst-1-login-20261020.jsonl"),
+            Path.Combine(Dir, ".g-inst-2.lock"),
+            Path.Combine(Dir, "notes.txt"),
+        ];
         foreach (var path in old.Concat(kept))
         {
             await System.IO.File.WriteAllTextAsync(path, "{}\n");
@@ -183,15 +212,56 @@ public sealed class AnalyticsFileSinkTests : IDisposable
 
         old.Concat(kept).ShouldAllBe(p => System.IO.File.Exists(p));
 
-        using var sink = await StartedAsync(retainDays: 3);
+        var logs = new CapturingLoggerFactory();
+        using var sink = await StartedAsync(retainDays: 3, logs: logs);
         old.ShouldAllBe(p => !System.IO.File.Exists(p));
         kept.ShouldAllBe(p => System.IO.File.Exists(p));
+        logs.Lines.Where(l => l.Level == LogLevel.Information).ShouldHaveSingleItem().Message
+            .ShouldBe($"Analytics retention deleted 3 file(s) older than 2026-10-27 in {Dir}, 1 of other instances.");
+        logs.Lines.ShouldNotContain(l => l.Level >= LogLevel.Warning);
 
-        // Day change: the pass runs again.
+        // Day change: the pass runs again, over both instances.
         _clock.Set(new DateTimeOffset(2026, 11, 3, 0, 0, 0, TimeSpan.Zero));
         await WriteAsync(sink, Record("login", 1));
         System.IO.File.Exists(File("login", "20261027")).ShouldBeFalse();
-        System.IO.File.Exists(File("login", "20261020", "inst-2")).ShouldBeTrue();
+        System.IO.File.Exists(File("login", "20261027", "inst-2")).ShouldBeFalse();
+        System.IO.File.Exists(Path.Combine(Dir, "other-inst-1-login-20261020.jsonl")).ShouldBeTrue();
+        System.IO.File.Exists(Path.Combine(Dir, ".g-inst-2.lock")).ShouldBeTrue();
+    }
+
+    /// <summary>Slice 025 T051 (FR-052): a file that cannot be deleted is skipped; the others go and one Warning is logged.</summary>
+    [Fact]
+    public async Task An_undeletable_file_does_not_stop_the_retention_pass()
+    {
+        Directory.CreateDirectory(Dir);
+        string[] old = [File("login", "20261020"), File("login", "20261021", "inst-2"), File("payment", "20261022", "inst-3")];
+        foreach (var path in old)
+        {
+            await System.IO.File.WriteAllTextAsync(path, "{}\n");
+        }
+
+        var undeletable = File("login", "20261021", "inst-2");
+        var logs = new CapturingLoggerFactory();
+        var sink = Sink(retainDays: 3, logs: logs);
+        sink.DeleteFile = path =>
+        {
+            if (path == undeletable)
+            {
+                throw new IOException("The process cannot access the file because it is being used by another process.");
+            }
+
+            System.IO.File.Delete(path);
+        };
+
+        await sink.StartingAsync(CancellationToken.None);
+        sink.Dispose();
+
+        System.IO.File.Exists(undeletable).ShouldBeTrue();
+        old.Where(p => p != undeletable).ShouldAllBe(p => !System.IO.File.Exists(p));
+        var warning = logs.Lines.Where(l => l.Level == LogLevel.Warning).ShouldHaveSingleItem();
+        warning.Message.ShouldBe($"Analytics retention could not delete 1 file(s) in {Dir}; the next pass (next UTC day) tries again.");
+        warning.Exception.ShouldBeOfType<IOException>();
+        logs.Lines.Where(l => l.Level == LogLevel.Information).ShouldHaveSingleItem().Message.ShouldContain("deleted 2 file(s)");
     }
 
     [Fact]

@@ -14,9 +14,16 @@ public sealed class AnalyticsFileNames
 
     public AnalyticsFileNames(string gameId, string instanceId)
     {
-        Prefix = ObservabilityExtensions.Sanitize(gameId) + "-" + ObservabilityExtensions.Sanitize(instanceId) + "-";
+        GamePrefix = ObservabilityExtensions.Sanitize(gameId) + "-";
+        Prefix = GamePrefix + ObservabilityExtensions.Sanitize(instanceId) + "-";
         LockFile = "." + Prefix[..^1] + ".lock";
     }
+
+    /// <summary>
+    /// <c>{gameId}-</c> (sanitized): every data file of this game, whatever its instance, starts with it (slice 025, FG-064 d). So do
+    /// the files of a game whose id extends this one after a <c>-</c> (<c>x</c> and <c>x-y</c>): one analytics directory per deployment.
+    /// </summary>
+    public string GamePrefix { get; }
 
     /// <summary><c>{gameId}-{instanceId}-</c> (sanitized): every own data file starts with it.</summary>
     public string Prefix { get; }
@@ -57,6 +64,13 @@ public sealed class AnalyticsFileNames
         owner = stem[..eventDash];
         return GameServer.Analytics.AnalyticsEventType.IsValidName(eventName) && owner.Contains('-', StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// True when <paramref name="fileName"/> is a data file of this game, of any instance (its owner starts with
+    /// <see cref="GamePrefix"/>); gives its UTC day. Lock files and other names are never data files.
+    /// </summary>
+    public bool IsGameDataFile(string fileName, out DateOnly utcDay) =>
+        TryParse(fileName, out var owner, out _, out utcDay) && owner.Length > GamePrefix.Length && owner.StartsWith(GamePrefix, StringComparison.Ordinal);
 
     /// <summary>True when <paramref name="fileName"/> is a data file of this game and instance; gives its UTC day.</summary>
     public bool IsOwnDataFile(string fileName, out DateOnly utcDay) =>

@@ -216,18 +216,25 @@ Checkpoint 4: commit `feat(analytics): per event type omission of empty fields (
 
 ## Phase 5 — Retention over every instance (US5, FG-064 d, FR-050..FR-056) — may run in parallel with phases 3–4
 
-- [ ] T050 Sink (FR-050..FR-054): `src/GameServer.Platform.Observability/Analytics/AnalyticsFileNames.cs` adds `GamePrefix`
+- [x] T050 Sink (FR-050..FR-054): `src/GameServer.Platform.Observability/Analytics/AnalyticsFileNames.cs` adds `GamePrefix`
   (`Sanitize(gameId) + "-"`) and `IsGameDataFile(fileName, out DateOnly day)` (`TryParse` + owner starts with `GamePrefix`);
   `AnalyticsFileSink.ApplyRetention` (`:212-235`) enumerates `GamePrefix + "*" + Extension`, deletes per file with its own `try/catch`,
   logs one Information line (deleted total, of other instances) and at most one Warning per pass (failures, directory); class and ctor
   docs (`:8-13`, `:32`); `src/GameServer.Platform/Analytics/AnalyticsOptions.cs:40-41` XML doc. Done when: build green. Effort S.
-- [ ] T051 Tests (FR-055): rewrite `tests/GameServer.Observability.Tests/AnalyticsFileSinkTests.cs:170-195` as
+  — As written (`IsGameDataFile` = parses, owner longer than and starting with `GamePrefix`); per-file `try/catch`, the listing failure
+  counts as one; Information "deleted N file(s) older than yyyy-MM-dd …, M of other instances", one Warning with the first exception.
+  `IsOwnDataFile` kept (public, now used only by tests). Delete seam `DeleteFile` (internal, like `FlushFile`).
+- [x] T051 Tests (FR-055): rewrite `tests/GameServer.Observability.Tests/AnalyticsFileSinkTests.cs:170-195` as
   `Retention_deletes_old_files_of_every_instance_of_the_game`: own old file and `inst-2` old file deleted; boundary day (today −
   `RetainLocalDays`) kept; file of game `other` kept; `.{game}-inst-2.lock` kept; `notes.txt` kept; day change re-runs the pass. New
   `An_undeletable_file_does_not_stop_the_retention_pass` (a file held open with `FileShare.None` on Windows / read-only directory entry
   on Linux — pick the mechanism that works on the CI OS, else inject a delete seam like `FlushFile` `:54`): the other old files are
   deleted, one Warning. `Names_are_sanitized_and_parse_back_from_the_right` (`:60`) gains `GamePrefix` rows. Done when: green. Effort S.
   Depends on T050.
+  — `Retention_deletes_old_files_of_every_instance_of_the_game` (own + `inst-2` old deleted, boundary day kept, game `other`, lock and
+  `notes.txt` kept, exact Information line, day change re-runs over both instances), `An_undeletable_file_does_not_stop_the_retention_pass`
+  (the delete seam throws `IOException` for one file — same on Windows and Linux; the others deleted, one Warning), `GamePrefix` /
+  `IsGameDataFile` rows in the names test. Observability tests 71/71.
 
 Checkpoint 5: commit `feat(analytics): retention over every instance of the game (025, FG-064 d)`; Observability tests green.
 

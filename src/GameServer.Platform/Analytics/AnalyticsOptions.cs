@@ -37,7 +37,11 @@ public sealed class AnalyticsOptions
     /// <summary>Readiness is Degraded for this long after a sink error.</summary>
     public int ErrorWindowSeconds { get; set; } = 300;
 
-    /// <summary>Optional: delete this instance's own files older than this many UTC days (FR-029). Null = never.</summary>
+    /// <summary>
+    /// Optional: delete the files of <b>every instance of this game</b> in the analytics directory whose UTC day is more than this many
+    /// days before today (slice 025, FG-064 d; at start and each UTC day change). Null = never. Use one analytics directory per
+    /// deployment: beta and uat of one game, or games <c>x</c> and <c>x-y</c>, must not share one.
+    /// </summary>
     public int? RetainLocalDays { get; set; }
 }
 

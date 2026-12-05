@@ -1,3 +1,4 @@
+using System.Globalization;
 using GameServer.Platform.Analytics;
 using GameServer.Time;
 using Microsoft.Extensions.Hosting;
@@ -9,7 +10,8 @@ namespace GameServer.Platform.Observability.Analytics;
 /// Default analytics sink (owner Q8, R9): one append-only JSONL file per instance, event type and UTC day of the server
 /// clock (FR-022, FR-023), guarded by a per-instance lock file (FR-025). Lifecycle ([VERIFY] V3): the directory and lock
 /// are taken in <see cref="StartingAsync"/>, before any hosted service starts and before the server listens; handles are
-/// closed in <see cref="StoppedAsync"/>, after the pipeline drained. Inactive analytics: no directory, lock or file.
+/// closed in <see cref="StoppedAsync"/>, after the pipeline drained. Inactive analytics: no directory, lock or file. With a retention,
+/// start and each UTC day change delete the old files of every instance of the game (slice 025): one directory per deployment.
 /// </summary>
 public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService, IDisposable
 {
@@ -29,7 +31,7 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
     /// <param name="gameId">Deployment game id.</param>
     /// <param name="instanceId">Resolved <c>Observability:InstanceId</c> (→ HOSTNAME → machine name).</param>
     /// <param name="isActive">False: the sink does nothing at all (US5-2).</param>
-    /// <param name="retainDays">Optional retention of this instance's own files (FR-029).</param>
+    /// <param name="retainDays">Optional retention, in UTC days, of the files of every instance of this game in the directory (slice 025).</param>
     public AnalyticsFileSink(string directoryPath, string gameId, string instanceId, bool isActive, int? retainDays, IClock clock, ILogger<AnalyticsFileSink> logger)
     {
         DirectoryPath = directoryPath;
@@ -49,6 +51,9 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
     public bool IsActive { get; }
 
     public AnalyticsFileNames Names => _names;
+
+    /// <summary>Deletes one file of a retention pass. A seam so tests can make a deletion fail on any OS.</summary>
+    internal Action<string> DeleteFile { get; set; } = File.Delete;
 
     /// <summary>Flushes one file of a batch; <c>true</c> = to disk. A seam so tests can observe the per-file rule.</summary>
     internal Action<FileStream, bool> FlushFile { get; set; } = static (stream, flushToDisk) => stream.Flush(flushToDisk);
@@ -209,7 +214,11 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
         return stream;
     }
 
-    /// <summary>Deletes only this instance's own files whose UTC day is more than <c>RetainLocalDays</c> before today (FR-029).</summary>
+    /// <summary>
+    /// Deletes the data files of <b>every</b> instance of this game whose UTC day is more than <c>RetainLocalDays</c> before today
+    /// (slice 025, FG-064 d: a replaced pod's files are cleaned by the pods that remain). Lock files and other names are kept. A file
+    /// that cannot be deleted is skipped: the pass goes on, logs one Warning, and the next pass (next UTC day) tries again.
+    /// </summary>
     private void ApplyRetention()
     {
         if (_retainDays is not { } days)
@@ -218,19 +227,60 @@ public sealed class AnalyticsFileSink : IAnalyticsSink, IHostedLifecycleService,
         }
 
         var oldest = _day.AddDays(-days);
+        var deleted = 0;
+        var ofOthers = 0;
+        var failed = 0;
+        Exception? firstFailure = null;
         try
         {
-            foreach (var path in Directory.EnumerateFiles(DirectoryPath, _names.Prefix + "*" + AnalyticsFileNames.Extension))
+            foreach (var path in Directory.EnumerateFiles(DirectoryPath, _names.GamePrefix + "*" + AnalyticsFileNames.Extension))
             {
-                if (_names.IsOwnDataFile(Path.GetFileName(path), out var fileDay) && fileDay < oldest)
+                var fileName = Path.GetFileName(path);
+                if (!_names.IsGameDataFile(fileName, out var fileDay) || fileDay >= oldest)
                 {
-                    File.Delete(path);
+                    continue;
+                }
+
+                try
+                {
+                    DeleteFile(path);
+                    deleted++;
+                    if (!fileName.StartsWith(_names.Prefix, StringComparison.Ordinal))
+                    {
+                        ofOthers++;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failed++;
+                    firstFailure ??= ex;
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Analytics retention pass failed in {Directory}; it runs again at the next UTC day.", DirectoryPath);
+            // The directory itself could not be listed: counted as one failure of this pass.
+            failed++;
+            firstFailure ??= ex;
+        }
+
+        if (deleted > 0)
+        {
+            _logger.LogInformation(
+                "Analytics retention deleted {Deleted} file(s) older than {Oldest} in {Directory}, {OfOthers} of other instances.",
+                deleted,
+                oldest.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                DirectoryPath,
+                ofOthers);
+        }
+
+        if (failed > 0)
+        {
+            _logger.LogWarning(
+                firstFailure,
+                "Analytics retention could not delete {Failed} file(s) in {Directory}; the next pass (next UTC day) tries again.",
+                failed,
+                DirectoryPath);
         }
     }
 
