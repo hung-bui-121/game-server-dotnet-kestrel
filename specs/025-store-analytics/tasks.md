@@ -10,21 +10,32 @@ of `docs/releases/v0.8.1.md`.
 
 ## Phase 0 — Baseline and pins (before any production change)
 
-- [ ] T001 Record the baseline at the spec commit: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File
+- [x] T001 Record the baseline at the spec commit: `--no-incremental` Release build 0 warnings; full suite totals on in-memory and File
   (v0.8.0 end: 3 854 tests, 3 721 passed / 133 skipped / 0 failed on both, `docs/releases/v0.8.0.md:593`). Done when: numbers written
   under this task (known flake: `TelemetryTests` timing cases under the full parallel run — rerun alone before calling it a failure).
   Effort S.
-- [ ] T002 Line-parity pin for `ledger` and `dev_command` (FR-034, SC-003): `tests/GameServer.Platform.Web.Tests/AnalyticsLineParityTests.cs`
+  — worktree `../gs-025-base` on `60006b6`: `--no-incremental` Release build 0 warnings / 0 errors; in-memory 3860 / 3727 passed /
+  133 skipped / 0 failed; File 3860 / 3727 / 133 / 0 (no flake this time).
+- [x] T002 Line-parity pin for `ledger` and `dev_command` (FR-034, SC-003): `tests/GameServer.Platform.Web.Tests/AnalyticsLineParityTests.cs`
   runs on a host with analytics files (fixed clock, ids): (a) a player `shop.buy`-style economy command (one `ledger` line), (b) the same
   resource change run by a GM actor (`ledger` with `actorId`), (c) a Dev command run by the player and (d) by a GM (`dev_command`).
   Each line is parsed and its **key → value set** (order-free; `eventId` kept) is compared with
   `tests/GameServer.Platform.Web.Tests/Fixtures/analytics-lines-v080.json`, generated at this commit with `UPDATE_GOLDEN=1` (the
   `GoldenFiles` helper of 024 T002). Done when: green on unmodified code; fixture committed; the expected **after-025** difference is only
   the extra `operation` key (written as an explicit allow-list in the test, enabled in T032). Effort M.
-- [ ] T003 Confirm the receipt goldens hold no `actorId` / `dev_command` payload that 025 would change
+  — `AnalyticsLineParityTests` (runner on a TestHost, in-memory sink lines = file bytes, fixed clock and request ids): player
+  `cheat.grant` (ledger + dev_command), GM `economy.adjust` (ledger with `actorId`), GM `cheat.grant` (ledger + dev_command with
+  `actorId`) — 5 lines, keys sorted, compared order-free. **Deviation:** the player Dev command stands for (a) and (c) (one
+  command writes both lines), a GM adjustment for (b); local fixture helper (Platform.Web.Tests does not reference the 024
+  `GoldenFiles` of Platform.Tests). Fixture generated on `60006b6`; green on in-memory and File; a changed `balanceAfter` in
+  the fixture fails it (checked, reverted). Allow-list `AddedByEnvelope = ["operation"]` (value = the command's operation).
+- [x] T003 Confirm the receipt goldens hold no `actorId` / `dev_command` payload that 025 would change
   (`tests/GameServer.Platform.Tests/Commands/Fixtures/receipt-golden-unscoped.json`, `tests/SampleGame.Tests/Fixtures/receipt-golden-iap-*.json`).
   Done when: a note under this task lists the analytics payloads each golden holds and states "unchanged by 025" or names the one that
   must be regenerated (then regenerate it in the phase that changes it, with the reason in the commit). Effort S.
+  — Goldens checked: `receipt-golden-unscoped.json` holds one game event (`golden_event`), `receipt-golden-iap-granted.json`
+  `ledger` + `payment`, `receipt-golden-iap-parked.json` `payment`; all of a player actor. Their `actorId` / `operation` are the
+  receipt's own top-level fields, no payload holds `actorId` or a `dev_command`: **unchanged by 025**.
 
 Checkpoint 0: commit `test(analytics): line parity pin of ledger and dev_command before 025 (T002-T003)`.
 
