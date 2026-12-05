@@ -111,10 +111,11 @@ public sealed class ClientStateFilters
     /// <summary>
     /// The startup lines of the filters (027 review r2 m1), run after the config phase: one per filter whose id is not a client-visible
     /// aggregate of <paramref name="aggregates"/> (its data would reach the client unfiltered), whose state type is not the aggregate's,
-    /// or whose function could not be created. Creates every filter function. A filter that needs config or a catalog that is unavailable
-    /// gives no line: the config phase reported the cause. Never throws.
+    /// or whose function could not be created. With <paramref name="createFilters"/> (false when the config phase already failed the start)
+    /// it creates every filter function. A filter that needs config or a catalog that is unavailable gives no line: the config phase
+    /// reported the cause. Never throws.
     /// </summary>
-    public IReadOnlyList<string> Check(IReadOnlyDictionary<string, PlayerAggregateDescriptor> aggregates)
+    public IReadOnlyList<string> Check(IReadOnlyDictionary<string, PlayerAggregateDescriptor> aggregates, bool createFilters = true)
     {
         ArgumentNullException.ThrowIfNull(aggregates);
         Dictionary<string, IClientStateFilter[]> byAggregate;
@@ -148,7 +149,10 @@ public sealed class ClientStateFilters
                     continue;
                 }
 
-                lines.AddRange(Create(filter));
+                if (createFilters)
+                {
+                    lines.AddRange(Create(filter));
+                }
             }
         }
 
