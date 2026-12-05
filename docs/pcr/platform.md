@@ -2395,6 +2395,11 @@ analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn f
   `Two_games_sharing_a_directory_delete_nothing_of_each_other`, `A_marker_name_shared_by_another_deployment_after_sanitizing_stops_retention`,
   `A_write_is_not_blocked_by_a_slow_retention_delete`, `Retention_deletes_the_unheld_lock_files_of_instances_last_started_before_the_horizon`.
 
+### Deploy (slice 025 — 025 review r1 m3)
+
+- **Không chạy lẫn hai bản**: dừng mọi pod `v0.8.0` trước khi start `v0.8.1`. Receipt của `v0.8.1` không còn `operation`/`actorId`
+  trong payload outbox (BC-4); pod `v0.8.0` giao nó thì dòng analytics mất cả hai key. Game bump từ `v0.7.0` theo cùng luật.
+
 ### Breaking (slice 025 — so với `v0.8.0`)
 
 | # | Thay đổi | Thấy ở đâu | Việc của game |

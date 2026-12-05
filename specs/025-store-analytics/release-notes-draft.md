@@ -4,7 +4,8 @@ Framework `0.8.0` + slice 025 (unreleased; target tag `v0.8.1`, the version is n
 (cross-slice ids `025/BC-n`). Branch `improve-r3` from `v0.8.0` (`c4d5824`). **Status: implemented** (T070, 2026-12-05): the names
 below are the shipped ones; commits, deviations and test totals are in "Implementation" and "Verification". Dead Gate facts below were
 re-read (read-only) at `deadgate-server` `ba381cc` (HEAD of the game repository on 2026-12-05): every file and line of the checklist
-exists as written, with the corrections marked "(corrected)".
+exists as written, with the corrections marked "(corrected)". **Review r1 (CONDITIONAL, 2026-12-05): every finding fixed** (M1, m1–m6,
+N1–N4; `tasks.md` "Review r1", T080–T091).
 
 **Fixed:** FG-060 (renew an expiry in one operation: `IKeyValueStore.TouchAsync`), FG-061 (list the documents of a collection with no
 field or index: `IMaintenanceScanStore.ScanKeysAsync`, one unordered streamed pass — orchestrator decision 2026-12-05), FG-064 a (the
@@ -32,6 +33,13 @@ Commits on `improve-r3` (after the spec commits `60006b6`, `7494627`):
 | `56f151c` | 2 (gate) | Couchbase scan tests wait by polling a plain scan; snapshot-lag wording in spec, research, XML doc |
 | `0f9e711` | 6 | PCR platform §10, §16, §17, §18, §27; PCR economy; consumer guide §11 step 7, §18; analytics guide; environments guide; deploy page; module authoring |
 | `d3c2b8b` | 7 | Couchbase scan conformance cases skip without Couchbase (found by the T071 full run) |
+| `40a16ec` | review r1 | M1 deployment marker guards retention; m1 pass in the background; N3 dead lock files cleaned (`AnalyticsRetention`) |
+| `2776a45` | review r1 | m2 `AnalyticsFields.Omit` safe on hand-built non-string values |
+| `400a800` | review r1 | m5 bounded Couchbase scan polling; m6 expired-document case waits; N2 server-less scan error mapping test |
+| `82be51d` | review r1 | N4 `Lazy<IMaintenanceScanStore>` constructor case |
+| `f347895` | review r1 | m4 scan contract headline (on-disk snapshot) and the rule for "complete" jobs |
+| `936d848` | review r1 | M1/m1/N3 docs; N1 `actorId` wording |
+| `51c5ca5` | review r1 | M1: a failed lock rewrite / marker write releases the lock with its own startup line |
 
 Every commit builds alone (Release, 0 warnings, checked in a throwaway worktree).
 
@@ -65,9 +73,13 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 
 ## Key scan for maintenance jobs (FG-061)
 
-- `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery(Collection, Prefix = ""), ct)` → `IAsyncEnumerable<string>`: one complete pass, keys
-  only, order unspecified, each document present for the whole pass exactly once, expired documents skipped where the store knows it,
-  cancellation stops the pass, no cursor (per-key work idempotent, a job restarts the pass).
+- `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery(Collection, Prefix = ""), ct)` → `IAsyncEnumerable<string>`: one pass over the keys
+  **as the store holds them when the pass starts — on Couchbase the vbuckets' on-disk snapshot, so recent writes / removals may be
+  missing / still listed**; keys only, order unspecified, each document present for the whole pass (Couchbase: persisted before it)
+  exactly once, expired documents skipped where the store knows it, cancellation stops the pass, no cursor.
+- Rule for jobs: per-key work idempotent, the job restartable (a new pass after a crash, lost lease or cancellation); a job that must be
+  **complete** finishes only after a pass that found no work, or after a pass that started at least a documented delay after the last
+  relevant write (review r1 m4).
 - In-memory / File: lock snapshot of the live keys. Couchbase: KV range / prefix scan, ids only, streamed; Server 7.6+ (older →
   `NotSupportedException` with `Fix:`), `Data Reader`; unknown collection → `CollectionNotProvisionedException`.
 - Registered as the same store instance on every flavor; forbidden in query handlers, scope resolvers and grant resolvers.
@@ -79,7 +91,13 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 - `AnalyticsEventType.Omit = AnalyticsFieldOmission.Empty`: recursive pruning of `null`, `""`, `false`, empty arrays and objects; numbers
   kept; array items keep their positions. Default `Null` = `v0.8.0` behaviour.
 - `RetainLocalDays`: every instance of the game in the directory; per-file failures skipped with one Warning per pass; one Information
-  line per pass that deleted files; lock and foreign files kept.
+  line per pass that deleted files; foreign files kept. The pass runs in the background (never under the write lock; one at a time;
+  `StoppedAsync` waits for it). Unheld lock files of other instances last started before the horizon are deleted (review r1 N3).
+- **Deployment marker (review r1 M1):** every sink writes `.{gameId}.{environmentId}.deployment` at start (sanitized name, raw ids as
+  content; never overwrites one). A pass skips entirely, with one Error (`Fix: one analytics directory per deployment …`), while the
+  directory holds another deployment's marker: file names cannot tell game `x` (instance `y-pod1`) from game `x-y` (instance `pod1`),
+  nor beta from uat — pinned by `Two_games_sharing_a_directory_delete_nothing_of_each_other`. A marker that cannot be written fails
+  startup.
 
 ## Breaking changes
 
@@ -89,7 +107,14 @@ Deviations from the spec / tasks (each recorded in `tasks.md`):
 | 025/BC-2 | `AnalyticsEnvelope` gains two positional parameters | code that deconstructs it or is not recompiled (custom sinks / tests) | recompile; a 6-argument construction still compiles |
 | 025/BC-3 | Outbox analytics lines gain `operation` (always) and `actorId` (actor ≠ player); a game outbox event field with either name is dropped (envelope wins, one Error per type) | data-team ingestion (new columns on every event of a command, e.g. `payment`); a game event with such a field | accept the columns; rename the game field (zh-pvp: drop `op`) |
 | 025/BC-4 | `EconomyAnalytics.Fields` and `DevCommandAnalytics.Fields` lose player / actor (and operation) parameters; `LedgerFields.ActorId`, `DevCommandFields.Operation` / `ActorId` removed; their receipt payloads no longer hold those keys | callers of these helpers (none in zh-pvp at `ba381cc`); tests that read `actorId` / `operation` from an outbox payload | call the new signatures; read the record line |
-| 025/BC-5 | `RetainLocalDays` deletes old files of **every** instance of the game in the directory | operators sharing one directory between deployments of one game id, or between games `x` and `x-y` | one analytics directory per deployment |
+| 025/BC-5 | `RetainLocalDays` deletes old files of **every** instance of the game in the directory (and unheld lock files of dead instances); with another deployment's marker in the directory it deletes nothing (one Error per pass) | operators sharing one directory between deployments of one game id, or between games `x` and `x-y` | one analytics directory per deployment |
+
+## Deploy: no mixed fleet (review r1 m3)
+
+Stop **every** `v0.8.0` pod before starting `v0.8.1`; never run both versions against one database. A `v0.8.1` receipt no longer holds
+`operation` / `actorId` in its outbox payload (025/BC-4): delivered by a `v0.8.0` pod, its analytics line loses both keys (a `v0.8.0`
+envelope does not write them). zh-pvp bumps from `v0.7.0` directly and follows the same rule: stop all `v0.7.0` pods, then start
+`v0.8.1` (it resets its databases at the bump anyway).
 
 ## Dead Gate (zh-pvp) upgrade items — part of the combined `v0.7.0` → `v0.8.1` checklist
 
@@ -118,7 +143,9 @@ Read against `deadgate-server` `ba381cc` (no edit there).
    **inside arrays** are kept now (`GameAuditTests.cs:62` case: check the expected JSON).
 5. **Retention (025/BC-5, FG-064 d).** `docs/DEVOPS_CONTAINER.md:285` (O2): a Deployment with a changing `HOSTNAME` is cleaned by
    `RetainLocalDays`; a fixed `OBSERVABILITY__INSTANCEID` / StatefulSet is still needed for distinct concurrent writers (`:148`, `:248`),
-   not for cleanup; one directory per deployment. `docs/pcr/game.md:1111`, `:1442` if they describe the old rule.
+   not for cleanup; one directory per deployment (another deployment's `.{gameId}.{environmentId}.deployment` marker in the directory
+   stops retention with an Error). `docs/pcr/game.md:1111`, `:1442` if they describe the old rule. Deploy: stop every `v0.7.0` pod
+   before starting `v0.8.1` (no mixed fleet, section above).
 6. **Ledger payload (025/BC-4).** (corrected) `tests/ZhPvp.Tests/Support/LedgerEvents.cs` is not in `ba381cc` (only in a working copy):
    if it lands reading ledger fields from the outbox payload, a GM-run case reads `actorId` from the line. `git grep '"actorId"' ba381cc
    -- tests` finds nothing.
@@ -132,7 +159,8 @@ Read against `deadgate-server` `ba381cc` (no edit there).
   startup check of the Couchbase server version.
 - `operation` / `actorId` count as envelope names only on records whose envelope writes them.
 - `Omit` is not stored in the outbox payload; framework types keep `Null`.
-- Retention stays in the sink (no job), lock files kept, option name kept.
+- Retention stays in the sink (no job), option name kept. Review r1: the deployment marker guard (M1), the background pass (m1) and the
+  cleanup of unheld dead locks (N3) are fixes chosen in this session within the reviewer's proposals.
 
 ## Verification
 
@@ -142,6 +170,8 @@ Read against `deadgate-server` `ba381cc` (no edit there).
   `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 99 / 99.
 - The first full run found the Couchbase scan conformance cases failing (NullReferenceException) instead of skipping without
   Couchbase; fixed in `d3c2b8b` (the overrides call `RequireCouchbase` first).
+- After review r1 (`51c5ca5`): build `--no-incremental` 0 warnings; **3 944 tests: in-memory 3 791 / 153 / 0; File 3 791 / 153 / 0**.
+  Couchbase (EE 7.6.13, `--parallel none`; Touch, Conformance, KeyScan, ScanErrorMapping classes): 53 passed + 1 perf opt-in skipped.
 
 ### VERIFY (T072; Couchbase EE 7.6.13 local node, `--parallel none`)
 
@@ -165,3 +195,7 @@ the scan (5 failures), and a `ConsistentWith` wait hung for 15 min.
 - No scan cursor: an interrupted pass over a large collection starts again from scratch (by decision).
 - Couchbase touch is not durable (SDK limit).
 - `AnalyticsFileNames.IsOwnDataFile` is no longer used by the sink (public, kept for compatibility).
+- The deployment marker protects only deployments on `v0.8.1`+ (an older one writes no marker); a marker left by a removed deployment
+  stops retention (one Error per day) until an operator deletes it. A pod restarting with a dead instance's id in the very instant its
+  lock file is being deleted fails its start once and is restarted by its orchestrator.
+- A UTC day change while the previous pass still runs starts no second pass (one Information line); the next day's pass covers it.

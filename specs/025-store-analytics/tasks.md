@@ -309,6 +309,55 @@ Checkpoint 6: commit `docs: store touch, key scan and analytics envelope (025)`.
 - [ ] T073 tech-lead review on the slice range; fix; re-review until APPROVE. Done when: review sections appended here with every finding
   fixed or owner-deferred. Effort M.
   — Not done in the implementing session: the review is the orchestrator's next pipeline step (tech-lead-reviewer on `60006b6..HEAD`).
+  — **Review r1 (2026-12-05): CONDITIONAL** — M1, m1–m6 and the four nits (N1–N4) all fixed; details below. Re-review: not run in
+  this session (the brief asked for the fixes).
+
+### Review r1 (2026-12-05, CONDITIONAL) — fix tasks, all done
+
+- [x] T080 **M1** retention deleted files of another deployment (`IsGameDataFile` matched any owner starting with `{gameId}-`: game `zh`
+  took `zh-pvp-pod1-…` as its instance `pvp-pod1`; beta / uat of one game share the prefix). The file-name scheme cannot express the
+  difference (pinned: `new AnalyticsFileNames("zh", "pod1").IsGameDataFile("zh-pvp-pod1-ledger-…")` is true), so a guard: every sink
+  writes `.{gameId}.{environmentId}.deployment` at start (sanitized; content = raw ids, so ids that sanitize alike still differ; an
+  existing marker is never overwritten; unwritable → startup exception); a pass skips entirely with one Error
+  (`Fix: one analytics directory per deployment — …`) while another deployment's marker (or an unreadable one) is in the directory.
+  New `AnalyticsRetention` (pass + marker, out of the sink); `AnalyticsFileSink` takes `environmentId`. Tests:
+  `Retention_is_skipped_while_the_directory_holds_the_marker_of_another_deployment`, `Two_games_sharing_a_directory_delete_nothing_of_each_other`,
+  `A_marker_name_shared_by_another_deployment_after_sanitizing_stops_retention`, `A_deployment_marker_that_cannot_be_written_fails_startup_and_releases_the_lock`.
+  Commits `40a16ec` (code), `51c5ca5` (a failed lock rewrite / marker write releases the lock), `936d848` (docs: PCR platform
+  retention / §27 / BC-5, consumer guide §18.4, analytics guide, environments guide, `RetainLocalDays` XML doc).
+- [x] T081 **m1** the pass ran under the write lock: now `Task.Run` guarded by an `Interlocked` flag (a day change while a pass runs
+  starts none, one Information line); the pass gets the day as a value; `StoppedAsync` waits for it. Test
+  `A_write_is_not_blocked_by_a_slow_retention_delete` (the delete seam blocks; two writes complete; the pass then finishes). `40a16ec`.
+- [x] T082 **m2** `AnalyticsFields.Omit` threw on hand-built `JsonValue`s of kind String that are not strings: `TryGetValue<string>` (a
+  `DateTimeOffset`, `Guid` or `char` is never empty). Test `Empty_handles_hand_built_values_that_are_not_strings` (fails with
+  `InvalidOperationException` without the fix — checked). `2776a45`.
+- [x] T083 **m3** rolling upgrade: release-notes draft section "Deploy: no mixed fleet" (stop every `v0.8.0` pod before `v0.8.1`; zh-pvp
+  from `v0.7.0` the same) + zh-pvp item 5; PCR platform §27 "Deploy" (no separate PCR deploy note exists). This commit.
+- [x] T084 **m4** scan contract headline: the on-disk-snapshot qualification moved into the first sentence of the
+  `IMaintenanceScanStore` XML doc, PCR §27 "Hợp đồng" and consumer guide §18.2; the job rule (idempotent per key, restartable; a
+  "complete" job ends only after a pass that found no work or one started a documented delay after the last relevant write) in all
+  three. `f347895`.
+- [x] T085 **m5** `CouchbaseScanWrites` waited up to 15 min per case: now `DefaultTimeout` 2 min with doubling delays 100 ms → 5 s;
+  only the V-CB11 burst passes `BurstTimeout` (15 min). `400a800`.
+- [x] T086 **m6** `An_expired_document_is_not_yielded` scanned once: it now polls the framework scan until the expired key leaves it
+  (bounded `PollAsync`), then asserts. `400a800`.
+- [x] T087 **N1** `actorId` = "a GM staff id (or a consumer-built system actor)", not "`system:…` of a job": analytics guide §3,
+  consumer guide §18.3, PCR platform line table (13) and §27 envelope (the framework builds no system actor other than the player:
+  account creation runs as system with `ActorId` = player). `936d848`.
+- [x] T088 **N2** `FeatureNotAvailableException` → `NotSupportedException`: the id-stream mapping moved to internal static
+  `CouchbaseDocumentStore.ScanIdsAsync`; `CouchbaseScanErrorMappingTests` feeds it a throwing stream — runs without a server. `400a800`.
+- [x] T089 **N3** dead pods' lock files: the sink rewrites its lock at start (write time = last start); a pass deletes
+  `.{game}-*.lock` of other instances last started before the horizon that open with `FileShare.None` (`DeleteOnClose`), after the
+  marker guard. Test `Retention_deletes_the_unheld_lock_files_of_instances_last_started_before_the_horizon` (dead → deleted; held,
+  recent, other game, own → kept). `40a16ec`.
+- [x] T090 **N4** `QueryStartupAndLimitTests`: `ScanHandler` also takes `Lazy<IMaintenanceScanStore>` → its own startup line. `82be51d`.
+- [x] T091 Verification at `51c5ca5`: Release `--no-incremental` 0 warnings / 0 errors; full suite **3 944**: in-memory 3 791 passed /
+  153 skipped / 0 failed, File the same (+8 tests over T071: 6 sink, 1 fields, 1 Couchbase mapping that runs without a server).
+  Couchbase EE 7.6.13 local node, `--parallel none`, classes `CouchbaseTouchTests`, `CouchbaseStoreConformanceTests`,
+  `CouchbaseKeyScanTests`, `CouchbaseScanErrorMappingTests`: 54 = 53 passed + 1 skipped (perf opt-in), 11 min 30 s (run at `82be51d`;
+  the later commits touch no Couchbase code). One earlier in-memory run had `AnalyticsFileHostTests.An_unwritable_analytics_directory_
+  never_fails_a_login_or_purchase_and_payments_arrive_after_the_fix` fail once (sweep delivered 0, expected 1; no retention in that
+  test); not reproduced in 4 class runs and 2 full runs — recorded as a load flake.
 
 ### VERIFY rows (for the draft)
 
@@ -345,7 +394,7 @@ T072 → T073.
 | KV range scan semantics on Couchbase differ from the docs read here (expired docs, empty-prefix range, unknown collection, permissions, server < 7.6) | Med | Contract does not depend on server order; gate rows V-CB11/V-CB12 check visibility and roles; old server → clear `NotSupportedException` |
 | Adding `operation`/`actorId` changes data-team ingestion and could duplicate keys of existing events | Med | Line-parity pin before the change (T002) and after (T032); `ledger`/`dev_command` drop their own keys; collision rule logs once per type; BC-3 in the release notes |
 | `Omit = Empty` drops a meaningful `false`/`""` for an event type that opts in | Low | Opt-in per type; framework types keep `Null`; rule documented; numbers kept |
-| Retention deletes files another deployment / game still needs (shared directory, prefix ambiguity) | Low | Only files older than the operator's retention; "one directory per deployment" in every retention doc; lock files never deleted |
+| Retention deletes files another deployment / game still needs (shared directory, prefix ambiguity) | Low | Only files older than the operator's retention; "one directory per deployment" in every retention doc; review r1 M1: another deployment's `.deployment` marker in the directory stops the pass (one Error); only unheld locks of instances last started before the horizon are deleted (N3) |
 | Non-durable Couchbase touch loses a renewal on failover | Low | Documented; callers renew periodically (Dead Gate daily); never a lock or commit point |
 | New abstract `TouchAsync` breaks game test decorators | Low | Listed as 025/BC-1 with the exact game file; one-line forward |
 | `AnalyticsEnvelope` positional change breaks custom sinks / tests compiled earlier | Low | Optional trailing parameters (source compatible for construction); BC-2 |
