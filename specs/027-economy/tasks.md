@@ -172,16 +172,24 @@ SampleGame, Gm, Platform.Web tests green in-memory and File.
 
 ## Phase 4 — IAP paths (FR-041..FR-044)
 
-- [ ] T040 Read-only resolver returning a retired resource → `INTERNAL` with `the retired resource '{id}'`
+- [x] T040 Read-only resolver returning a retired resource → `INTERNAL` with `the retired resource '{id}'`
   (`src/GameServer.Modules.Iap/IapGrantResolver.cs:128-160`). Done when: `tests/SampleGame.Tests/IapGrantResolverHandlerTests.cs` case,
   nothing committed, claim free. Effort S. Depends on T033.
-- [ ] T041 Parked entry with a retired grant (FR-042): check in `IapDeliverParkedHandler` after the unknown check
+  — `IapGrantResolver.Problem`: retired check right after the unknown one. `IapGrantResolverHandlerTests.InvalidAnswers` gains
+  "the retired resource 'relic'" (throws naming the resolver → `INTERNAL`, nothing committed, as the unknown-resource row).
+- [x] T041 Parked entry with a retired grant (FR-042): check in `IapDeliverParkedHandler` after the unknown check
   (`IapParkedHandlers.cs:48-53`); `IIapReporter.ParkedResourceRetired` with empty default body (`IIapReporter.cs`); Warning in
   `src/GameServer.Modules.Iap.Adapters/IapDiagnostics.cs` (FR-042 text). Done when: `tests/SampleGame.Tests/IapParkingHandlerTests.cs` —
   entry kept, reporter called once per run, other entries still delivered; un-retiring the resource then delivers it; a `CapturedLog` test
   of the Warning text. Effort S. Depends on T033.
-- [ ] T042 `iap.json` path with a retired grant in a hand-built catalog (FR-043): purchase parks (no `IapGrants.Apply` exception), delivery
+  — `IapDeliverParkedHandler` check after the unknown one; `IIapReporter.ParkedResourceRetired` (empty default body);
+  `IapReporter` Warning with the FR-042 text. Tests: `IapParkingHandlerTests` (kept, reported once per run, later entries delivered,
+  un-retired → delivered); `IapParkingHttpTests.An_entry_granting_a_resource_retired_after_parking_is_kept_and_warned` (two hosts on one
+  store, before/after config; exact Warning text, twice in two runs) instead of a `CapturedLog` unit test.
+- [x] T042 `iap.json` path with a retired grant in a hand-built catalog (FR-043): purchase parks (no `IapGrants.Apply` exception), delivery
   keeps it. Done when: handler test green; the 024 IAP goldens unchanged. Effort S. Depends on T041.
+  — No production change needed (`Fits` says false, so the purchase parks). `IapParkingHandlerTests.A_purchase_granting_a_retired_
+  resource_parks_and_delivery_keeps_it`. 024 IAP goldens green unchanged.
 
 Checkpoint 4: commit `feat(iap): retired resources in resolver output and parked purchases (027 T040-T042)`.
 

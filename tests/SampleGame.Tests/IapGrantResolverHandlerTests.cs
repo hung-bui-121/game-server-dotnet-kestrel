@@ -22,6 +22,7 @@ public sealed class IapGrantResolverHandlerTests
         new ResourceDefinition("gold", ResourceKind.Currency, 1_000_000, "Gold"),
         new ResourceDefinition("gem", ResourceKind.Currency, 1_000, "Gem"),
         new ResourceDefinition("sword", ResourceKind.Item, 10, "Sword"),
+        new ResourceDefinition("relic", ResourceKind.Item, 10, "Relic") { Retired = true },
     ]);
 
     private static readonly IapCatalog Catalog = new()
@@ -123,6 +124,9 @@ public sealed class IapGrantResolverHandlerTests
     {
         { "an empty grant list", [] },
         { "the unknown resource 'ruby'", [new IapGrant("ruby", 1)] },
+
+        // Slice 027 T040 (FR-041): a retired resource can never be granted, so the answer is invalid (INTERNAL, nothing committed).
+        { "the retired resource 'relic'", [new IapGrant("gem", 1), new IapGrant("relic", 1)] },
         { "quantity 0 of 'gem' (allowed 1..1000)", [new IapGrant("gem", 0)] },
         { "quantity -5 of 'gem' (allowed 1..1000)", [new IapGrant("gem", -5)] },
         { "quantity 11 of 'sword' (allowed 1..10)", [new IapGrant("gem", 1), new IapGrant("sword", 11)] },

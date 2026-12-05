@@ -319,6 +319,58 @@ public sealed class IapParkingHandlerTests
         context.Outbox.ShouldBeEmpty();
     }
 
+    /// <summary>Slice 027 T041 (FR-042, US4-4): a grant retired after parking keeps the entry, reported in every run.</summary>
+    [Fact]
+    public async Task An_entry_granting_a_retired_resource_is_kept_and_reported_and_delivered_once_un_retired()
+    {
+        var context = Deliver(gems: 0, swords: 0, new IapState { Parked = [Entry("old", ("voucher", 1)), Entry("ok", ("gem", 10))] });
+
+        var outcome = await new IapDeliverParkedHandler(WithVoucher(retired: true), _reporter).HandleAsync(new IapDeliverParkedCommand(), context);
+
+        outcome.Result!.Delivered.Select(d => d.ParkedId).ShouldBe(["ok"], "the retired entry does not block later ones");
+        outcome.Result.Remaining.ShouldBe(1);
+        context.Written<IapState>(IapAggregates.Iap)!.Parked.Select(p => p.Id).ShouldBe(["old"]);
+        _reporter.Lines.ShouldBe([$"retired_resource {Player} old voucher"]);
+
+        _reporter.Lines.Clear();
+        var again = Deliver(gems: 0, swords: 0, context.Written<IapState>(IapAggregates.Iap)!);
+        (await new IapDeliverParkedHandler(WithVoucher(retired: true), _reporter).HandleAsync(new IapDeliverParkedCommand(), again)).Result!.Delivered.ShouldBeEmpty();
+        _reporter.Lines.ShouldBe([$"retired_resource {Player} old voucher"], "reported again in the next run");
+
+        var unretired = Deliver(gems: 0, swords: 0, context.Written<IapState>(IapAggregates.Iap)!);
+        var delivered = await new IapDeliverParkedHandler(WithVoucher(retired: false), _reporter).HandleAsync(new IapDeliverParkedCommand(), unretired);
+        delivered.Result!.Delivered.Select(d => d.ParkedId).ShouldBe(["old"]);
+        unretired.Written<WalletState>(EconomyAggregates.Wallet)!.Balances["voucher"].ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Slice 027 T042 (FR-043): with a hand-built catalog that grants a retired resource (the config rule keeps it out of a validated
+    /// <c>iap.json</c>), the purchase parks like an over-cap one — never the "framework bug" exception of the grant — and delivery keeps it.
+    /// </summary>
+    [Fact]
+    public async Task A_purchase_granting_a_retired_resource_parks_and_delivery_keeps_it()
+    {
+        var resources = WithVoucher(retired: true);
+        var catalog = new IapCatalog
+        {
+            Products = new Dictionary<string, IReadOnlyList<IapGrant>>(StringComparer.Ordinal) { ["google:voucher_pack"] = [new IapGrant("voucher", 1)] },
+        };
+        var context = Purchase();
+
+        var outcome = await new IapPurchaseHandler(catalog, resources, _reporter).HandleAsync(Valid("voucher_pack", "t11"), context);
+
+        outcome.Error.ShouldBe(IapErrors.PurchaseParked);
+        outcome.Result!.Parked.ShouldBe([new IapGrant("voucher", 1)]);
+        context.PreviewCommit(outcome).Writes.Select(w => w.AggregateId).ShouldBe([IapAggregates.Iap]);
+        var parked = context.Written<IapState>(IapAggregates.Iap)!;
+        var delivery = Deliver(gems: 0, swords: 0, parked);
+        (await new IapDeliverParkedHandler(resources, _reporter).HandleAsync(new IapDeliverParkedCommand(), delivery)).Result!.Remaining.ShouldBe(1);
+        _reporter.Lines.ShouldBe([$"retired_resource {Player} {parked.Parked[0].Id} voucher"]);
+    }
+
+    private static ResourceCatalog WithVoucher(bool retired) =>
+        new([.. Resources.All, new ResourceDefinition("voucher", ResourceKind.Currency, 10, "Voucher") { Retired = retired }]);
+
     private static IapPurchaseCommand Valid(string productId, string reference) =>
         new(new VerifiedPurchase(true, "google", productId, reference, "GPA." + reference, null) { IsTest = true });
 
@@ -350,6 +402,8 @@ public sealed class IapParkingHandlerTests
             Lines.Add($"parking_full {playerId} {store} {productId} {transactionId}");
 
         public void ParkedResourceUnknown(string playerId, string parkedId, string resource) => Lines.Add($"unknown_resource {playerId} {parkedId} {resource}");
+
+        public void ParkedResourceRetired(string playerId, string parkedId, string resource) => Lines.Add($"retired_resource {playerId} {parkedId} {resource}");
 
         public void PurchaseNeverFits(string playerId, string store, string productId, string transactionId, string resource, long total, long maxQuantity) =>
             Lines.Add($"purchase_never_fits {playerId} {store} {productId} {transactionId} {resource} {total} {maxQuantity}");

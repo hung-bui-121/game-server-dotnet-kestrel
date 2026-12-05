@@ -52,6 +52,15 @@ public sealed class IapDeliverParkedHandler(ResourceCatalog resources, IIapRepor
                 continue;
             }
 
+            // Slice 027 FR-042: retired after the purchase was parked. Kept and reported in every run until support un-retires the
+            // resource (then it is delivered) or refunds and discards the entry.
+            if (entry.Grants.FirstOrDefault(g => resources.Find(g.Resource) is { Retired: true }) is { } retired)
+            {
+                _reporter.ParkedResourceRetired(context.Actor.PlayerId ?? string.Empty, entry.Id, retired.Resource);
+                kept.Add(entry);
+                continue;
+            }
+
             // Review r1 M1: a cap lowered after the purchase was parked. Kept (never discarded automatically) and reported in every run.
             if (IapGrantLimits.OverCap(entry.Grants, resources) is { } over)
             {

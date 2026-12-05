@@ -213,6 +213,48 @@ public sealed class IapParkingHttpTests : IAsyncLifetime
         warnings[0].Message.ShouldContain("it grants 5 'sword', more than its maxQuantity 4 now");
     }
 
+    /// <summary>
+    /// Slice 027 T041 (FR-042): a purchase parked before its resource was retired is kept by delivery with a Warning naming the entry, the
+    /// player and the resource, in every run.
+    /// </summary>
+    [Fact]
+    public async Task An_entry_granting_a_resource_retired_after_parking_is_kept_and_warned()
+    {
+        const string voucher = """{"id": "voucher", "kind": "item", "maxQuantity": 10, "displayName": "Voucher"}""";
+        using var before = new SeededConfig();
+        before.With("resources.json", Edited(before, "resources.json", json => json["resources"]!.AsArray().Add(JsonNode.Parse(voucher))));
+        before.With("iap.json", Edited(before, "iap.json", json => json["products"]!["google:voucher_5"] = JsonNode.Parse("""{"grants": [{"resource": "voucher", "quantity": 5}]}""")));
+        using var after = new SeededConfig();
+        after.With("resources.json", Edited(after, "resources.json", json =>
+        {
+            var row = JsonNode.Parse(voucher)!;
+            row["retired"] = true;
+            json["resources"]!.AsArray().Add(row);
+        }));
+        var clock = new FakeClock();
+        var store = new InMemoryDocumentStore(clock);
+        await using var parking = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = before.Path, store, clock);
+        await using var retired = await GameHttp.StartGameAsync(s => s[SeededConfig.ConfigPathKey] = after.Path, store, clock);
+        var (player, token) = await parking.NewPlayerAsync();
+        (await player.CheatAsync("voucher", 10)).Code.ShouldBe("OK");
+        var parked = IapWire.IapPurchaseResult.Parser.ParseFrom((await player.IapAsync("google", "voucher_5", "valid:retired-1")).Result).ParkedId;
+        var onRetired = player.On(retired, token);
+
+        for (var run = 1; run <= 2; run++)
+        {
+            var delivery = IapWire.IapDeliverParkedResult.Parser.ParseFrom((await DeliverAsync(onRetired, Guid.NewGuid().ToString())).Result);
+            delivery.Delivered.ShouldBeEmpty();
+            delivery.Remaining.ShouldBe(1);
+        }
+
+        var warnings = retired.LogEntries.Where(e => e.Message.StartsWith($"iap.deliver_parked kept parked purchase {parked}", StringComparison.Ordinal)).ToList();
+        warnings.Count.ShouldBe(2, "warned in every run");
+        warnings.ShouldAllBe(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+        warnings[0].Message.ShouldBe(
+            $"iap.deliver_parked kept parked purchase {parked} of player {player.PlayerId}: resource 'voucher' is retired in resources.json. " +
+            "Fix: support un-retires it to deliver, or refunds and discards it (GM iap.discard_parked) (PCR iap).");
+    }
+
     /// <summary>T013 (FR-005): the 21st purchase over a cap keeps today's rejection, commits nothing, logs an error and counts.</summary>
     [Fact]
     public async Task A_purchase_over_the_cap_with_a_full_parked_list_is_rejected_logged_and_counted()
