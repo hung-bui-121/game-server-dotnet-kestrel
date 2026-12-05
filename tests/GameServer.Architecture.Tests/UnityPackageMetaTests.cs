@@ -38,7 +38,7 @@ public sealed partial class UnityPackageMetaTests
     {
         var package = JsonNode.Parse(File.ReadAllText(Path.Combine(PackageRoot, "package.json")))!;
         package["name"]!.GetValue<string>().ShouldBe("com.gameserver.client");
-        package["version"]!.GetValue<string>().ShouldBe("0.7.0");
+        package["version"]!.GetValue<string>().ShouldBe("0.8.0");
         AsmdefName("Runtime/GameServer.Client.asmdef").ShouldBe("GameServer.Client");
         AsmdefName("Editor/GameServer.Client.Editor.asmdef").ShouldBe("GameServer.Client.Editor");
     }

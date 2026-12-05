@@ -37,7 +37,15 @@ public sealed class SdkPublicApiTests
         baseline.Except(current, StringComparer.Ordinal).Order(StringComparer.Ordinal);
 
     private static string[] Baseline() =>
-        File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "TestData", "sdk-public-api.txt")).Where(line => line.Length > 0).ToArray();
+        File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "TestData", "sdk-public-api.txt")).Where(line => line.Length > 0)
+            .Select(WithoutAssemblyVersion).ToArray();
+
+    /// <summary>
+    /// Generic interface names embed the SDK's assembly-qualified name (<c>Version=0.7.0.0</c>); a version bump changes no API, so
+    /// both sides compare with the version blanked.
+    /// </summary>
+    private static string WithoutAssemblyVersion(string line) =>
+        System.Text.RegularExpressions.Regex.Replace(line, @"Version=\d+\.\d+\.\d+\.\d+", "Version=*");
 
     /// <summary>The recording rule of T001: exported types (base type, sorted interfaces) and their declared public members.</summary>
     internal static IReadOnlyList<string> Snapshot(Assembly assembly)
@@ -55,6 +63,7 @@ public sealed class SdkPublicApiTests
             }
         }
 
+        lines = lines.Select(WithoutAssemblyVersion).ToList();
         lines.Sort(StringComparer.Ordinal);
         return lines;
     }

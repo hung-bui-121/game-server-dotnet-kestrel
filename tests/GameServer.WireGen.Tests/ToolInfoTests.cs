@@ -20,7 +20,7 @@ public sealed class ToolInfoTests
         tool.FrameworkVersion.ShouldBe(declared);
         tool.GrpcToolsVersion.ShouldBe("2.84.0");
         tool.ProtobufVersion.ShouldBe("3.36.2");
-        tool.FrameworkVersion.ShouldBe("0.7.0");
+        tool.FrameworkVersion.ShouldBe("0.8.0");
         File.Exists(Protoc.Locate(tool).Executable).ShouldBeTrue();
         Directory.Exists(Path.Combine(tool.GrpcToolsRoot, "build", "native", "include", "google", "protobuf")).ShouldBeTrue();
     }
