@@ -125,29 +125,47 @@ SampleGame, Gm, WireGen tests green in-memory and File.
 
 ## Phase 3 — Unledgered resources, clamped operations, retired resources (US1, US3, US4, FR-020..FR-035)
 
-- [ ] T030 `Ledger = false` skips the `ledger` event in `Apply` (`EconomyOperations.cs:141-142`, FR-020). Done when: tests in
+- [x] T030 `Ledger = false` skips the `ledger` event in `Apply` (`EconomyOperations.cs:141-142`, FR-020). Done when: tests in
   `tests/SampleGame.Tests/EconomyPlacementTests.cs` (or new `EconomyLedgerFlagTests.cs`) — grant / debit of an unledgered resource → no
   `ledger` outbox entry, the ledgered one beside it → one; an account-initializer grant of an unledgered resource → no entry
   (`CommandContextDouble` initializer double). Effort S. Depends on T021.
-- [ ] T031 `GrantUpTo`, `DebitUpTo`, `EconomyChange` (FR-021). Done when: new `tests/SampleGame.Tests/EconomyClampTests.cs` — partial,
+  — `Apply` and the clamped operations share one private `Write` (placement + `if (definition.Ledger)` ledger event).
+  `tests/SampleGame.Tests/EconomyLedgerFlagTests.cs`: grant/debit/hidden item of unledgered resources → only `gold` recorded; clamped
+  operations → none; `SampleAccountInitializer` on the initializer double with an unledgered `gold` → wallet written, outbox empty.
+- [x] T031 `GrantUpTo`, `DebitUpTo`, `EconomyChange` (FR-021). Done when: new `tests/SampleGame.Tests/EconomyClampTests.cs` — partial,
   full, zero-applied (no `Set`: `context.Written<WalletState>` null when nothing else wrote; no ledger entry), quantity 0 / negative →
   `INVALID_QUANTITY`, unknown → `UNKNOWN_ITEM`, `GrantUpTo` on retired → `RESOURCE_RETIRED`, `DebitUpTo` on retired works, `GrantUpTo` with
   the balance above a lowered cap → applied 0, `long.MaxValue` quantity → clamped without overflow; ledger record carries the applied delta
   and the balance after; a hidden resource is placed per FR-013. Effort M. Depends on T030, T033 (error code) — implement T033's code
   constant first.
-- [ ] T032 Debit never refused for `maxQuantity` (FR-024, BC-3): `Next` checks the cap for positive deltas only
+  — `EconomyOperations.GrantUpTo` / `DebitUpTo`, `EconomyChange` (in `EconomyModel.cs`; errors carry `Applied = 0` and the balance
+  before, 0 for an unknown resource). `tests/SampleGame.Tests/EconomyClampTests.cs` (14 cases: partial, full, 0 applied → no write and
+  no record, above a lowered cap, `long.MaxValue` both ways, ≤ 0, unknown, retired, hidden placement, ledger delta/balanceAfter).
+- [x] T032 Debit never refused for `maxQuantity` (FR-024, BC-3): `Next` checks the cap for positive deltas only
   (`EconomyOperations.cs:147-165`); `Fits` unchanged. Done when: test "balance 50, cap lowered to 10, `Debit 5` → 45; `Grant 1` →
   `QUANTITY_LIMIT_EXCEEDED`"; grep of `tests/` for debits asserting `QUANTITY_LIMIT_EXCEEDED` finds none left (list any changed test in this
   task). Effort S.
-- [ ] T033 Retired (FR-030..FR-034): `EconomyErrors.ResourceRetired` (11006) in `All`; `Apply` refuses positive deltas of a retired
+  — `Next` checks the cap for `delta > 0` only. `EconomyRetiredTests.A_balance_above_a_lowered_cap_can_be_debited_but_not_granted`
+  (50 → `Debit 5` → 45; `Grant 1` → `QUANTITY_LIMIT_EXCEEDED`; `Fits` false). Grep of `tests/`: no debit asserted
+  `QUANTITY_LIMIT_EXCEEDED` (the four hits are grants); no existing test changed.
+- [x] T033 Retired (FR-030..FR-034): `EconomyErrors.ResourceRetired` (11006) in `All`; `Apply` refuses positive deltas of a retired
   resource after the unknown check; `Fits` false; `cheat.grant` inherits it. Done when: tests — `Grant` retired → `RESOURCE_RETIRED`, nothing
   written; `Debit` retired → OK, key removed at 0; `Fits` with a retired grant → false; `cheat.grant` over HTTP (TestHost, Dev profile) →
   `RESOURCE_RETIRED`; `EconomyErrors.All` range test green; retired + hidden stays hidden after a debit (FR-034). Effort S.
-- [ ] T034 GM (FR-045, FR-046): `economy.resource_options` labels (`EconomyModule.cs:45-49`); `economy.adjust` behaviour follows from
+  — `ResourceRetired` (11006) in `All` (landed with T010); `Apply` refuses `delta > 0` of a retired resource after the unknown check;
+  `Fits` needs `Retired: false`. `tests/SampleGame.Tests/EconomyRetiredTests.cs`: grant refused / nothing written, debit to 0 removes
+  the key, `Fits`, retired + hidden stays hidden, the code's number/name/status, `cheat.grant old_key` over HTTP (in-memory + File)
+  → `RESOURCE_RETIRED` with no receipt. A retired row granted by the shared `iap.json` fails the start (seen while writing the test).
+- [x] T034 GM (FR-045, FR-046): `economy.resource_options` labels (`EconomyModule.cs:45-49`); `economy.adjust` behaviour follows from
   T030–T033. Done when: `tests/GameServer.Gm.Tests/GmOptionRoutesTests.cs` — labels `X`, `X (hidden)`, `X (retired)`, `X (hidden,
   retired)`, still sorted by id; `GmAdjustTests.cs` — positive delta on retired → `RESOURCE_RETIRED`, negative → balance down + audit
   before/after; unledgered resource → audit entry present, no ledger entry; adjust down from above a lowered cap → OK. GM OpenAPI
   snapshot unchanged. Effort S. Depends on T030, T032, T033.
+  — `EconomyModule.OptionLabel`. **Deviation (place):** the cases are in new `tests/GameServer.Gm.Tests/GmEconomyFlagsTests.cs` (own
+  `resources.json` with hidden / retired / capped rows) instead of `GmOptionRoutesTests` / `GmAdjustTests`, which keep the shared
+  config: labels sorted by id; `+1` retired → `RESOURCE_RETIRED`, no audit; `-4` retired → 0, audit before/after, ledger `-4`;
+  unledgered `stat` → audit, no ledger, not in the wallet section; `capped` 50 above cap 10 → `-5` OK, `+1` refused. GM OpenAPI
+  snapshot unchanged.
 
 Checkpoint 3: commit `feat(economy): ledger flag, GrantUpTo/DebitUpTo, retired resources, debit above a lowered cap (027 T030-T034)`;
 SampleGame, Gm, Platform.Web tests green in-memory and File.

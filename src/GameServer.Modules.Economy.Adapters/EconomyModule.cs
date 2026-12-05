@@ -45,12 +45,24 @@ public sealed class EconomyModule : IGameModule, IGmApiModule
         routes.MapDeclared(EconomyRoutes.ResourceOptions, (HttpContext http) => GmHttp.Json(new GmOptionList(
                 http.RequestServices.GetRequiredService<ResourceCatalog>().All
                     .OrderBy(r => r.Id, StringComparer.Ordinal)
-                    .Select(r => new GmOption(r.Id, r.DisplayName))
+                    .Select(r => new GmOption(r.Id, OptionLabel(r)))
                     .ToArray())))
             .Produces<GmOptionList>()
             .WithSummary("List the resources of the catalog a GM may adjust.")
             .AsGmEndpoint(EconomyPermissions.GmAccess);
     }
+
+    /// <summary>
+    /// The GM label of a resource (slice 027 FR-045): its display name, plus <c> (hidden)</c>, <c> (retired)</c> or
+    /// <c> (hidden, retired)</c>.
+    /// </summary>
+    internal static string OptionLabel(ResourceDefinition resource) => (resource.ClientVisible, resource.Retired) switch
+    {
+        (true, false) => resource.DisplayName,
+        (false, false) => $"{resource.DisplayName} (hidden)",
+        (true, true) => $"{resource.DisplayName} (retired)",
+        (false, true) => $"{resource.DisplayName} (hidden, retired)",
+    };
 
     public void ConfigureServices(IServiceCollection services, ModuleContext context)
     {

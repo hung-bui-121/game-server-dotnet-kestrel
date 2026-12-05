@@ -185,6 +185,18 @@ public static class EconomyAggregates
     }
 }
 
+/// <summary>
+/// Result of <see cref="EconomyOperations.GrantUpTo"/> / <see cref="EconomyOperations.DebitUpTo"/> (slice 027 FR-021): the business error
+/// (nothing written) or null, the amount actually applied (≥ 0) and the balance after the call (the balance before when nothing was
+/// applied; 0 for a resource missing from the catalog).
+/// </summary>
+public readonly record struct EconomyChange(ErrorCode? Error, long Applied, long BalanceAfter)
+{
+    public bool IsOk => Error is null;
+
+    internal static EconomyChange Refused(ErrorCode error, long balance) => new(error, 0, balance);
+}
+
 /// <summary>Why a resource changed (ECO-02): source type and optional external references.</summary>
 public sealed record LedgerSource(string SourceType, string? ExternalReference = null, string? OrderId = null);
 
