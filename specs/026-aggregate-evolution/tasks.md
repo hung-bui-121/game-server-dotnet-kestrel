@@ -431,6 +431,43 @@ Checkpoint 7: commit `docs: aggregate split, write-back, census and bulk upgrade
   green). V-CB24 alone: 1 094 715 reads over 2 passes (exit 3 wrote 180 documents, then exit 0), 7 read-only transaction attempts (the
   torn window hit 7 times, each read showed `[a,b]` / best 9), 0 defaults.
 
+## Review r2 (tech-lead, CONDITIONAL; fixed 2026-12-06)
+
+- [x] T096 **M1** the read-only re-read ran on every read of a player whose split state is the default (carry writes no entry for it),
+  until a command wrote the target; the release note's claim that `--upgrade-aggregates <source>` materializes it was false (the upgrader
+  skips such sources, the planner materializes only `FromSplit` targets).
+  — Fix commit. `AggregateReadSet.ReadAsync(store, now, token)` re-reads an uncarried pair only when the source's `updatedAtUtc` is within
+  `AggregateReadSet.TornWindow` (internal constant, 5 minutes: transaction expiration + 60 s lost-transaction cleanup + clock skew, XML doc
+  with the derivation) of `now`, or cannot be parsed / is absent (`AggregateDocumentSerializer.TryReadUpdatedAt`). `now` = `IClock.UtcNow`
+  from `PlayerSnapshotReader` (constructor gains `IClock`, 026/BC-5) and the runner's replay (the only callers of `ReadAsync`). The no-split
+  path returns before any of it (allocation-free). Tests `SplitTornReadTests.An_uncarried_default_is_read_again_only_when_its_source_was_written_within_the_torn_window`
+  (long ago 0, exactly the window ago 0, within 1, ahead of the clock 1, unparsable 1, absent 1); they fail with the window check removed.
+  V-CB24 reads on the wall clock (`SystemClock`), as production.
+- [x] T097 **M2** the re-read replaced a shared source but re-read only the uncarried targets: a carried target stored between the plain read
+  and the transaction loaded as its default at rev 0.
+  — Fix commit. Every requested target of each re-read source is read in the transaction (index loops, no LINQ). Test
+  `The_re_read_reads_every_requested_target_of_its_source_so_a_carried_target_stored_meanwhile_is_shown` (`stats` → `badges` uncarried,
+  `streak` carried; `split.targets_noop` stores `streak` and `split.stats` prunes its entry between the plain read and the transaction;
+  `streak` shows `{current 2, best 7}` rev 1); fails with the old target selection. Deviation: the interleave is a spy hook before the
+  transaction (`PlainReadSpy.BeforeNextTransaction`), not `InterleaveNextGetMany` — transactional reads never take an interleave, and the
+  transaction's first read has one key (the source), so it cannot be split.
+- [x] T098 **m1** cancellation, bound and failure mapping of the re-read.
+  — Fix commit. The body calls `cancellationToken.ThrowIfCancellationRequested()` first; bound 3 s (KV timeout 2.5 s); a
+  `TransactionFailedException` / `TransactionConflictExpiredException` is rethrown as a `TimeoutException` naming player, keys and bound,
+  the transaction's exception inside: never a transaction outcome (callers map those to `CONCURRENT_UPDATE`); the error middleware logs it
+  once (`Unhandled exception.`, `ExceptionMiddleware`) and answers `INTERNAL`, as a failed plain KV read. Plain reads throw the store's own
+  exception, which differs per store, so the shared type is the timeout. Tests `The_re_read_stops_on_the_request_s_cancellation`,
+  `A_failed_re_read_is_a_failed_read_not_a_transaction_outcome` (both transaction exceptions).
+- [x] T099 **m2** a read-only transaction consumed a queued test fault.
+  — Fix commit. `InMemoryDocumentStore.RunTransactionAsync` takes a fault only when the attempt staged a write; the File store runs on the
+  same in-memory index (no separate fault path). `StoreFaultInjector` doc says so. Test
+  `InMemoryDocumentStoreFaultTests.A_read_only_transaction_does_not_take_a_queued_fault`.
+- [x] T100 **m3** + docs, release notes, verification.
+  — Docs commit. Environments guide §6.2: a second signal does not force exit; the Kubernetes grace period must cover one transaction
+  expiration (+ host dispose). PCR platform §4 (torn window, every target, token / 3 s / failure mapping), consumer guide §20 (cost only in
+  the 5 minutes after a source write), release notes (feature bullet, BC-5, decisions, known limitation without the false bulk-upgrade
+  claim, commits, verification).
+
 ## Dependency summary
 
 025 merged → T001 → T002, T003 → T010 → T011, T012 → T020 → T021, T026 → T022, T023 → T024, T025 → T030 → T031 → T032, T033, T035 → T034 →
@@ -470,6 +507,6 @@ T040 → T041 → T042 → T050 → T051, T052, T053; T060 (after T001; parallel
 | `SplitFrom` removed before the census is clean → un-materialized split states read as default | Med | Removal rule (FR-067) in PCR and guide; census counts carries; bulk upgrade completes the split; release-notes "Known limitations" |
 | Bulk upgrade races live commands or an account purge | Med | CAS rounds, profile creation anchor + deletion-record skip (FR-064), tests T063, V-CB16 |
 | 025 scan API differs from the assumed name or is late | Low | Phase 6 isolated; T001 pins the merged API; nothing else depends on it |
-| Snapshot interleaving shows a target's default at rev 0 for one response (FG-031 class) | Low | Closed in review r1 M1 (T086): an uncarried pair is read again in a read-only transaction; PCR §4 |
+| Snapshot interleaving shows a target's default at rev 0 for one response (FG-031 class) | Low | Closed in review r1 M1 (T086): an uncarried pair is read again in a read-only transaction; bounded to the torn window and every target of the source (review r2, T096, T097); PCR §4 |
 | Metric rename breaks a dashboard | Low | BC-1 row; no use found in framework or game (research R7) |
 | Kit needs Platform internals (`AggregateReadSet`, `AggregateSplits`) | Low | Allow-list or public `[EditorBrowsable(Never)]` (024 precedent), decided in T050/T053 |

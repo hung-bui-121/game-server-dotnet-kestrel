@@ -147,12 +147,20 @@ danh sách, login, query của chính player và player khác, GM player view, `
 không vào context của handler). Lần ghi đầu của target là `SectionUpdate` bình thường, base rev 0 → 1; wire mapper, catalog, SDK
 không đổi, không có alias section. **Không reader nào thấy mặc định của target đã có dữ liệu** (026 review r1 M1): Couchbase cho
 thấy commit của một transaction từng document một, nên một lần đọc ngoài transaction có thể thấy source đã ghi lại không còn entry
-cho target trong khi target mà cùng commit insert vẫn chưa có. Khi target được hỏi chưa có document và source của nó ở version >
-`SourceSchemaVersion` (không vượt code) mà không mang entry cho nó, `AggregateReadSet` đọc lại cặp key đó trong một transaction chỉ
-đọc (transaction đọc thấy document staged của commit đã qua điểm commit): source trước, target sau. Chi phí: game không có split và
-mọi lần đọc không gặp trường hợp này không thêm gì; một player có target chưa lưu với state mặc định (source đã qua split, không có
-entry: player mới, hoặc state split là mặc định) trả thêm một transaction chỉ đọc (hai lần đọc tuần tự) mỗi lần đọc target đó, cho
-tới khi target được lưu. In-memory và File đọc nhiều key nguyên tử nên lần đọc lại chỉ xác nhận mặc định.
+cho target trong khi target mà cùng commit insert vẫn chưa có. Khi target được hỏi chưa có document, source của nó ở version >
+`SourceSchemaVersion` (không vượt code) mà không mang entry cho nó, **và** source được ghi trong vòng `TornWindow` = 5 phút trước giờ
+của reader (`updatedAtUtc` của source; không parse được hoặc thiếu thì coi như vừa ghi; review r2 M1), `AggregateReadSet` đọc lại
+source đó cùng **mọi** target được hỏi của nó (review r2 M2: entry của target đã carry có thể đã mất khỏi source mới hơn) trong một
+transaction chỉ đọc (transaction đọc thấy document staged của commit đã qua điểm commit): source trước, target sau. `TornWindow` là
+khoảng một commit có thể còn hiện dở: transaction expiration (`GameServer:Transactions:ExpirationSeconds`, 10 s) + cửa sổ dọn
+transaction mất của Couchbase (60 s) sau khi attempt hết hạn + lệch đồng hồ giữa các host; đủ cho expiration tới 60 s.
+Chi phí: game không có split và mọi lần đọc không gặp trường hợp này không thêm gì (đường không split không cấp phát thêm); một
+player có target chưa lưu với state mặc định (player mới, hoặc state split là mặc định) trả thêm một transaction chỉ đọc (hai lần
+đọc tuần tự) **chỉ** ở các lần đọc trong `TornWindow` sau một lần ghi source; sau đó mặc định được tin mà không cần transaction.
+Transaction đọc lại theo token của request (huỷ → dừng), giới hạn 3 s (gần KV timeout 2,5 s); lỗi hay hết hạn của nó là một lần đọc
+hỏng (review r2 m1): `TimeoutException` (lỗi của transaction bên trong), error middleware log một lần `Unhandled exception.` và trả
+`INTERNAL` như lần đọc KV hỏng; không bao giờ là `TransactionConflictExpiredException` / `TransactionFailedException` mà caller có
+thể hiểu nhầm thành xung đột của command. In-memory và File đọc nhiều key nguyên tử nên lần đọc lại chỉ xác nhận mặc định.
 
 ## 5. Ngân sách aggregate (semantic — DAT-09)
 

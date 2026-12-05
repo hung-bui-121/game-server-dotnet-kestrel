@@ -2994,8 +2994,10 @@ This example is compiled and run as written in `tests/SampleGame.Tests/GuideAggr
   store call; the section is a normal section and the first write of `guide` is a normal update (base rev 0 → 1). No client fallback,
   no copy in the source section. A read never shows the default of a `guide` that has data, even while a commit storing it becomes
   visible document by document on Couchbase: when `guide` is absent and `progress` (at v2) carries no entry for it, the read checks
-  the pair again in a read-only transaction. That check costs one extra read-only transaction per read of a player whose `guide` is
-  absent with its default state (new players, players who had nothing to move) until `guide` is stored; a game without a split pays
+  the pair again in a read-only transaction, but only while a commit can still be half visible: `progress` written less than 5 minutes
+  before the read (its `updatedAtUtc`; the transaction expiration + Couchbase's 60 s lost-transaction cleanup + clock skew). So a
+  player whose `guide` is absent with its default state (new players, players who had nothing to move) pays one extra read-only
+  transaction per read only in the 5 minutes after a write of `progress`; later reads trust the default. A game without a split pays
   nothing.
 - **Nothing is lost or read twice.** Once `progress` is written at v2 (it no longer holds `guideSeen`) while `guide` is still absent,
   the moved state is **carried** in the `progress` document (envelope field `splits`) until `guide` is stored; a command touching

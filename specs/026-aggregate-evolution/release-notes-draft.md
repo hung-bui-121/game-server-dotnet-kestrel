@@ -8,7 +8,7 @@ re-read against `deadgate-server` `ba381cc` (read-only, HEAD `ba381cc`).
 **Fixed:** FG-062 (a game splits an aggregate: `SplitFrom` builds a new aggregate's state from its source, the moved part is carried in the
 source document until the target is stored — never duplicated, never lost), FG-063 (the new section has its data from the first login at rev
 0 in every read path; no client fallback, no section alias), FG-030 (write-back of upgraded documents on touch, per-document upgrade counter,
-census of documents per `schemaVersion`, bulk upgrade host mode, accurate docs). **Breaking:** BC-1 to BC-4 (table below).
+census of documents per `schemaVersion`, bulk upgrade host mode, accurate docs). **Breaking:** BC-1 to BC-5 (table below).
 
 **Unchanged:** wire, catalog, sections and `SectionWriter`, error codes (no new code; new read-failure reason `split_failed` maps to
 `AGGREGATE_UNREADABLE`), receipts (no new field), GM API, Unity SDK and package, `--provision` and collections, every read and commit of a game
@@ -35,8 +35,11 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
   entry is the only copy of the part (review r1 m3; removal procedure in consumer guide §20).
 - Reads outside a transaction (snapshot, login, query, GM view, replay) never show a split target's default while the commit that inserted
   it is half visible (Couchbase makes a transaction's documents visible one by one): a source past `sourceSchemaVersion` without an entry
-  for an absent target is read again with its target inside a read-only transaction (review r1 M1). Cost: none without a split or when
-  nothing is uncarried; one read-only transaction per read of such a player until its target is stored.
+  for an absent target, written less than `TornWindow` (5 minutes) before the read, is read again with every requested target of it inside
+  a read-only transaction (review r1 M1, r2 M1, r2 M2). Cost: none without a split or when nothing is uncarried; for a player whose target
+  is absent with its default state, one read-only transaction per read only in the 5 minutes after a write of the source (its
+  `updatedAtUtc`; unparsable = re-read). The re-read honours the request's token, is bounded at 3 s, and fails as a failed read
+  (`TimeoutException` → `INTERNAL`), never as a transaction outcome (review r2 m1).
 
 ## Upgrade write-back, metrics, census, bulk upgrade (FG-030)
 
@@ -89,6 +92,7 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
 | 026/BC-2 | Write-back on touch (default on) | tests asserting no write on old-version documents; clients | extra rev, receipt `aggregates` entry, section update with same payload | expect it, or `WriteBackUpgrades=false` |
 | 026/BC-3 | `AggregateDocumentSerializer.Load` / `TryLoad` throw for an absent split target without its source | direct serializer callers (tests) | `InvalidOperationException` | read through host readers / kit |
 | 026/BC-4 | Optional fifth envelope field `splits` on a split source | raw `pa_*` readers | unknown field | ignore unknown envelope fields |
+| 026/BC-5 | `PlayerSnapshotReader` constructor takes an `IClock` (fourth parameter; review r2 M1) | code that constructs it directly (tests); DI resolution is unchanged | CS7036 | pass the host's clock (`IClock`), or resolve it from DI |
 
 ## Dead Gate (zh-pvp) upgrade items — after the `v0.8.1` tag
 
@@ -130,6 +134,8 @@ Commits on `026-aggregate-evolution` (from `improve-r3` @ `5d39850`; not pushed)
 | `c8a36ef` | T086 review r1 M1: consistent re-read of an uncarried split pair (`AggregateReadSet`, `IsUncarriedSplit`), replay through the read set |
 | `638b3ce` | T090–T092, T094 review r1 m3, m4, m5, nit: undeclared carry fails `split_failed`; no-split planner early exit and shared empties; `LoadCarry` not counted; write-back dropped `split_failed` |
 | `5f0dece` | T088, T089, T093 review r1 m1, m2, m6: pause rule checked at startup, exit codes 3–6 and SIGTERM, census pacer |
+| (r2 fix) | T096–T099 review r2 M1, M2, m1, m2: re-read bounded to the torn window, every requested target of a re-read source, token / 3 s / read failure, read-only transactions take no queued fault |
+| (r2 docs) | T100 review r2 m3 + docs: PCR §4, consumer guide §20, environments guide §6.2 signals, this draft |
 
 Deviations from the plan (no design change unless stated):
 
@@ -186,8 +192,15 @@ Deviations from the plan (no design change unless stated):
   with nothing written, 5 store failure, 6 interrupted (additive `HostExitCodes`); the census returns 0, 5 or 6.
 - Census rate default 1 000 documents/s (10 × the upgrade's 100: it only reads); the pause limit checked at startup is 30 s (half the 60 s
   documented after V-CB19, the rest for latency and conflict rounds).
-- An uncarried split pair is confirmed in a read-only transaction (10 s timeout) rather than by a second plain read (a second plain read
-  can tear the same way).
+- An uncarried split pair is confirmed in a read-only transaction (3 s bound, near the 2.5 s KV timeout; review r2 m1) rather than by a
+  second plain read (a second plain read can tear the same way).
+- The torn window (review r2 M1) is an internal constant, `AggregateReadSet.TornWindow` = 5 minutes (transaction expiration + 60 s
+  lost-transaction cleanup + clock skew; holds for `Transactions:ExpirationSeconds` up to 60 s), not an option: no operator needs to tune
+  it, and a wrong value would show defaults; reads compare it with the source's `updatedAtUtc` on the reader's `IClock`.
+- A failed or expired read-only re-read is a `TimeoutException` (the transaction exception inside) rather than the store's own read
+  exception: the local stores and Couchbase throw different read exceptions, and `TransactionFailedException` /
+  `TransactionConflictExpiredException` are command outcomes some callers map to `CONCURRENT_UPDATE` (review r2 m1). Both surface as
+  `INTERNAL` with one `Unhandled exception.` line from the error middleware, as a failed plain read does.
 - The bulk upgrade reads the profile (creation anchor) only when the aggregate has split targets; the census never reads it.
 
 ## VERIFY (T082; Couchbase EE 7.6.13 local node of the 0.8.0 gate)
@@ -218,7 +231,8 @@ and `CouchbaseAggregateMaintenanceTests`, the latter on its own scope because th
 - Removing `SplitFrom` before the census is clean loses un-materialized split states (configuration error; the census is the gate).
 - A source document plus its carried entries counts against the 64 KiB budget; run `--upgrade-aggregates <source>` early after a split.
 - In a game with a split, a read of a player whose source is past the split without an entry and whose target is absent (the target's
-  default) pays one read-only transaction per read until the target is stored (`--upgrade-aggregates <source>` materializes it); no cost
-  without a split or when nothing is uncarried (review r1 M1).
+  default) pays one read-only transaction per read during the 5 minutes after each write of the source (review r1 M1, r2 M1); later reads
+  trust the default. Nothing materializes a default target (the bulk upgrade skips such sources, a command stores a target only when it
+  changes it or its state came from the source); no cost without a split or when nothing is uncarried.
 - The SIGTERM path of the host modes is not unit-tested (signalling the test process is unsafe); Ctrl+C / cancellation is.
 - Section alias, chained splits, aggregate merge: not built.
