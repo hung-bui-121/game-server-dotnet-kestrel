@@ -1,7 +1,6 @@
 using System.Net;
 using GameServer.Platform.Couchbase.IntegrationTests.Infrastructure;
 using GameServer.Platform.Observability;
-using GameServer.Tests.Shared;
 using Shouldly;
 
 namespace GameServer.Platform.Couchbase.IntegrationTests;
@@ -89,11 +88,7 @@ public sealed class CouchbaseProvisioningTests(ProvisionedSampleScope scope)
     {
         ProvisionedSampleScope.RequireCouchbase();
         var user = await scope.DataOnlyUserAsync();
-        var settings = scope.HostSettings(user.Name, user.Password);
-        foreach (var (key, value) in StagingSecrets.Create())
-        {
-            settings[key] = value;
-        }
+        var settings = scope.StagingHostSettings(user.Name, user.Password);
 
         await using var factory = SampleHostFactory.Create("Beta", settings);
         var ready = await factory.CreateClient().GetAsync(ObservabilityModule.ReadyRoute);
@@ -117,13 +112,8 @@ public sealed class CouchbaseProvisioningTests(ProvisionedSampleScope scope)
         await scope.DropCollectionAsync(dropped);
         try
         {
-            var settings = scope.HostSettings(user.Name, user.Password);
-            foreach (var (key, value) in StagingSecrets.Create())
-            {
-                settings[key] = value;
-            }
-
-            var serve = await SampleHostProcess.RunAsync("Beta", settings, ["--urls", "http://127.0.0.1:0"], ServeExitTimeout);
+            var settings = scope.StagingHostSettings(user.Name, user.Password);
+            var serve =await SampleHostProcess.RunAsync("Beta", settings, ["--urls", "http://127.0.0.1:0"], ServeExitTimeout);
             serve.ExitCode.ShouldBe(1, serve.ToString());
             serve.Error.ShouldContain($"scope {scope.ScopeName} in bucket {IntegrationCluster.Bucket} is missing collections {dropped}.");
             serve.Error.ShouldContain("--provision");
@@ -180,7 +170,7 @@ public sealed class CouchbaseProvisioningTests(ProvisionedSampleScope scope)
         await scope.DropCollectionAsync(dropped);
         try
         {
-            var settings = scope.HostSettings(IntegrationCluster.AdminUser, IntegrationCluster.AdminPassword);
+            var settings = scope.ServingHostSettings(IntegrationCluster.AdminUser, IntegrationCluster.AdminPassword);
             settings["GameServer:Jobs:Enabled"] = "false";
             await using (var factory = SampleHostFactory.Create("Dev", settings))
             {
@@ -219,14 +209,11 @@ public sealed class CouchbaseProvisioningTests(ProvisionedSampleScope scope)
         var provision = await SampleHostProcess.RunAsync("Live", settings, ["--provision"]);
         provision.ExitCode.ShouldBe(0, provision.ToString());
 
-        settings["Couchbase:Username"] = user.Name;
-        settings["Couchbase:Password"] = user.Password;
-        foreach (var (key, value) in StagingSecrets.Create())
-        {
-            settings[key] = value;
-        }
+        var serving = scope.StagingHostSettings(user.Name, user.Password);
+        serving["Couchbase:ConnectionString"] = tls;
+        serving["Couchbase:TrustCertificatePath"] = Environment.GetEnvironmentVariable(TlsCaPathVariable);
 
-        await using var factory = SampleHostFactory.Create("Live", settings);
+        await using var factory = SampleHostFactory.Create("Live", serving);
         (await factory.CreateClient().GetAsync(ObservabilityModule.ReadyRoute)).StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 }

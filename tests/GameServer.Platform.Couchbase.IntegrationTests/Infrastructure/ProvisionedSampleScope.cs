@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using GameServer.Platform.Web.Security;
+using GameServer.Tests.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 using ScopeNotFoundException = Couchbase.Core.Exceptions.ScopeNotFoundException;
 
@@ -9,8 +12,17 @@ namespace GameServer.Platform.Couchbase.IntegrationTests.Infrastructure;
 /// the empty scope. Tests that change the scope restore it. The scope and the data-only user are removed at the end, also
 /// after a failure.
 /// </summary>
+/// <remarks>
+/// Every serving host on the scope shares its Data Protection key ring (<c>dataprotection/keyring</c>), whatever its flavor, so
+/// they all get the same master key (<see cref="ServingHostSettings"/>, <see cref="StagingHostSettings"/>), as the hosts of one
+/// deployment do. With a master key per host, the first host to write the ring decided which later hosts could decrypt it,
+/// and the outcome followed the random test order.
+/// </remarks>
 public sealed class ProvisionedSampleScope : IAsyncLifetime
 {
+    private const int MasterKeyBytes = 32;
+
+    private readonly string _masterKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(MasterKeyBytes));
     private CouchbaseConnection? _admin;
     private DataOnlyUser? _dataOnly;
 
@@ -37,6 +49,29 @@ public sealed class ProvisionedSampleScope : IAsyncLifetime
 
     /// <summary>Settings of a sample host on this scope.</summary>
     internal Dictionary<string, string?> HostSettings(string username, string password) => IntegrationCluster.HostSettings(GameId, username, password);
+
+    /// <summary><see cref="HostSettings"/> plus the scope's Data Protection master key: for any host that serves on this scope.</summary>
+    internal Dictionary<string, string?> ServingHostSettings(string username, string password)
+    {
+        var settings = HostSettings(username, password);
+        settings[DataProtectionSettings.SectionName + ":" + nameof(DataProtectionSettings.MasterKey)] = _masterKey;
+        return settings;
+    }
+
+    /// <summary>
+    /// <see cref="ServingHostSettings"/> plus fresh <see cref="StagingSecrets"/> for a Staging or Production host; the scope's master
+    /// key replaces the generated one.
+    /// </summary>
+    internal Dictionary<string, string?> StagingHostSettings(string username, string password)
+    {
+        var settings = ServingHostSettings(username, password);
+        foreach (var (key, value) in StagingSecrets.Create())
+        {
+            settings.TryAdd(key, value);
+        }
+
+        return settings;
+    }
 
     /// <summary><c>SampleHost --provision</c> on this scope (Beta flavor by default: no SSO, IAP, pepper or master key needed).</summary>
     internal Task<HostRun> ProvisionAsync(string username, string password, string flavor = "Beta") =>

@@ -70,3 +70,15 @@ Verification at `42c38f8` + docs: `--no-incremental` Release build 0 warnings / 
 (`GAMESERVER_TEST_STORE=File`), identical: Platform 1 082 (1 078 / 4 skipped), Platform.Web 1 236 (1 232 / 4), SampleGame 640 (633 / 7),
 Gm 353 (352 / 1), Observability 82 (82 / 0), Architecture 100 (90 / 10) — **3 493 tests, 3 467 passed, 26 skipped, 0 failed** each.
 Couchbase integration tests not run (orchestrator runs them at the end; new code touches no Couchbase path).
+
+**Couchbase flavor test isolation** (on `90d5617`, test-only). Symptom: `SampleHostFlavorTests` Dev/Beta answered 500 on the GM CSRF
+route (`Master key 'k1' is not configured`).
+- Cause: the flavor and provisioning tests share one scope and its one `dataprotection/keyring`. Each Staging host had its own random
+  master key and Dev hosts had none, so the host that wrote the first key decided who could decrypt it.
+- Why it looked random: xUnit 4.0.2 orders the tests by unique IDs, which hash the assembly path, so the same commit passes in one folder
+  and fails in a copy.
+- Fix: `ProvisionedSampleScope.ServingHostSettings` / `StagingHostSettings` give every serving host the scope's master key; provisioning
+  runs still get none.
+- Production is unaffected: the ring is per bucket + game, with one bucket per environment (DAT-01).
+- Follow-up (not built): a startup check that the active key decrypts with the configured master keys. Today a wrong master key passes
+  readiness (200) and every GM cookie or antiforgery call answers 500.

@@ -29,7 +29,7 @@ public sealed class SampleHostFlavorTests(ProvisionedSampleScope scope)
     public async Task Dev_is_ready_with_development_tools_on()
     {
         ProvisionedSampleScope.RequireCouchbase();
-        var settings = scope.HostSettings(IntegrationCluster.AdminUser, IntegrationCluster.AdminPassword);
+        var settings = scope.ServingHostSettings(IntegrationCluster.AdminUser, IntegrationCluster.AdminPassword);
 
         await using var factory = SampleHostFactory.Create("Dev", settings);
         var client = factory.CreateClient();
@@ -158,16 +158,7 @@ public sealed class SampleHostFlavorTests(ProvisionedSampleScope scope)
         Violations(run.Error).Length.ShouldBe(3, run.Error);
     }
 
-    private Dictionary<string, string?> StagingSettings(DataOnlyUser user)
-    {
-        var settings = scope.HostSettings(user.Name, user.Password);
-        foreach (var (key, value) in StagingSecrets.Create())
-        {
-            settings[key] = value;
-        }
-
-        return settings;
-    }
+    private Dictionary<string, string?> StagingSettings(DataOnlyUser user) => scope.StagingHostSettings(user.Name, user.Password);
 
     private static HttpRequestMessage Preflight(string origin)
     {
