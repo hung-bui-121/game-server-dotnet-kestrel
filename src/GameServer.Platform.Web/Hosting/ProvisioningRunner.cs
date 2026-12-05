@@ -23,26 +23,8 @@ internal static class ProvisioningRunner
     public static async Task<int> RunAsync(WebApplication app, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
         var services = app.Services;
-
-        // First (BC-9, research R8): provision mode never loads game config, so nothing below can read it from disk; checks that
-        // need it or a declared catalog get a warning, and GameConfigStatus stays NotLoaded.
-        services.GetRequiredService<GameConfigLoad>().Mode = GameConfigLoadMode.NotLoaded;
-        services.GetRequiredService<ConfigCatalogStore>().NotLoaded();
         var options = services.GetRequiredService<GameServerOptions>();
-        var errors = services.GetRequiredService<ModuleRegistry>().Validate(options, config: null).ToList();
-
-        // Declarations are checked even though nothing is mapped here (spec edge case --provision): duplicate names, templates, mappers.
-        errors.AddRange(services.GetRequiredService<WireCatalog>().Validate());
-
-        // The provisioning credential is a secret as well: refused from JSON files outside Development/Test (OPS-08).
-        DeploymentChecks.ValidateSecretSources(app.Configuration, options, errors);
-        var checks = GameServerApplicationExtensions.CheckAll(services, StartupCheckMode.Provision);
-        errors.AddRange(checks.Errors);
-        foreach (var warning in checks.Warnings)
-        {
-            await error.WriteLineAsync("warning: " + warning);
-        }
-
+        var errors = await ValidateAsync(app, error);
         var provisioner = services.GetService<IStoreProvisioner>();
         if (errors.Count == 0 && provisioner is null)
         {
@@ -85,6 +67,36 @@ internal static class ProvisioningRunner
         await output.WriteLineAsync(
             $"{Prefix}done: {report.Created} created, {report.Present} present" + (report.Unused > 0 ? $", {report.Unused} unused" : string.Empty));
         return HostExitCodes.Ok;
+    }
+
+    /// <summary>
+    /// The reduced validation of the store host modes (provision, slice 026 census and bulk upgrade): registry rules without game config,
+    /// declarations, secret sources and the <see cref="IStartupCheck"/>s; warnings are written to <paramref name="error"/>, errors returned.
+    /// </summary>
+    internal static async Task<List<string>> ValidateAsync(WebApplication app, TextWriter error)
+    {
+        var services = app.Services;
+
+        // First (BC-9, research R8): provision mode never loads game config, so nothing below can read it from disk; checks that
+        // need it or a declared catalog get a warning, and GameConfigStatus stays NotLoaded.
+        services.GetRequiredService<GameConfigLoad>().Mode = GameConfigLoadMode.NotLoaded;
+        services.GetRequiredService<ConfigCatalogStore>().NotLoaded();
+        var options = services.GetRequiredService<GameServerOptions>();
+        var errors = services.GetRequiredService<ModuleRegistry>().Validate(options, config: null).ToList();
+
+        // Declarations are checked even though nothing is mapped here (spec edge case --provision): duplicate names, templates, mappers.
+        errors.AddRange(services.GetRequiredService<WireCatalog>().Validate());
+
+        // The provisioning credential is a secret as well: refused from JSON files outside Development/Test (OPS-08).
+        DeploymentChecks.ValidateSecretSources(app.Configuration, options, errors);
+        var checks = GameServerApplicationExtensions.CheckAll(services, StartupCheckMode.Provision);
+        errors.AddRange(checks.Errors);
+        foreach (var warning in checks.Warnings)
+        {
+            await error.WriteLineAsync("warning: " + warning);
+        }
+
+        return errors;
     }
 
     private static int TimeoutSeconds(string? configured) =>

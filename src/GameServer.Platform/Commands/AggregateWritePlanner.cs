@@ -203,7 +203,8 @@ internal static class AggregateWritePlanner
 
     /// <summary>
     /// The per-document counters of a committed write (FR-045): size (as before), <c>aggregate_upgrade_writes_total{writer}</c> for a
-    /// document stored older than the code (<see cref="AggregateMetricLabels.WriteBack"/> for a write-back), and the split writes.
+    /// document stored older than the code (<see cref="AggregateMetricLabels.WriteBack"/> for a command's write-back; the bulk upgrade's
+    /// write-backs keep <see cref="AggregateMetricLabels.Bulk"/>), and the split writes.
     /// </summary>
     public static void Record(PlatformMetrics metrics, PlannedWrite write, string writer)
     {
@@ -214,7 +215,8 @@ internal static class AggregateWritePlanner
         metrics.AggregateWritten(descriptor.AggregateId, write.SizeBytes, write.SizeBytes >= descriptor.WarnBytes);
         if (before.Exists && before.StoredSchemaVersion < descriptor.SchemaVersion)
         {
-            metrics.AggregateUpgradeWritten(descriptor.AggregateId, write.WriteBack ? AggregateMetricLabels.WriteBack : writer);
+            var label = write.WriteBack && writer == AggregateMetricLabels.Command ? AggregateMetricLabels.WriteBack : writer;
+            metrics.AggregateUpgradeWritten(descriptor.AggregateId, label);
         }
 
         if (!before.Exists && before.FromSplit)

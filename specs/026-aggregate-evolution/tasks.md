@@ -81,7 +81,7 @@ Checkpoint 1: commit `feat(core): aggregate split declaration and presence (026 
 
 ## Phase 2 — Split-aware read (US1, US2; FR-010..FR-017, FR-030..FR-032)
 
-- [ ] T020 Serializer (FR-010, FR-011, FR-014, FR-015): `src/GameServer.Platform/Aggregates/AggregateDocumentSerializer.cs` — overloads with
+- [x] T020 Serializer (FR-010, FR-011, FR-014, FR-015): `src/GameServer.Platform/Aggregates/AggregateDocumentSerializer.cs` — overloads with
   `AggregateSplitInput?` (new small type in the same folder), `LoadedAggregate.FromSplit`, carried entries parsed from the envelope
   (`splits`, next to `:136-137`), the FR-011 algorithm (source upgraders to `SourceSchemaVersion` → `InitialState` → target upgraders),
   `AggregateReadFailureReason.SplitFailed` (`src/GameServer.Platform/Aggregates/AggregateReadFailure.cs:8-20`, `ReasonName` `split_failed`,
@@ -92,47 +92,62 @@ Checkpoint 1: commit `feat(core): aggregate split declaration and presence (026 
   null → default; throws → `split_failed` reported once (log line + `aggregate_read_failures_total{reason="split_failed"}`); source damaged →
   `split_failed`; source ahead → target `version_ahead` 503; compact target stores/reads its entry in compact form; guard throws for an absent
   target without input and does not throw for a present one or an unsplit aggregate. Effort L. Depends on T012.
-- [ ] T021 `AggregateReadSet` (FR-013): new internal `src/GameServer.Platform/Aggregates/AggregateReadSet.cs` — `Keys(descriptors, playerId)`
+  — 23f77f7. Serializer partial AggregateDocumentSerializerSplits.cs (ReadSplit per FR-011; SplitFailed/VersionAhead mapping; guard throws
+  MissingSource for an absent target without input); `splits` read/written after `state`. AggregateSplitReadTests 17 green.
+- [x] T021 `AggregateReadSet` (FR-013): new internal `src/GameServer.Platform/Aggregates/AggregateReadSet.cs` — `Keys(descriptors, playerId)`
   (requested keys in order, then hidden source keys not requested, deduplicated) and `Load` / `TryLoad` of the set (returns requested
   aggregates only, in request order). Done when: unit tests in `AggregateSplitReadTests` — a set without split targets yields exactly the
   requested keys (same order as today); a set with `badges` adds `stats` once at the end; requesting `stats` and `badges` adds nothing; the
   hidden source never appears in the result. Effort M. Depends on T020.
-- [ ] T022 `PlayerSnapshotReader` through `AggregateReadSet` (FR-013): every member (`src/GameServer.Platform/Aggregates/
+  — 23f77f7. AggregateReadSet.Create(splits, requested, playerId, probeTargetsOf) / ReadAsync(singleRead) / Load / TryLoad / DocumentOf;
+  keys = requested, hidden sources, probes.
+- [x] T022 `PlayerSnapshotReader` through `AggregateReadSet` (FR-013): every member (`src/GameServer.Platform/Aggregates/
   PlayerSnapshotReader.cs:19-117`), single reads included (`ReadOneAsync` / `ReadClientVisibleAsync` become one `GetManyAsync` of 1–2 keys).
   Done when: T002 pins green (no split → same keys); `PlayerSnapshotReaderTests` gains split cases (section list never contains the hidden
   source; `ReadClientVisibleAsync("badges")` of another player is split; unavailable list gets `badges` with `split_failed`). Effort M.
   Depends on T021.
-- [ ] T023 Other readers (FR-013): replay refresh (`src/GameServer.Platform/Commands/CommandRunner.cs:509-529`), account creation
+  — 23f77f7. Every PlayerSnapshotReader member through the read set; single-aggregate reads keep GetAsync for a 1-key set (snapshot read-key
+  golden green). SplitReadersTests.
+- [x] T023 Other readers (FR-013): replay refresh (`src/GameServer.Platform/Commands/CommandRunner.cs:509-529`), account creation
   (`AccountWriterCreation.cs:54`), `PlayerAggregateWriter` (`src/GameServer.Platform/Aggregates/PlayerAggregateWriter.cs:101`) through
   `AggregateReadSet`; `AccountWriter.cs:233` and `AccountPurgeWriter.cs:79` stay (profile only: FR-003 refuses `profile` as split target or
   source **[DEFAULT]**; T012's tests cover both lines). Done when: an initializer touching `badges` on a new account reads
   the default; `PlayerAggregateWriter.UpdateAsync("badges", …)` of an absent target starts from the split state. Effort M. Depends on T021.
-- [ ] T024 Architecture rule (FR-015): `tests/GameServer.Architecture.Tests/ArchitectureTests.cs` — calls to
+  — 23f77f7. Replay refresh, account creation (anchor + set keys), PlayerAggregateWriter through the read set; initializer test in
+  SplitReadersTests.
+- [x] T024 Architecture rule (FR-015): `tests/GameServer.Architecture.Tests/ArchitectureTests.cs` — calls to
   `AggregateDocumentSerializer.Load` / `TryLoad` in `src/` only from the allow-list (`AggregateReadSet`, `AccountWriter`, `AccountPurgeWriter`,
   the serializer), each with its reason. Done when: green; a planted call in another Platform file fails it (checked once, reverted). Effort S.
   Depends on T022, T023.
-- [ ] T025 Read paths end to end (US2, SC-002 first half; FR-030, FR-031): `tests/GameServer.Platform.Web.Tests/AggregateSplitHttpTests.cs`,
+  — 23f77f7. Deviation: own file tests/GameServer.Architecture.Tests/SplitReadPathTests.cs (regex over src/, allow-list with reasons); a
+  planted call failed it.
+- [x] T025 Read paths end to end (US2, SC-002 first half; FR-030, FR-031): `tests/GameServer.Platform.Web.Tests/AggregateSplitHttpTests.cs`,
   theory over in-memory and File, host with `SplitProbeModule`, a player whose `stats` document is stored at v2 (written raw through the
   store, `BrokenDocuments`-style helper): snapshot (all and `["badges"]`), login sections, the probe query reading `badges` (own and another
   player), GM player view (`GmPlayerEndpoints`) and the response of a command that only reads `badges` all show `badges` at rev 0 with the same
   payload bytes, `stats` without the moved part; a game host **without** splits returns the same bytes as before (T002 + existing
   `SnapshotTests`). Done when: green on both stores. Effort M. Depends on T022, T023.
-- [ ] T026 Split read metric (FR-017): `aggregate_split_reads_total{aggregateId}` in `src/GameServer.Platform/Diagnostics/PlatformMetrics.cs`
+  — 23f77f7. AggregateSplitHttpTests theory in-memory + File: snapshot (all, [badges]), login, query own/other, GM view, read-only command +
+  replay, first target write base 0 → 1; green. Unsplit bytes: T002 + existing snapshot tests green.
+- [x] T026 Split read metric (FR-017): `aggregate_split_reads_total{aggregateId}` in `src/GameServer.Platform/Diagnostics/PlatformMetrics.cs`
   (+1 per read whose state came from source or entry). Done when: asserted in `AggregateSplitReadTests` (default-from-absent-source does not
   count). Effort S. Depends on T020.
+  — 23f77f7. aggregate_split_reads_total{aggregateId} recorded by the serializer per split read (AggregateSplitReadTests).
 
 Checkpoint 2: commit `feat(platform): split-aware aggregate reads (026 phase 2)`; Platform, Platform.Web, Gm, SampleGame, Architecture tests
 green both stores.
 
 ## Phase 3 — Split-aware write and presence (US1, US3; FR-020..FR-025, FR-051, FR-052)
 
-- [ ] T030 Runner keys (FR-020): `CommandRunner.ExecuteTransactionAsync` (`:228-229`) — hidden source keys for loaded split targets, probe keys
+- [x] T030 Runner keys (FR-020): `CommandRunner.ExecuteTransactionAsync` (`:228-229`) — hidden source keys for loaded split targets, probe keys
   for split targets of touched sources, receipt key last; `RunAttemptAsync` (`:342-346`) loads the set through `AggregateReadSet` and keeps
   the probe results (exists / absent) outside `loaded`. Done when: `tests/GameServer.Platform.Tests/Commands/CommandRunnerSplitTests.cs` with
   `RecordingStore.ReadKeys` — `badges`-only command reads `[badges, stats, receipt]`; `stats`-only command reads `[stats, badges, streak,
   receipt]`; `stats`+`badges` reads `[stats, badges, streak, receipt]`; T002 + 024 command goldens unchanged; the receipt's `schemaVersions`
   lists only the declared set. Effort M. Depends on T023.
-- [ ] T031 Carry / prune / materialize (FR-021..FR-025): `AggregateDocumentSerializer.BuildDocument` (`:218-231`) optional `splits`;
+  — 23f77f7. CommandRunnerSplitTests keys theory: badges [badges, stats, receipt]; stats and stats+badges [stats, badges, streak, receipt];
+  read-only [split_note, badges, stats, receipt]; receipt schemaVersions = declared set only.
+- [x] T031 Carry / prune / materialize (FR-021..FR-025): `AggregateDocumentSerializer.BuildDocument` (`:218-231`) optional `splits`;
   runner commit loop (`CommandRunner.cs:366-383`, staging `:402-412`) applies FR-021 for a written source, the FR-024 failure when a needed
   carry cannot be built, FR-025 insert of a target whose "before" is its split state; counters `aggregate_split_writes_total{kind}`. Done when:
   `CommandRunnerSplitTests` — (1) source v2, `stats`-only command changes `stats` → stored v3 with `splits.badges` and `splits.streak` equal to
@@ -141,31 +156,43 @@ green both stores.
   `badges` pruned, `streak` kept; (4) `stats`+`badges` command on a pre-split source → `badges` written, `stats` carries only `streak`; (5)
   `InitialState` throwing + `stats` write → `AGGREGATE_UNREADABLE`, nothing written; (6) source + carries over `HardBytes` →
   `AGGREGATE_TOO_LARGE`, nothing written; (7) a source with no target needing an entry has no `splits` field. Effort L. Depends on T030.
-- [ ] T032 Non-probing writers (FR-024): `PlayerAggregateWriter` and `AccountWriter` / account creation pass the carried entries through
+  — 23f77f7. AggregateWritePlanner.Changes/Carry/Build; cases (1)-(7) in CommandRunnerSplitTests incl. kind=carried/materialized/pruned
+  counters; streak entry carries its code version (2).
+- [x] T032 Non-probing writers (FR-024): `PlayerAggregateWriter` and `AccountWriter` / account creation pass the carried entries through
   `BuildDocument` (keep existing, add for a pre-split source). Done when: a `PlayerAggregateWriter.UpdateAsync("stats", …)` on a v2 source
   stores v3 with both entries; on a v3 source with entries keeps them unchanged. Effort S. Depends on T031.
-- [ ] T033 Presence (FR-051, FR-052): `CommandContext` (`src/GameServer.Platform/Commands/CommandContext.cs`), `InitializerContext`,
+  — 23f77f7. PlayerAggregateWriter and account creation use the planner without probes (keep entries, add pre-split ones).
+  SplitWriterCarryTests (2).
+- [x] T033 Presence (FR-051, FR-052): `CommandContext` (`src/GameServer.Platform/Commands/CommandContext.cs`), `InitializerContext`,
   `IapSelfGrantContext` (`src/GameServer.Modules.Iap/IapSelfGrant.cs`, forward) implement `Presence`. Done when:
   `tests/GameServer.Platform.Tests/Commands/CommandContextPresenceTests.cs` — stored → (true, rev, false); absent unsplit → (false, 0, false);
   absent split with data → (false, 0, true); after `Set` unchanged answer; undeclared id and a hidden source id → DAT-11 message; IAP wrapper
   forwards (one test in `tests/SampleGame.Tests` or the IAP kit tests). Effort S. Depends on T030.
-- [ ] T034 Never duplicated, never lost (SC-002 second half): `tests/GameServer.Platform.Tests/Commands/AggregateSplitSequenceTests.cs` — for
+  — 23f77f7. CommandContextPresenceTests (stored/absent/split, Set unchanged, undeclared + hidden source DAT-11). IAP forward test moves to
+  phase 5 (needs the double's Presence).
+- [x] T034 Never duplicated, never lost (SC-002 second half): `tests/GameServer.Platform.Tests/Commands/AggregateSplitSequenceTests.cs` — for
   every sequence of length ≤ 4 over {`stats`-only change, `badges`-only change, `stats` no-op touch, `stats`+`badges` change,
   `PlayerAggregateWriter` on `stats`} starting from a v2 source (and from a v1 source), after each step the state read for `badges` / `streak`
   equals the model (split state until its first write, then the written state), no step loses a moved member and no read shows a moved member
   in `stats`; both stores. Done when: green; the generator enumerates all sequences (count recorded here). Effort M. Depends on T031, T032.
-- [ ] T035 Insert race (FR-025 edge): two concurrent first writes of `badges` (store fault injection / `DetachedTransaction`) → one commits, the
+  — 23f77f7. AggregateSplitSequenceTests: 780 sequences (5 steps, length 1..4) × source v1/v2 × in-memory/File, one player per sequence;
+  green (~20 s).
+- [x] T035 Insert race (FR-025 edge): two concurrent first writes of `badges` (store fault injection / `DetachedTransaction`) → one commits, the
   other re-runs its round and reads the stored target; no duplicate. Done when: green both stores. Effort S. Depends on T031.
+  — 23f77f7. CommandRunnerSplitTests.Two_first_writes_of_a_target_never_duplicate_it (in-memory + File): AfterRead commits a competing
+  insert, the round re-runs (BodyRuns 2), badges rev 2 with both items.
 
 Checkpoint 3: commit `feat(platform): split-aware commits, carried split state, presence (026 phase 3)`; full suite both stores.
 
 ## Phase 4 — Write-back and metrics (US4; FR-040..FR-045)
 
-- [ ] T040 Settings (FR-040): `AggregateSettings` in `src/GameServer.Platform/GameServerOptions.cs` (group next to `:64-104`, section
+- [x] T040 Settings (FR-040): `AggregateSettings` in `src/GameServer.Platform/GameServerOptions.cs` (group next to `:64-104`, section
   `GameServer:Aggregates`): `WriteBackUpgrades` (true), `Maintenance.PageSize` (500, 1..5000), `Maintenance.MaxDocumentsPerSecond` (100,
   1..10000) with range validation lines like `CommandSettings`. Done when: `tests/GameServer.Platform.Web.Tests/CommandSettingsStartupTests.cs`
   (or a new `AggregateSettingsStartupTests.cs`) covers defaults and each out-of-range line. Effort S.
-- [ ] T041 Runner write-back (FR-040, FR-041): after the business commit rules (`CommandRunner.cs:357-400` order), add write-back writes for
+  — 23f77f7. src/GameServer.Platform/AggregateSettings.cs (own file; GameServerOptions.Aggregates; Validate from ModuleRegistry.Validate).
+  AggregateSettingsStartupTests: defaults, binding, each out-of-range line.
+- [x] T041 Runner write-back (FR-040, FR-041): after the business commit rules (`CommandRunner.cs:357-400` order), add write-back writes for
   unchanged Touches that are old-version / carry-changing sources / split-state targets; drop on `HardBytes`; rebuild the receipt without
   write-backs when only they pass `ReceiptMaxBytes`; skip counter. Done when: `tests/GameServer.Platform.Tests/Commands/
   AggregateWriteBackTests.cs` — (1) v1 document of a v2 aggregate, no-op command → stored v2 rev+1, receipt `aggregates` and `updates` list it
@@ -174,50 +201,76 @@ Checkpoint 3: commit `feat(platform): split-aware commits, carried split state, 
   `reason=too_large`; (6) a receipt pushed over `ReceiptMaxBytes` only by write-back entries (tight `ReceiptMaxBytes` via `CommandSettings`) →
   write-backs dropped, answer and receipt bytes equal the setting-off run, counter `reason=receipt_limit`; (7) no-op touch of an absent split
   target → materialized; (8) current-version documents → no extra write (024 goldens green). Effort L. Depends on T031, T040.
-- [ ] T042 Metrics (FR-044, FR-045): rename in `PlatformMetrics.cs:55`, `:115-116` (`AggregateUpgradeRead`), new
+  — 23f77f7. AggregateWriteBackTests (1)-(8): receipt-limit case measures the limit from receipt_size_bytes of the setting-off run; receipt
+  bytes equal.
+- [x] T042 Metrics (FR-044, FR-045): rename in `PlatformMetrics.cs:55`, `:115-116` (`AggregateUpgradeRead`), new
   `aggregate_upgrade_writes_total{aggregateId, writer}` recorded by the runner (`command` / `write_back`), `PlayerAggregateWriter` /
   `AccountWriter` (`writer`), bulk (`bulk`, phase 6); `aggregate_upgrade_writes_skipped_total`. Update
   `tests/GameServer.Platform.Tests/Aggregates/AggregateBudgetAndUpgradeTests.cs:69`. Done when: tests assert each label value once per document
   (not per read); `tests/GameServer.Observability.Tests` no-player-label rule green; grep `aggregate_upgrades_total` in `src/`, `tests/`,
   `docs/`, `deploy/`, `tools/` returns only release notes / history. Effort S. Depends on T041.
+  — 23f77f7. Rename + aggregate_upgrade_writes_total{writer} (command/write_back/writer; AccountWriter profile + creation writes via
+  Record), split/skip counters. Old name left only in the PlatformMetrics description and docs/pcr (T070). AggregateBudgetAndUpgradeTests
+  collector scoped to its harness (parallel classes read old counters).
 
 Checkpoint 4: commit `feat(platform): upgrade write-back on touch and split metrics (026 phase 4)`; full suite both stores; golden pins green.
 
 ## Phase 5 — Test kit (US6; FR-070..FR-073)
 
-- [ ] T050 `CommandContextDouble.SeedDocument` + `Presence` (FR-070, FR-051): `src/GameServer.TestKit/CommandContextDouble.cs` (configure
+- [x] T050 `CommandContextDouble.SeedDocument` + `Presence` (FR-070, FR-051): `src/GameServer.TestKit/CommandContextDouble.cs` (configure
   phase like `Seed<TState>` `:271-292`; accepts the split source of a loaded target), loaded at freeze through `AggregateReadSet` /
   `AggregateSplits`; decide internals vs public `[EditorBrowsable(Never)]` (FR-073) and record it here. Done when:
   `tests/GameServer.Platform.Tests/TestKit/CommandContextDoubleSplitTests.cs` (or the existing kit test folder) — `Get` of an absent target with
   a seeded v2 source equals the host's state (T025 bytes); `SeedDocument` of a non-loaded, non-source aggregate throws with the declared list;
   read failures throw the host's exceptions; `Presence` answers per FR-051. Effort M. Depends on phase 4.
-- [ ] T051 Preview parity (FR-043, FR-071): `PreviewCommit` / `CheckCommit` / receipt measure include write-back, materialize and carry
+  — de7a1f1. Decision FR-073: internals, allow-listed (no public [EditorBrowsable(Never)] API). New partial
+  src/GameServer.TestKit/CommandContextDoubleDocuments.cs: SeedDocument(id, schemaVersion, state, rev = 1, splits = null) for Touches ∪
+  Reads, their split sources and the targets of Touches sources (probes); WithAggregateSettings; Presence. Loading through AggregateReadSet
+  replaces the double's own Missing/Existing. CommandContextDoubleSplitTests (Platform.Web.Tests) 5 green. The IAP Presence forward test
+  (T033) is IapSelfGrantingHandlerTests.The_resolver_context_forwards_presence.
+- [x] T051 Preview parity (FR-043, FR-071): `PreviewCommit` / `CheckCommit` / receipt measure include write-back, materialize and carry
   writes; `ReceiptParityTests` gains a split case (`stats`-only change on a v2 source) and a write-back case: 0 bytes difference host vs
   double. Effort M. Depends on T050.
-- [ ] T052 `AggregateEvolutionCheck.Split` (FR-072): new `src/GameServer.TestKit/AggregateEvolutionCheck.cs` + `SplitPreview`. Done when:
+  — de7a1f1. Preview plans Changes + WithWriteBacks (receipt-limit drop measured with the runner's builder; without the encoder no receipt
+  drop); write-backs appear in CommitPreview.Writes; account creation preview uses Changes without probes. ReceiptParityTests split theory
+  (split.stats carry, split.stats_noop write-back, split.targets_noop materialize): receipt and document bytes equal.
+- [x] T052 `AggregateEvolutionCheck.Split` (FR-072): new `src/GameServer.TestKit/AggregateEvolutionCheck.cs` + `SplitPreview`. Done when:
   tests — `SplitProbe` v2 state → `Source` without `badges` / `streak`, `Targets["badges"]`, `Targets["streak"]` (upgraded to v2); a v1 input
   is upgraded first; an invalid declaration throws with the FR-003 line; a recipe test asserts every member of the input lands once (the
   pattern the guide shows). Effort S. Depends on T050.
-- [ ] T053 Kit architecture (FR-073): `tests/GameServer.Architecture.Tests/TestKitArchitectureTests.cs` allow-lists (`AllowedInternalTypes`
+  — de7a1f1. src/GameServer.TestKit/AggregateEvolutionCheck.cs + SplitPreview; ModuleRegistry.SplitErrors() (internal) gives the FR-003/004
+  lines. AggregateEvolutionCheckTests 4 green incl. the lands-once recipe.
+- [x] T053 Kit architecture (FR-073): `tests/GameServer.Architecture.Tests/TestKitArchitectureTests.cs` allow-lists (`AllowedInternalTypes`
   `:30`, `AllowedInternalMembers` `:73`) updated for what T050 uses, or unchanged if the types are public. Done when: green; recorded. Effort S.
   Depends on T050.
+  — de7a1f1. AllowedInternalTypes += AggregateReadSet, AggregateSplits, AggregateWriteInput, AggregateWritePlanner, PlannedWrite,
+  SkippedWriteBack (CarriedSplit since 23f77f7); members += ModuleRegistry::get_Splits, ::SplitErrors. SplitReadPathTests allow-list +=
+  AggregateEvolutionCheck.cs.
 
 Checkpoint 5: commit `feat(testkit): seed stored documents, presence, split preview (026 phase 5)`; Platform, Architecture, SampleGame
 tests green.
 
 ## Phase 6 — Census and bulk upgrade host modes (US5; FR-060..FR-067) — needs the merged 025 scan
 
-- [ ] T060 Command line (FR-060): `src/GameServer.Platform.Web/Hosting/GameServerCommandLine.cs` — `HostMode.AggregateCensus`,
+- [x] T060 Command line (FR-060): `src/GameServer.Platform.Web/Hosting/GameServerCommandLine.cs` — `HostMode.AggregateCensus`,
   `HostMode.UpgradeAggregates`, switches `--aggregate-census [ids]` / `--upgrade-aggregates <ids>`, refusal lines (misspelled, repeated,
   combined, missing ids for upgrade) in the existing format; the host run path (`RunGameServerAsync(mode)`) dispatches like `Provision`.
   Done when: `tests/GameServer.Platform.Web.Tests/GameServerCommandLineTests.cs` covers parsing, every refusal, ids split on `,`, unknown id →
   one line exit 1. Effort M. Depends on T001.
-- [ ] T061 Census (FR-061): new `src/GameServer.Platform/Aggregates/Maintenance/AggregateCensus.cs` (scan pages via the 025 API, one
+  — Done (phase 6 commit). `GameServerCommandLineAggregates.cs` (partial record): switches, ids via `GameServerCommandLine:AggregateIds`,
+  refusals `[aggregates] …` citing environments guide §6.2; dispatch through `RunInterruptibleAsync` (Ctrl+C shared with provision). Tests
+  in `GameServerCommandLineAggregateTests.cs` (partial `GameServerCommandLineTests`, kept out of the 560-line file).
+- [x] T061 Census (FR-061): new `src/GameServer.Platform/Aggregates/Maintenance/AggregateCensus.cs` (scan pages via the 025 API, one
   `GetManyAsync` per page, envelope-only parse incl. `splits` keys, unreadable count) + host wiring and the FR-061 line. Done when:
   `tests/GameServer.Platform.Web.Tests/AggregateMaintenanceHostTests.cs` theory in-memory + File: seeded mix (v1, v2, v3, v3 with entries,
   damaged) → exact counts on the printed lines; no write (store write counter 0); no endpoint mapped; exit 0. Effort M. Depends on T060,
   phase 3.
-- [ ] T062 Bulk upgrade (FR-062..FR-065): new `src/GameServer.Platform/Aggregates/Maintenance/AggregateUpgrader.cs` — per-document
+  — Done. `AggregateDocumentPages` (one streamed scan pass, PageSize keys per `GetManyAsync`, null skipped) + `AggregateCensus` +
+  `AggregateMaintenanceRunner` (provision validation extracted to `ProvisioningRunner.ValidateAsync`, store configured via extracted
+  `GameServerApplicationExtensions.ConfigureStore`, then `IStoreInitializer`). Envelope parse: new
+  `AggregateDocumentSerializer.TryReadEnvelope`. Empty list prints `none`; a trailing line states the snapshot/removal-gate rule. Host tests
+  run the mode as a second app on the running host's store.
+- [x] T062 Bulk upgrade (FR-062..FR-065): new `src/GameServer.Platform/Aggregates/Maintenance/AggregateUpgrader.cs` — per-document
   transaction through `AggregateReadSet`, materialize absent targets, write the source at code version without `splits`, profile creation
   anchor + `account_deletions` skip (FR-064), conflict rounds, rate limit (`IClock`-based pacing testable with a fake clock), counters
   `writer="bulk"` / `kind="materialized"`, FR-065 line and exit code. Done when: `AggregateMaintenanceHostTests` — after the run the census
@@ -225,9 +278,17 @@ tests green.
   writes nothing, exit 0; a damaged document → `unreadable 1`, exit 1; a player with a deletion record → `skipped`, nothing materialized; an
   injected CAS conflict on one document is retried; on a target id the "absent targets come from the source" line is printed. Effort L.
   Depends on T061.
-- [ ] T063 Live-traffic and purge races (FR-064): host test running a command for the same player between the bulk transaction's read and
+  — Done. `AggregateUpgrader` + `AggregateUpgradePacer` + `AggregateUpgradeResult`. Per document: `AggregateReadSet` [doc, targets] +
+  deletion record (+ profile when it is a source), plan = `WithWriteBacks(changes: [], receiptFits: true)`, profile rewritten unchanged only
+  when a target is inserted. Decisions: ahead-of-code counts `unreadable`; a write-back dropped as too_large counts `skipped`; profile
+  missing blocks only inserts. `Record` labels write-backs `write_back` only for writer=command, so bulk ones stay `bulk`. Final line
+  `complete` only when a pass wrote nothing (and was clean). Unit tests `AggregateUpgraderTests` (Platform.Tests, both stores) + host tests.
+- [x] T063 Live-traffic and purge races (FR-064): host test running a command for the same player between the bulk transaction's read and
   commit (store fault injection) → one of them re-runs, final state equals the model; a purge started during the run → no target document left
   for the purged player. Done when: green both stores. Effort M. Depends on T062.
+  — Done in `AggregateUpgraderTests` (both stores): a `split.stats` command commits during the bulk transaction's delayed commit → the
+  document re-runs and stores the command's xp, targets from its carried entries; a purge `BeginAsync` during it conflicts on the profile
+  rewrite → re-run sees the deletion record → `skipped 1`, no target stored.
 
 Checkpoint 6: commit `feat(hosting): aggregate census and bulk upgrade host modes (026 phase 6)`; Platform.Web, Architecture tests green.
 

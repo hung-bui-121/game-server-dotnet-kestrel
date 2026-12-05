@@ -360,6 +360,17 @@ public static class GameServerApplicationExtensions
         }
     }
 
+    /// <summary>Tells the store the registry's collections and their rules (serve mode, and the slice 026 maintenance modes).</summary>
+    internal static void ConfigureStore(IServiceProvider services, ModuleRegistry registry)
+    {
+        var store = services.GetRequiredService<ITransactionalDocumentStore>();
+        (store as ICollectionAwareStore)?.UseCollections(registry.KnownCollections());
+        var transactionOnly = registry.TransactionOnlyCollections();
+        (store as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);
+        (services.GetService<IKeyValueStore>() as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);
+        (services.GetService<IMaintenanceQueryStore>() as IStateFormatAwareStore)?.UseAggregateStates(registry.AggregateStates());
+    }
+
     private static void ValidateServices(IServiceProvider services, GameServerOptions options, ModuleRegistry registry, List<string> errors)
     {
         var store = services.GetService<ITransactionalDocumentStore>();
@@ -377,11 +388,7 @@ public static class GameServerApplicationExtensions
                     "Fix: set GameServer:Store=Couchbase and the Couchbase settings; the InMemory and File stores are for Development/Test only (FR-007).");
             }
 
-            (store as ICollectionAwareStore)?.UseCollections(registry.KnownCollections());
-            var transactionOnly = registry.TransactionOnlyCollections();
-            (store as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);
-            (services.GetService<IKeyValueStore>() as ITransactionOnlyAwareStore)?.UseTransactionOnlyCollections(transactionOnly);
-            (services.GetService<IMaintenanceQueryStore>() as IStateFormatAwareStore)?.UseAggregateStates(registry.AggregateStates());
+            ConfigureStore(services, registry);
         }
 
         if (!options.AllowsDevelopmentTools && services.GetService<TestAuthenticationMarker>() is not null)

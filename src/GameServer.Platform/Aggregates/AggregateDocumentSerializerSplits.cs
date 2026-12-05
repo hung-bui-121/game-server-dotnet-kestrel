@@ -155,6 +155,34 @@ public sealed partial class AggregateDocumentSerializer
             "Fix: read player aggregates through PlayerSnapshotReader, the command runner or the test kit, or pass the AggregateSplitInput (slice 026 FR-015).");
 
     /// <summary>
+    /// The envelope of a stored document, without reading its state (slice 026 census and bulk upgrade, FR-061): <c>schemaVersion</c> (1 when
+    /// absent, as the loader) and the targets of its carried entries. False for what the loader reports <c>unreadable</c> before any upgrader
+    /// runs: a version that is not a number, a <c>state</c> that is not an object, a damaged <c>splits</c> field.
+    /// </summary>
+    internal static bool TryReadEnvelope(JsonObject content, out int schemaVersion, out IReadOnlyCollection<string> carriedTargets)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        schemaVersion = 0;
+        carriedTargets = [];
+        try
+        {
+            schemaVersion = JsonNumbers.ToInt32(content["schemaVersion"]) ?? 1;
+        }
+        catch (Exception ex) when (IsDamage(ex))
+        {
+            return false;
+        }
+
+        if (content["state"] is not JsonObject || !TryReadCarried(content[SplitsField], out var carried))
+        {
+            return false;
+        }
+
+        carriedTargets = [.. carried.Keys];
+        return true;
+    }
+
+    /// <summary>
     /// The entries of a <c>splits</c> field: absent or null → none; an object of <c>{schemaVersion ≥ 1, state: object}</c> per target →
     /// those; anything else → false (damage).
     /// </summary>

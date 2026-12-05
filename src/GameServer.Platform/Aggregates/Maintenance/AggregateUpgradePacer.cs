@@ -1,0 +1,59 @@
+using GameServer.Time;
+
+namespace GameServer.Platform.Aggregates.Maintenance;
+
+/// <summary>
+/// Keeps the bulk upgrade at or below <c>GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond</c> (slice 026 FR-064): document n of a run
+/// starts no earlier than <c>start + n / rate</c> on <see cref="IClock"/>. After a stall (a slow store) the schedule restarts from now, so
+/// the documents the stall delayed are not sent in a burst above the rate.
+/// </summary>
+internal sealed class AggregateUpgradePacer
+{
+    /// <summary>A run behind its schedule by more than this restarts the schedule.</summary>
+    private static readonly TimeSpan MaxLag = TimeSpan.FromSeconds(1);
+
+    private readonly IClock _clock;
+    private readonly int _perSecond;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private DateTimeOffset _start;
+    private long _started = -1;
+
+    /// <param name="clock">The host clock.</param>
+    /// <param name="perSecond">Documents per second, at least 1.</param>
+    /// <param name="delay">Waits the given time (<c>Task.Delay</c> in the host; a test advances its fake clock).</param>
+    public AggregateUpgradePacer(IClock clock, int perSecond, Func<TimeSpan, CancellationToken, Task> delay)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        ArgumentOutOfRangeException.ThrowIfLessThan(perSecond, 1);
+        ArgumentNullException.ThrowIfNull(delay);
+        _clock = clock;
+        _perSecond = perSecond;
+        _delay = delay;
+    }
+
+    /// <summary>Waits until the next document may start.</summary>
+    public async Task WaitAsync(CancellationToken cancellationToken)
+    {
+        var now = _clock.UtcNow;
+        if (_started < 0)
+        {
+            _start = now;
+            _started = 0;
+        }
+
+        var due = _start + TimeSpan.FromTicks(_started * TimeSpan.TicksPerSecond / _perSecond);
+        if (now - due > MaxLag)
+        {
+            _start = now;
+            _started = 0;
+            due = now;
+        }
+
+        if (due > now)
+        {
+            await _delay(due - now, cancellationToken);
+        }
+
+        _started++;
+    }
+}

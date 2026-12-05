@@ -19,7 +19,8 @@ public static class GameServerRunExtensions
     /// <see cref="GameServerApplicationExtensions.UseGameServer"/> then <c>RunAsync</c>; a <see cref="GameServerStartupException"/>
     /// from validation or from a hosted service's start prints the violations on stderr and returns 1. Provision: see
     /// contracts/operations-cli.md §2. ExportWireContract: see <see cref="ExportAsync"/>. CheckConfig: see <see cref="ConfigCheckRunner"/>
-    /// (slice 021, exit 0/1). Never calls <c>Environment.Exit</c>
+    /// (slice 021, exit 0/1). AggregateCensus and UpgradeAggregates: see <see cref="AggregateMaintenanceRunner"/> (slice 026, exit 0/1). Never
+    /// calls <c>Environment.Exit</c>
     /// (WebApplicationFactory runs the same entry point).
     /// </summary>
     public static Task<int> RunGameServerAsync(this WebApplication app, HostMode mode)
@@ -27,7 +28,9 @@ public static class GameServerRunExtensions
         ArgumentNullException.ThrowIfNull(app);
         return mode switch
         {
-            HostMode.Provision => ProvisionAsync(app),
+            HostMode.Provision => RunInterruptibleAsync(app, token => ProvisioningRunner.RunAsync(app, Console.Out, Console.Error, token)),
+            HostMode.AggregateCensus or HostMode.UpgradeAggregates =>
+                RunInterruptibleAsync(app, token => AggregateMaintenanceRunner.RunAsync(app, mode, Console.Out, Console.Error, token)),
             HostMode.ExportWireContract => ExportAsync(app, Console.Out, Console.Error),
             HostMode.CheckConfig => ConfigCheckRunner.RunAsync(app, Console.Out, Console.Error),
             _ => ServeAsync(app, Console.Error),
@@ -167,7 +170,8 @@ public static class GameServerRunExtensions
         _ => null,
     };
 
-    private static async Task<int> ProvisionAsync(WebApplication app)
+    /// <summary>Runs a store mode with Ctrl+C as its cancellation (the run reports the interruption) and disposes the app.</summary>
+    private static async Task<int> RunInterruptibleAsync(WebApplication app, Func<CancellationToken, Task<int>> run)
     {
         using var interrupt = new CancellationTokenSource();
         void OnCancel(object? sender, ConsoleCancelEventArgs e)
@@ -179,7 +183,7 @@ public static class GameServerRunExtensions
         Console.CancelKeyPress += OnCancel;
         try
         {
-            return await ProvisioningRunner.RunAsync(app, Console.Out, Console.Error, interrupt.Token);
+            return await run(interrupt.Token);
         }
         finally
         {
