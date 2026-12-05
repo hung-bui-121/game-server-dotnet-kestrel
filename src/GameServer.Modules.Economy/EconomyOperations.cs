@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using GameServer.Analytics;
@@ -48,6 +49,7 @@ public static class EconomyOperations
     /// <c>INVALID_QUANTITY</c>; unknown resource → <c>UNKNOWN_ITEM</c>; retired → <c>RESOURCE_RETIRED</c>. A non-zero amount is written
     /// exactly like <see cref="Grant"/> of that amount.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The stored balance is negative (only after a hand edit; 027 review r1 m3).</exception>
     public static EconomyChange GrantUpTo(ICommandContext context, ResourceCatalog catalog, string resource, long quantity, LedgerSource source)
     {
         ArgumentNullException.ThrowIfNull(catalog);
@@ -61,15 +63,15 @@ public static class EconomyOperations
             return EconomyChange.Refused(EconomyErrors.UnknownItem, 0);
         }
 
-        var balance = Balance(context, catalog, resource);
+        var balance = ClampBase(context, catalog, resource);
         if (definition.Retired)
         {
             return EconomyChange.Refused(EconomyErrors.ResourceRetired, balance);
         }
 
-        // No overflow: balance + applied ≤ maxQuantity.
-        var applied = balance >= definition.MaxQuantity ? 0 : Math.Min(quantity, definition.MaxQuantity - balance);
-        return Change(context, catalog, definition, applied, balance + applied, source);
+        // 0 ≤ balance, so balance + applied ≤ maxQuantity; checked all the same.
+        var applied = balance >= definition.MaxQuantity ? 0 : Math.Min(quantity, checked(definition.MaxQuantity - balance));
+        return Change(context, catalog, definition, applied, checked(balance + applied), source);
     }
 
     /// <summary>
@@ -78,6 +80,7 @@ public static class EconomyOperations
     /// unknown resource → <c>UNKNOWN_ITEM</c>. Works on a retired resource. A non-zero amount is written exactly like <see cref="Debit"/>
     /// of that amount.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The stored balance is negative (only after a hand edit; 027 review r1 m3).</exception>
     public static EconomyChange DebitUpTo(ICommandContext context, ResourceCatalog catalog, string resource, long quantity, LedgerSource source)
     {
         ArgumentNullException.ThrowIfNull(catalog);
@@ -91,9 +94,23 @@ public static class EconomyOperations
             return EconomyChange.Refused(EconomyErrors.UnknownItem, 0);
         }
 
-        var balance = Balance(context, catalog, resource);
+        var balance = ClampBase(context, catalog, resource);
         var applied = Math.Min(quantity, balance);
         return Change(context, catalog, definition, -applied, balance - applied, source);
+    }
+
+    /// <summary>
+    /// The balance a clamped operation starts from (027 review r1 m3). Every operation keeps balances at 0 or more, so a negative one was
+    /// written by hand; the clamp would turn it into the opposite change (a debit that credits), so the command fails with nothing written.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The stored balance is negative (named in the message; the runner answers INTERNAL).</exception>
+    private static long ClampBase(ICommandContext context, ResourceCatalog catalog, string resource)
+    {
+        var balance = Balance(context, catalog, resource);
+        return balance >= 0
+            ? balance
+            : throw new InvalidOperationException(
+                $"negative stored balance of '{resource}' ({balance.ToString(CultureInfo.InvariantCulture)}); nothing is written. Fix: correct the stored balance by hand (slice 027).");
     }
 
     /// <summary>
@@ -225,11 +242,11 @@ public static class EconomyOperations
         var resource = definition.Id;
         if (definition.Kind == ResourceKind.Currency)
         {
-            context.Set(EconomyAggregates.Wallet, EconomyStates.With(context.Get<WalletState>(EconomyAggregates.Wallet), catalog, resource, next));
+            context.Set(EconomyAggregates.Wallet, EconomyStates.With(context.Get<WalletState>(EconomyAggregates.Wallet), catalog, definition, next));
         }
         else
         {
-            context.Set(EconomyAggregates.Inventory, EconomyStates.With(context.Get<InventoryState>(EconomyAggregates.Inventory), catalog, resource, next));
+            context.Set(EconomyAggregates.Inventory, EconomyStates.With(context.Get<InventoryState>(EconomyAggregates.Inventory), catalog, definition, next));
         }
 
         if (definition.Ledger)

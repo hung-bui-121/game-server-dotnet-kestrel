@@ -11,15 +11,17 @@ internal static class EconomyStates
 {
     private static readonly IReadOnlyDictionary<string, long> Empty = new Dictionary<string, long>(StringComparer.Ordinal);
 
-    public static WalletState With(WalletState wallet, ResourceCatalog catalog, string resource, long value)
+    /// <summary><paramref name="wallet"/> with <paramref name="value"/> for <paramref name="definition"/> (a currency of <paramref name="catalog"/>).</summary>
+    public static WalletState With(WalletState wallet, ResourceCatalog catalog, ResourceDefinition definition, long value)
     {
-        var (visible, hidden) = Place(wallet.Balances, wallet.HiddenBalances, catalog, resource, value);
+        var (visible, hidden) = Place(wallet.Balances, wallet.HiddenBalances, catalog, definition, value);
         return wallet with { Balances = visible, HiddenBalances = hidden };
     }
 
-    public static InventoryState With(InventoryState inventory, ResourceCatalog catalog, string resource, long value)
+    /// <summary><paramref name="inventory"/> with <paramref name="value"/> for <paramref name="definition"/> (an item of <paramref name="catalog"/>).</summary>
+    public static InventoryState With(InventoryState inventory, ResourceCatalog catalog, ResourceDefinition definition, long value)
     {
-        var (visible, hidden) = Place(inventory.Items, inventory.HiddenItems, catalog, resource, value);
+        var (visible, hidden) = Place(inventory.Items, inventory.HiddenItems, catalog, definition, value);
         return inventory with { Items = visible, HiddenItems = hidden };
     }
 
@@ -27,10 +29,11 @@ internal static class EconomyStates
         IReadOnlyDictionary<string, long> visible,
         IReadOnlyDictionary<string, long>? hidden,
         ResourceCatalog catalog,
-        string resource,
+        ResourceDefinition definition,
         long value)
     {
-        var resourceIsHidden = catalog.Find(resource) is { ClientVisible: false };
+        var resource = definition.Id;
+        var resourceIsHidden = !definition.ClientVisible;
         if (!NeedsMove(visible, hidden, catalog))
         {
             // The pre-027 write: copy the member that holds the resource, keep the other one.

@@ -1,3 +1,4 @@
+using System.Globalization;
 using GameServer.Modules.Economy;
 using Shouldly;
 
@@ -146,6 +147,26 @@ public sealed class EconomyClampTests
         var wallet = context.Written<WalletState>(EconomyAggregates.Wallet)!;
         wallet.Balances.ShouldBeEmpty();
         wallet.HiddenBalances.ShouldBe(new Dictionary<string, long> { ["stat"] = 100 });
+    }
+
+    /// <summary>
+    /// 027 review r1 m3: a negative stored balance (only after a hand edit) would make <c>DebitUpTo</c> credit and <c>GrantUpTo</c>'s room
+    /// wrap; both throw (the runner answers INTERNAL, nothing commits) and write nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(-3L)]
+    [InlineData(long.MinValue)]
+    public void A_negative_stored_balance_fails_both_clamped_operations_with_nothing_written(long stored)
+    {
+        var context = Context(("counter", stored));
+        var expected = $"negative stored balance of 'counter' ({stored.ToString(CultureInfo.InvariantCulture)}); nothing is written.";
+
+        Should.Throw<InvalidOperationException>(() => EconomyOperations.DebitUpTo(context, Catalog, "counter", 5, Source)).Message
+            .ShouldStartWith(expected);
+        Should.Throw<InvalidOperationException>(() => EconomyOperations.GrantUpTo(context, Catalog, "counter", 5, Source)).Message
+            .ShouldStartWith(expected);
+        context.Written<WalletState>(EconomyAggregates.Wallet).ShouldBeNull();
+        context.Outbox.ShouldBeEmpty();
     }
 
     private static CommandContextDouble Context(params (string Resource, long Balance)[] wallet) => WithItem(null, wallet);
