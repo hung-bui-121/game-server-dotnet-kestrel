@@ -129,6 +129,9 @@ public sealed class CommandRunner(
 
     private const int MaxInsertRaceRounds = 3;
 
+    /// <summary>The probes of a read set without split targets to probe (slice 026 FR-020).</summary>
+    private static readonly IReadOnlyDictionary<string, bool> NoProbes = new Dictionary<string, bool>(StringComparer.Ordinal);
+
     /// <summary>
     /// The effective descriptor of a scoped command for this execution (slice 024 FR-003, FR-004): the scope resolver is created from DI
     /// and called with the request and the game config, outside any transaction. A scope outside the bound is a module bug: one Error
@@ -355,7 +358,10 @@ public sealed class CommandRunner(
         }
 
         // Probes (FR-020) are not in the context: existence only, for the carry rule of a written source.
-        var probed = set.Probes.ToDictionary(p => p.AggregateId, p => set.DocumentOf(p.AggregateId, documents) is not null, StringComparer.Ordinal);
+        // A game without a split has no probe: no dictionary per attempt (026 review r1 m4).
+        var probed = set.Probes.Count == 0
+            ? NoProbes
+            : set.Probes.ToDictionary(p => p.AggregateId, p => set.DocumentOf(p.AggregateId, documents) is not null, StringComparer.Ordinal);
 
         var context = new CommandContext(invocation.Actor, now, config, loaded, descriptor, tx, receiptId, registry.ProvisionedCollections, registration.Descriptor);
         var handler = ActivatorUtilities.CreateInstance(services, registration.HandlerType);

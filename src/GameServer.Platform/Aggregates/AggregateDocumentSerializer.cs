@@ -36,7 +36,8 @@ public sealed class LoadedAggregate
         CarriedSplits = carriedSplits ?? NoCarriedSplits;
     }
 
-    private static readonly IReadOnlyDictionary<string, CarriedSplit> NoCarriedSplits = new Dictionary<string, CarriedSplit>(StringComparer.Ordinal);
+    /// <summary>The carried entries of a document without a <c>splits</c> field: one shared empty instance (026 review r1 m4).</summary>
+    internal static readonly IReadOnlyDictionary<string, CarriedSplit> NoCarriedSplits = new Dictionary<string, CarriedSplit>(StringComparer.Ordinal);
 
     public PlayerAggregateDescriptor Descriptor { get; }
 

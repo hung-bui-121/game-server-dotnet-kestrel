@@ -274,7 +274,8 @@ public sealed partial class AggregateDocumentSerializer
     /// </summary>
     private static bool TryReadCarried(JsonNode? node, out IReadOnlyDictionary<string, CarriedSplit> carried)
     {
-        carried = new Dictionary<string, CarriedSplit>(StringComparer.Ordinal);
+        // Every load reads the field: a document without it (every game without a split) shares one empty instance (026 review r1 m4).
+        carried = LoadedAggregate.NoCarriedSplits;
         if (node is null)
         {
             return true;

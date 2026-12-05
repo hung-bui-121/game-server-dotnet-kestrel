@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Nodes;
 using GameServer.Aggregates;
 using GameServer.Platform.Aggregates;
@@ -41,6 +42,9 @@ internal sealed record SkippedWriteBack(string AggregateId, string Reason)
 {
     public const string TooLarge = "too_large";
     public const string ReceiptLimit = "receipt_limit";
+
+    /// <summary>The split state a source write-back must carry cannot be built, or the source carries an undeclared target's entry (026 review r1 nit).</summary>
+    public const string SplitFailed = "split_failed";
 }
 
 /// <summary>
@@ -51,6 +55,11 @@ internal sealed record SkippedWriteBack(string AggregateId, string Reason)
 /// </summary>
 internal static class AggregateWritePlanner
 {
+    /// <summary>The written set of a game without a split: only a source's carry reads it (026 review r1 m4).</summary>
+    private static readonly IReadOnlySet<string> NothingWritten = new HashSet<string>(StringComparer.Ordinal);
+
+    private static readonly IReadOnlyList<SkippedWriteBack> NothingSkipped = [];
+
     /// <summary>
     /// The handler's changes (canonical state different from the loaded one), in Touches order, with their carried entries. Sizes are not
     /// checked here: the caller applies its rule (the runner refuses <c>AGGREGATE_TOO_LARGE</c>). A carry that cannot be built throws the
@@ -69,8 +78,21 @@ internal static class AggregateWritePlanner
             }
         }
 
-        var written = changed.Select(c => c.Before.Descriptor.AggregateId).ToHashSet(StringComparer.Ordinal);
-        return changed.Select(c => Build(input, c.Before, c.Json, writeBack: false, written)).ToArray();
+        if (changed.Count == 0)
+        {
+            return [];
+        }
+
+        IReadOnlySet<string> written = input.Splits.IsEmpty
+            ? NothingWritten
+            : changed.Select(c => c.Before.Descriptor.AggregateId).ToHashSet(StringComparer.Ordinal);
+        var writes = new PlannedWrite[changed.Count];
+        for (var i = 0; i < writes.Length; i++)
+        {
+            writes[i] = Build(input, changed[i].Before, changed[i].Json, writeBack: false, written);
+        }
+
+        return writes;
     }
 
     /// <summary>
@@ -89,11 +111,15 @@ internal static class AggregateWritePlanner
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(changes);
         ArgumentNullException.ThrowIfNull(receiptFits);
-        if (!enabled)
-        {
-            return (changes, []);
-        }
+        // The planning lambdas capture the input: in their own method, so this early exit allocates nothing (no closure object).
+        return enabled && MayWriteBack(input) ? Plan(input, changes, receiptFits) : (changes, NothingSkipped);
+    }
 
+    private static (IReadOnlyList<PlannedWrite> Writes, IReadOnlyList<SkippedWriteBack> Skipped) Plan(
+        AggregateWriteInput input,
+        IReadOnlyList<PlannedWrite> changes,
+        Func<IReadOnlyList<PlannedWrite>, bool> receiptFits)
+    {
         var changedIds = changes.Select(c => c.Before.Descriptor.AggregateId).ToHashSet(StringComparer.Ordinal);
         var unchanged = input.Touches.Where(id => !changedIds.Contains(id)).Select(id => input.Loaded[id]).ToArray();
         var candidates = unchanged.Where(l => (l.Exists && l.StoredSchemaVersion < l.Descriptor.SchemaVersion) || (!l.Exists && l.FromSplit))
@@ -101,49 +127,57 @@ internal static class AggregateWritePlanner
             .ToHashSet(StringComparer.Ordinal);
         var skipped = new List<SkippedWriteBack>();
         List<PlannedWrite> planned;
-        try
+        while (true)
         {
-            while (true)
+            var written = changedIds.Concat(candidates).ToHashSet(StringComparer.Ordinal);
+            var dropped = new List<SkippedWriteBack>();
+
+            // Sources whose carried entries change only because of what this transaction writes or what the probes found (FR-023).
+            // A source is never a split target (no chains), so adding or dropping one does not change another source's carry.
+            var settling = new List<string>();
+            foreach (var l in unchanged.Where(l => !written.Contains(l.Descriptor.AggregateId)))
             {
-                var written = changedIds.Concat(candidates).ToHashSet(StringComparer.Ordinal);
-
-                // Sources whose carried entries change only because of what this transaction writes or what the probes found (FR-023).
-                // A source is never a split target (no chains), so adding one does not change another source's carry.
-                var settling = unchanged
-                    .Where(l => !written.Contains(l.Descriptor.AggregateId) && CarryChanges(input, l, written))
-                    .Select(l => l.Descriptor.AggregateId);
-                var writeBacks = candidates.Concat(settling).ToHashSet(StringComparer.Ordinal);
-                written.UnionWith(writeBacks);
-
-                planned = changes.Select(c => IsSource(input, c.Before) ? Rebuild(input, c, written) : c).ToList();
-                var oversize = new List<string>();
-                foreach (var l in unchanged.Where(l => writeBacks.Contains(l.Descriptor.AggregateId)))
+                if (!TrySplit(() => CarryChanges(input, l, written), out var carryChanges))
                 {
-                    var write = Build(input, l, l.StateJson, writeBack: true, written);
-                    if (CommitRules.ExceedsHardBytes(l.Descriptor, write.SizeBytes))
-                    {
-                        oversize.Add(l.Descriptor.AggregateId);
-                    }
-                    else
-                    {
-                        planned.Add(write);
-                    }
+                    dropped.Add(new SkippedWriteBack(l.Descriptor.AggregateId, SkippedWriteBack.SplitFailed));
                 }
-
-                if (oversize.Count == 0)
+                else if (carryChanges)
                 {
-                    break;
+                    settling.Add(l.Descriptor.AggregateId);
                 }
-
-                skipped.AddRange(oversize.Select(id => new SkippedWriteBack(id, SkippedWriteBack.TooLarge)));
-                candidates.ExceptWith(oversize);
-                unchanged = unchanged.Where(l => !oversize.Contains(l.Descriptor.AggregateId)).ToArray();
             }
-        }
-        catch (Exception ex) when (AggregateReadFailure.TryGet(ex, out _))
-        {
-            // A carry the write-backs would need cannot be built: they are dropped (the changes were built without them and stand).
-            return (changes, skipped);
+
+            var writeBacks = candidates.Concat(settling).ToHashSet(StringComparer.Ordinal);
+            written.UnionWith(writeBacks);
+
+            // The changes' carries were built with fewer written targets: more written only removes entries, so a rebuild cannot fail.
+            planned = changes.Select(c => IsSource(input, c.Before) ? Rebuild(input, c, written) : c).ToList();
+            foreach (var l in unchanged.Where(l => writeBacks.Contains(l.Descriptor.AggregateId)))
+            {
+                if (!TrySplit(() => Build(input, l, l.StateJson, writeBack: true, written), out var write))
+                {
+                    dropped.Add(new SkippedWriteBack(l.Descriptor.AggregateId, SkippedWriteBack.SplitFailed));
+                }
+                else if (CommitRules.ExceedsHardBytes(l.Descriptor, write.SizeBytes))
+                {
+                    dropped.Add(new SkippedWriteBack(l.Descriptor.AggregateId, SkippedWriteBack.TooLarge));
+                }
+                else
+                {
+                    planned.Add(write);
+                }
+            }
+
+            if (dropped.Count == 0)
+            {
+                break;
+            }
+
+            // A dropped write-back changes what the others carry: plan again without it (each round drops at least one).
+            skipped.AddRange(dropped);
+            var droppedIds = dropped.Select(d => d.AggregateId).ToHashSet(StringComparer.Ordinal);
+            candidates.ExceptWith(droppedIds);
+            unchanged = unchanged.Where(l => !droppedIds.Contains(l.Descriptor.AggregateId)).ToArray();
         }
 
         if (planned.Count == changes.Count)
@@ -189,7 +223,7 @@ internal static class AggregateWritePlanner
             }
             else
             {
-                state = input.Serializer.Load(target, source.PlayerId, null, new AggregateSplitInput(source.Descriptor, source.Document));
+                state = input.Serializer.LoadCarry(target, source.PlayerId, new AggregateSplitInput(source.Descriptor, source.Document));
             }
 
             if (state.FromSplit)
@@ -239,6 +273,47 @@ internal static class AggregateWritePlanner
         input.Splits.TargetsOf(aggregate.Descriptor.AggregateId).Count > 0;
 
     /// <summary>
+    /// 026 review r1 m4: false when no write-back is possible, before any set is built — a game without a split whose touched documents are
+    /// all at the code version (every command of such a game once its documents are upgraded).
+    /// </summary>
+    private static bool MayWriteBack(AggregateWriteInput input)
+    {
+        if (!input.Splits.IsEmpty)
+        {
+            return true;
+        }
+
+        for (var i = 0; i < input.Touches.Count; i++)
+        {
+            var loaded = input.Loaded[input.Touches[i]];
+            if (loaded.Exists && loaded.StoredSchemaVersion < loaded.Descriptor.SchemaVersion)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Runs a planning step of a write-back; false when a split state it needs cannot be built (the serializer reported the target's
+    /// failure once): the write-back is dropped with <see cref="SkippedWriteBack.SplitFailed"/>, never the command (FR-041).
+    /// </summary>
+    private static bool TrySplit<T>(Func<T> step, [MaybeNullWhen(false)] out T result)
+    {
+        try
+        {
+            result = step();
+            return true;
+        }
+        catch (Exception ex) when (AggregateReadFailure.TryGet(ex, out _))
+        {
+            result = default;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// FR-040 (b): an unchanged source whose entries would differ from the stored ones by target or version (a stored target to prune, a
     /// target to add, an entry to upgrade); the state of an entry is not compared, so an unchanged source is never rewritten for formatting.
     /// </summary>
@@ -263,8 +338,31 @@ internal static class AggregateWritePlanner
         var carried = IsSource(input, before) ? Carry(input, before, written) : null;
         var newRev = before.Rev + 1;
         var (document, size) = AggregateDocumentSerializer.BuildDocument(before, json, newRev, input.Now, carried);
-        var carriedIds = carried?.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray() ?? [];
-        var pruned = before.CarriedSplits.Keys.Where(k => carried is null || !carried.ContainsKey(k)).OrderBy(k => k, StringComparer.Ordinal).ToArray();
-        return new PlannedWrite(before, document, size, newRev, json, writeBack, carriedIds, pruned);
+        IReadOnlyList<string> carriedIds = carried is { Count: > 0 } ? [.. carried.Keys.Order(StringComparer.Ordinal)] : [];
+        return new PlannedWrite(before, document, size, newRev, json, writeBack, carriedIds, Pruned(input, before, carried));
+    }
+
+    /// <summary>
+    /// The stored entries this write drops (FR-023), in ordinal order. An entry whose target is no longer a declared split target of the
+    /// source (its <c>SplitFrom</c> removed while entries remained) is the only copy of that data: the write throws the target's
+    /// <c>split_failed</c> instead of dropping it (026 review r1 m3).
+    /// </summary>
+    private static IReadOnlyList<string> Pruned(AggregateWriteInput input, LoadedAggregate before, IReadOnlyDictionary<string, CarriedSplit>? carried)
+    {
+        if (before.CarriedSplits.Count == 0)
+        {
+            return [];
+        }
+
+        var source = before.Descriptor;
+        foreach (var (target, entry) in before.CarriedSplits.OrderBy(e => e.Key, StringComparer.Ordinal))
+        {
+            if (input.Splits.SourceOf(target)?.AggregateId != source.AggregateId)
+            {
+                throw input.Serializer.UndeclaredCarry(source, target, before.PlayerId, entry.SchemaVersion);
+            }
+        }
+
+        return [.. before.CarriedSplits.Keys.Where(k => carried is null || !carried.ContainsKey(k)).Order(StringComparer.Ordinal)];
     }
 }
