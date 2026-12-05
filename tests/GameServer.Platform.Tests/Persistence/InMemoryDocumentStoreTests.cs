@@ -86,6 +86,20 @@ public sealed class InMemoryDocumentStoreFaultTests
         await Should.ThrowAsync<InvalidOperationException>(() => _store.GetAsync(new DocumentKey("undeclared", "x"), CancellationToken.None));
     }
 
+    /// <summary>026 review r2 m2: a read-only transaction (the split re-read) commits nothing and leaves a queued fault to the next commit.</summary>
+    [Fact]
+    public async Task A_read_only_transaction_does_not_take_a_queued_fault()
+    {
+        var key = new DocumentKey("d", "r");
+        _store.Faults.Enqueue(StoreFault.FailBeforeCommit);
+
+        (await _store.RunTransactionAsync(async tx => await tx.GetManyAsync([key]), Options)).ShouldHaveSingleItem().ShouldBeNull();
+
+        _store.Faults.Pending.ShouldBe(1);
+        await Should.ThrowAsync<TransactionFailedException>(() => Insert(key));
+        _store.Faults.Pending.ShouldBe(0);
+    }
+
     [Fact]
     public async Task Faults_can_target_one_collection()
     {

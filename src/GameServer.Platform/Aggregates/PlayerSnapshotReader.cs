@@ -2,6 +2,7 @@ using GameServer.Aggregates;
 using GameServer.Errors;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Registry;
+using GameServer.Time;
 
 namespace GameServer.Platform.Aggregates;
 
@@ -14,20 +15,20 @@ public sealed record PlayerSnapshot(IReadOnlyList<LoadedAggregate> Sections, IRe
 /// throws its typed read failure from the <c>Read*</c> members and is listed by the <c>Read*AvailableAsync</c> members (FG-029). A split
 /// target without a document reads its state from its source, loaded in the same store call (slice 026 FR-013, <see cref="AggregateReadSet"/>).
 /// </summary>
-public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactionalDocumentStore store, AggregateDocumentSerializer serializer)
+public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactionalDocumentStore store, AggregateDocumentSerializer serializer, IClock clock)
 {
     /// <summary>Throws the typed read failure of the first broken aggregate (BC-5).</summary>
     public async Task<IReadOnlyList<LoadedAggregate>> ReadAsync(string playerId, IReadOnlyList<string>? aggregateIds, CancellationToken cancellationToken)
     {
         var set = ReadSet(Requested(aggregateIds), playerId);
-        return set.Load(serializer, await set.ReadAsync(store, cancellationToken));
+        return set.Load(serializer, await set.ReadAsync(store, clock.UtcNow, cancellationToken));
     }
 
     /// <summary>Reads every registered aggregate of a player, hidden ones included (GM inspection, GM-02); throws like <see cref="ReadAsync"/>.</summary>
     public async Task<IReadOnlyList<LoadedAggregate>> ReadAllAsync(string playerId, CancellationToken cancellationToken)
     {
         var set = ReadSet(All(), playerId);
-        return set.Load(serializer, await set.ReadAsync(store, cancellationToken));
+        return set.Load(serializer, await set.ReadAsync(store, clock.UtcNow, cancellationToken));
     }
 
     /// <summary>
@@ -68,14 +69,14 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
     public async Task<PlayerSnapshot> ReadAvailableAsync(string playerId, IReadOnlyList<string>? aggregateIds, CancellationToken cancellationToken)
     {
         var set = ReadSet(Requested(aggregateIds), playerId);
-        return Load(set, await set.ReadAsync(store, cancellationToken));
+        return Load(set, await set.ReadAsync(store, clock.UtcNow, cancellationToken));
     }
 
     /// <summary>Like <see cref="ReadAllAsync"/> (GM), with broken aggregates listed.</summary>
     public async Task<PlayerSnapshot> ReadAllAvailableAsync(string playerId, CancellationToken cancellationToken)
     {
         var set = ReadSet(All(), playerId);
-        return Load(set, await set.ReadAsync(store, cancellationToken));
+        return Load(set, await set.ReadAsync(store, clock.UtcNow, cancellationToken));
     }
 
     private PlayerSnapshot Load(AggregateReadSet set, IReadOnlyList<StoredDocument?> documents)
@@ -116,6 +117,6 @@ public sealed class PlayerSnapshotReader(ModuleRegistry registry, ITransactional
     private async Task<LoadedAggregate> ReadSingleAsync(PlayerAggregateDescriptor descriptor, string playerId, CancellationToken cancellationToken)
     {
         var set = ReadSet([descriptor], playerId);
-        return set.Load(serializer, await set.ReadAsync(store, cancellationToken, singleRead: true))[0];
+        return set.Load(serializer, await set.ReadAsync(store, clock.UtcNow, cancellationToken, singleRead: true))[0];
     }
 }

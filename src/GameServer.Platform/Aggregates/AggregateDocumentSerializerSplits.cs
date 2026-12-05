@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Aggregates;
@@ -93,6 +94,23 @@ public sealed partial class AggregateDocumentSerializer
                 JsonObject entries => !entries.ContainsKey(target.AggregateId),
                 _ => false,
             };
+    }
+
+    /// <summary>
+    /// 026 review r2 M1: the envelope's <c>updatedAtUtc</c> (the time of the attempt that wrote the document); false when it is absent or
+    /// cannot be parsed (the caller then treats the document as freshly written).
+    /// </summary>
+    internal static bool TryReadUpdatedAt(StoredDocument document, out DateTimeOffset updatedAt)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        updatedAt = default;
+        return document.Content["updatedAtUtc"] is JsonValue value
+            && value.TryGetValue<string>(out var text)
+            && DateTimeOffset.TryParse(
+                text,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out updatedAt);
     }
 
     private AggregateReadFailure? ReadSplit(

@@ -17,14 +17,17 @@ internal static class SplitDocs
     /// <summary>A harness with the split fixture module (and <paramref name="configure"/>d options).</summary>
     public static RunnerHarness Harness(Action<GameServerOptions>? configure = null) => new(configure, new DescriptorModule(SplitProbe.Describe()));
 
-    /// <summary>A stored envelope (slice 019) with an optional <c>splits</c> field.</summary>
-    public static JsonObject Doc(int schemaVersion, long rev, JsonObject state, JsonObject? splits = null)
+    /// <summary>The <c>updatedAtUtc</c> of <see cref="Doc"/> by default: long before the harness clock (written outside the torn window).</summary>
+    public const string WrittenLongAgo = "2026-01-01T00:00:00.000Z";
+
+    /// <summary>A stored envelope (slice 019) with an optional <c>splits</c> field and <c>updatedAtUtc</c> (default <see cref="WrittenLongAgo"/>).</summary>
+    public static JsonObject Doc(int schemaVersion, long rev, JsonObject state, JsonObject? splits = null, string updatedAtUtc = WrittenLongAgo)
     {
         var document = new JsonObject
         {
             ["schemaVersion"] = schemaVersion,
             ["rev"] = rev,
-            ["updatedAtUtc"] = "2026-01-01T00:00:00.000Z",
+            ["updatedAtUtc"] = updatedAtUtc,
             ["state"] = state.Parent is null ? state : state.DeepClone(),
         };
         if (splits is not null)

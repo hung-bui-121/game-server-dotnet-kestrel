@@ -29,7 +29,7 @@ public sealed class SplitReadersTests : IDisposable
     {
         _h.Registry.Validate(_h.Options, null).ShouldBeEmpty();
         _store = new RecordingStore(_h.Store);
-        _reader = new PlayerSnapshotReader(_h.Registry, _store, _h.Serializer);
+        _reader = new PlayerSnapshotReader(_h.Registry, _store, _h.Serializer, _h.Clock);
         SplitDocs.Put(_h, SplitProbe.Stats, SplitDocs.Doc(2, 6, SplitDocs.StatsV2()));
         SplitDocs.Put(_h, SplitProbe.Stats, SplitDocs.Doc(2, 2, SplitProbe.StatsV2(1, 1, ["z"], 1, 1)), Other);
     }

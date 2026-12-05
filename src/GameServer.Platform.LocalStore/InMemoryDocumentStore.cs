@@ -242,7 +242,8 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
             var attempt = new Attempt(this);
             var result = await body(attempt);
 
-            var fault = Faults.Next(attempt.Writes.Keys.Select(k => k.Collection));
+            // A read-only attempt commits nothing: it never takes a queued fault meant for a commit (026 review r2 m2).
+            var fault = attempt.Writes.Count == 0 ? null : Faults.Next(attempt.Writes.Keys.Select(k => k.Collection));
             switch (fault)
             {
                 case StoreFault.FailBeforeCommit:
