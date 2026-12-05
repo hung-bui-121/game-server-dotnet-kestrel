@@ -97,13 +97,35 @@ it, `docs/pcr/platform.md:888`) → VERIFY V-CB12.
 | B opaque continuation | batch + token (vbucket progress) | proportional to the batch | only while the vbucket map is stable; token format store-specific | no |
 | **C sorted page by key** | keys > `AfterKey` with the prefix, ascending UTF-8 byte order, at most `Limit`; exactly once for documents present for the whole paging | scan of every key > `AfterKey` with the prefix (ids only) keeping the `Limit` smallest (bounded heap) | yes (the job keeps the last key) | yes |
 
-**Decision: C [DEFAULT].** Same contract as `ReferenceQuery` (key order, `AfterKey`, `Limit` 1..1000), so a job pages the same way
+**Decision: A, one unordered streamed pass (orchestrator decision 2026-12-05; supersedes the C default below).** Slice 026 runs this
+scan over every `pa_*` collection — every player — for a census / bulk upgrade, so the C cost (~`N² / (2 × Limit)` ids per full pass:
+~5 M ids for 100 000 keys, ~5 G ids for 10 M players) is unacceptable. The contract becomes:
+
+1. `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery query, CancellationToken)` → `IAsyncEnumerable<string>`: enumerating it runs one
+   complete pass over the keys of `query.Collection` that start with `query.Prefix` (empty = whole collection); keys only; order
+   unspecified (in-memory and File may yield ordinal order, tests and docs never rely on it); every matching document that exists for
+   the whole pass is yielded exactly once (the "at-least-once" of option A above is tightened: a KV range scan visits each vbucket
+   once and each key once per vbucket); documents created / removed during the pass may or may not appear; expired documents are
+   skipped where the store knows it. Cancellation stops the pass.
+2. `KeyScanQuery(string Collection, string Prefix = "")`: no `Limit`, no `AfterKey`, no `CompareKeys`. Validation (collection rule,
+   prefix non-null and ≤ 250 UTF-8 bytes) is thrown by the call itself, before enumeration; store errors (unprovisioned collection,
+   old server, cancellation) surface from the enumeration.
+3. Resumption is the caller's concern: a lease job doing per-key work must make that work idempotent and may restart a pass after a
+   crash or a lost lease (no cursor; a vbucket-progress token would be store-specific and break on rebalance — option B).
+4. Couchbase: `PrefixScan(prefix)` (empty prefix: `RangeScan()` = whole collection), `ScanOptions().IdsOnly(true).Token(ct)`, ids yielded
+   as the SDK streams them — no client-side buffering of the collection, no client-side sort. Cost: each matching id read once,
+   linear; the gate measures keys/second of a full pass over 100 000 keys (V-CB11). In-memory / File: snapshot of the matching live
+   keys under the lock (they already hold every document in memory), yielded outside it.
+5. Kept from the C design: separate interface, Couchbase 7.6+ with a clear `NotSupportedException` on older servers (no startup check),
+   forbidden in query handlers / scope resolvers / grant resolvers (`ConstructorDependencies`), any collection may be scanned.
+
+**Superseded default (kept for the record): C [DEFAULT].** Same contract as `ReferenceQuery` (key order, `AfterKey`, `Limit` 1..1000), so a job pages the same way
 whichever query it uses and can persist its cursor; identical results on in-memory, File and Couchbase (testable in the conformance
 suite). Cost on Couchbase: each page transfers every matching id above the cursor (ids only); a full pass over `N` keys costs about
 `N² / (2 × Limit)` ids — for `N = 100 000`, `Limit = 1000`: ~5 M ids, measured at the gate (V-CB11) and documented with the number. The
 API is for lease jobs over moderate collections; a job over millions of documents still needs a field + index (`ReferenceQuery`).
 
-Details:
+Details of the superseded C design (items 1–3 and the cost no longer apply; 4–7 still do):
 
 1. **Interface** `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery query, CancellationToken)` → `Task<IReadOnlyList<DocumentKey>>`,
    separate from `IMaintenanceQueryStore` **[DEFAULT]** so a custom maintenance store (e.g. `StagingInMemoryStore`) does not break;
@@ -119,7 +141,8 @@ Details:
    a `RangeScan` with a string `to` term can express "end of prefix": if not, the implementation uses `PrefixScan` and filters `> AfterKey`
    on the client (VERIFY V-CB11 decides; same contract either way). Empty prefix: `RangeScan(Inclusive(""), <max>)` or `PrefixScan("")`
    — VERIFY V-CB11.
-4. **Errors**: collection missing → `CollectionNotProvisionedException` (as row 2; SDK `CollectionNotFoundException`);
+4. **Errors**: collection missing → `CollectionNotProvisionedException` (as row 2; SDK `CollectionNotFoundException`, or — as for every
+   KV operation on SDK 3.10 — a timeout whose retry reasons say `CollectionNotFound`, `CouchbaseCollectionProbe.IsUnknownCollection`);
    `FeatureNotAvailableException` → `NotSupportedException("KV range scan needs Couchbase Server 7.6 or later … Fix: …")`
    **[DEFAULT: no startup version check]** — only hosts that call the scan care.
 5. **Visibility**: expired documents are not returned (in-memory `IsLive`; Couchbase — VERIFY V-CB12); a document written during the

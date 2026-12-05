@@ -17,7 +17,7 @@ Research with file:line against the current code: `research.md`.
 | FG | Problem (game, `v0.7.0`) | This slice |
 | --- | --- | --- |
 | FG-060 | renewing an expiry = Get + CAS Replace of the whole document (2 ops, up to 2.5 KB, can lose the CAS) | `IKeyValueStore.TouchAsync` |
-| FG-061 | no way to list the documents of a non-aggregate collection without a field + index | `IMaintenanceScanStore.ScanKeysAsync` (KV range scan on Couchbase) |
+| FG-061 | no way to list the documents of a non-aggregate collection without a field + index | `IMaintenanceScanStore.ScanKeysAsync`: one unordered, streamed pass over the keys (KV prefix scan on Couchbase) — orchestrator decision 2026-12-05 |
 | FG-064 a | analytics envelope lacks the command's operation and actor although the outbox delivery has them | envelope keys `operation`, `actorId` |
 | FG-064 b | `AddAnalyticsEvent` drops only nulls | per event type `Omit = Empty` |
 | FG-064 d | `RetainLocalDays` cleans only the current instance id: files of old k8s pods on a reused volume stay | retention over every instance of the game |
@@ -44,22 +44,24 @@ rewriting it and without racing a concurrent writer.
 
 ### User Story 2 - A lease job lists the documents of a collection without an index (Priority: P1) — FG-061
 
-A Dead Gate maintenance job pages through `gband::` / `ghost::` keys of the ghost collections to find orphans, with no field and no
-index to provision.
+A Dead Gate maintenance job walks the `gband::` / `ghost::` keys of the ghost collections to find orphans, with no field and no index
+to provision; slice 026 walks every `pa_*` collection (every player) for a census / bulk upgrade. **Changed by the orchestrator decision 2026-12-05:**
+the sorted, `afterKey`-paged design (Couchbase cost ~`N² / (2 × Limit)` ids per full pass) is replaced by one unordered, streamed
+pass.
 
 **Acceptance Scenarios**:
 
-1. **Given** keys `a::1`, `a::2`, `a::10`, `b::1` in a collection, **When** `ScanKeysAsync(new KeyScanQuery(col, "a::", 2))` runs and
-   then again with `AfterKey` = the last key returned, **Then** pages are `[a::1, a::10]`, `[a::2]`, then empty — ascending UTF-8 byte
-   order, prefix respected, on in-memory, File and Couchbase (FR-010..FR-013).
-2. **Given** a paging over 2 500 keys with `Limit = 1000`, **When** no document changes meanwhile, **Then** every key is returned exactly
-   once (FR-012).
-3. **Given** an expired document, **Then** it is not returned (FR-014).
-4. **Given** an unprovisioned collection, **Then** `CollectionNotProvisionedException`; an invalid query (bad collection name, limit 0
-   or 1001, prefix over 250 bytes, empty `AfterKey`) → `ArgumentException` (FR-011, FR-015).
+1. **Given** keys `a::1`, `a::2`, `a::10`, `b::1` in a collection, **When** `ScanKeysAsync(new KeyScanQuery(col, "a::"))` is enumerated,
+   **Then** it yields `a::1`, `a::2`, `a::10`, each once, in an unspecified order, on in-memory, File and Couchbase (FR-010..FR-013).
+2. **Given** a pass over 2 500 keys, **When** no document changes meanwhile, **Then** every key is yielded exactly once (FR-012).
+3. **Given** an expired document, **Then** it is not yielded (FR-014; Couchbase V-CB12).
+4. **Given** an unprovisioned collection, **Then** enumerating throws `CollectionNotProvisionedException`; an invalid query (bad
+   collection name, null prefix, prefix over 250 UTF-8 bytes) → `ArgumentException` from the call itself (FR-011, FR-015).
 5. **Given** a query handler, scope resolver or self-granting resolver whose constructor takes `IMaintenanceScanStore`, **Then** the
    host does not start (one line, existing rule) (FR-018).
 6. **Given** Couchbase Server older than 7.6, **Then** the scan throws `NotSupportedException` with a `Fix:` (FR-016).
+7. **Given** a pass in progress, **When** its token is cancelled, **Then** the enumeration stops with `OperationCanceledException`; a
+   lease job restarts the pass on its next run and its per-key work is idempotent (FR-012, FR-021).
 
 ### User Story 3 - Analytics lines of a command name the command and the actor (Priority: P1) — FG-064 a
 
@@ -109,12 +111,13 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
   KV rule); a CAS replace whose handle predates the touch fails (FR-004).
 - Couchbase touch has no durability option: a failover right after it can lose the new expiry; the document then expires at the old
   time (documented) (FR-007).
-- Scan with `AfterKey` that does not start with the prefix: keys with the prefix that sort after it (e.g. `AfterKey = "a"`, prefix
-  `a::` → from `a::…`) (FR-012).
-- Scan while documents are inserted / removed: a document present for the whole paging appears exactly once; one written or removed
-  during the paging may or may not appear; a document written during one call may be missing from it (snapshot per vbucket)
-  (FR-012).
-- Keys with characters outside the BMP: order is the UTF-8 byte order on every store (`KeyScanQuery.CompareKeys`) (FR-013).
+- Scan while documents are inserted / removed: a document present for the whole pass is yielded exactly once; one created or removed
+  during the pass may or may not appear (Couchbase: snapshot per vbucket) (FR-012).
+- Order: unspecified on every store; in-memory and File happen to yield ordinal order, Couchbase yields vbucket streams interleaved —
+  no test, doc or caller relies on order (FR-013).
+- A job that stops mid-pass (crash, lease lost, cancellation) has no cursor: its next run starts a new pass; per-key work must be
+  idempotent (FR-012).
+- Keys with any Unicode characters (supplementary ones included) are yielded unchanged (FR-020).
 - Scan with an empty prefix: the whole collection (FR-011).
 - An outbox event added by an account initializer: `operation` = the account-creation operation of its receipt (FR-030).
 - Game field `actorId` on an outbox event of a player command (envelope writes no `actorId`): the field is kept (FR-033).
@@ -152,41 +155,48 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
 ### Key scan for maintenance jobs (FG-061)
 
 - **FR-010** New public interface in `src/GameServer.Platform/Persistence/MaintenanceScans.cs`:
-  `IMaintenanceScanStore { Task<IReadOnlyList<DocumentKey>> ScanKeysAsync(KeyScanQuery query, CancellationToken cancellationToken); }`,
-  separate from `IMaintenanceQueryStore` **[DEFAULT]**.
-- **FR-011** `public sealed record KeyScanQuery(string Collection, string Prefix, int Limit, string? AfterKey = null)` with `Validate()`:
-  collection = `MaintenanceQueryRules.ValidateCollection`; `Prefix` non-null, at most 250 UTF-8 bytes, empty = whole collection
-  **[DEFAULT]**; `AfterKey` null or 1..250 UTF-8 bytes; `Limit` 1..`MaintenanceQueryRules.MaxLimit` (1000). Violations →
-  `ArgumentException` / `ArgumentOutOfRangeException` naming the part.
-- **FR-012** Contract: the keys of live documents of `Collection` that start with `Prefix` and sort after `AfterKey` (all when null), in
-  ascending order (FR-013), at most `Limit`; keys only **[DEFAULT]**. A document present before the first call and not removed until the
-  last one is returned exactly once by a paging that passes the last key of each page as the next `AfterKey`. Documents written or
-  removed during the paging may or may not appear; a call need not see a write made just before it (Couchbase: per-vbucket snapshot).
-  Not for the request path (cost, FR-016).
-- **FR-013** Order: ascending by the UTF-8 bytes of the key **[DEFAULT]**; public static `KeyScanQuery.CompareKeys(string a, string b)`
-  (compares Unicode scalar values, equal to UTF-8 byte order) is the one comparer of every store.
-- **FR-014** In-memory / File: under the lock, `EnsureCollection` (unprovisioned → `CollectionNotProvisionedException`), live entries only,
-  filter prefix / `AfterKey`, order with `CompareKeys`, take `Limit`.
-- **FR-015** Couchbase: `ScanAsync` on the collection with `ScanOptions().IdsOnly(true).Token(ct)`; scan type `PrefixScan(Prefix)` when
-  `AfterKey` is null or sorts before `Prefix`, else a `RangeScan` from `ScanTerm.Exclusive(AfterKey)` to the end of the prefix (or a
-  `PrefixScan` filtered on the client when the SDK cannot express the prefix end as a string term — VERIFY V-CB11 decides; contract
-  unchanged); the client keeps the `Limit` smallest matching ids with a bounded heap ordered by `CompareKeys`, then sorts them. Missing
-  collection → `CollectionNotProvisionedException`.
-- **FR-016** Couchbase cost and requirements, in the XML doc and PCR platform: each page reads every matching id above `AfterKey`
-  (ids only), so a full pass over `N` keys reads about `N² / (2 × Limit)` ids (number measured at the gate, V-CB11); needs Couchbase
-  Server 7.6+ (an older server → `NotSupportedException("… KV range scan needs Couchbase Server 7.6 or later … Fix: …")`, no startup
-  check **[DEFAULT]**) and `Data Reader` (the runtime identity has it). Use for lease jobs over moderate collections; a job over
-  millions of documents keeps a field + index (`ReferenceQuery`).
+  `IMaintenanceScanStore { IAsyncEnumerable<string> ScanKeysAsync(KeyScanQuery query, CancellationToken cancellationToken); }`,
+  separate from `IMaintenanceQueryStore` **[DEFAULT]**. (orchestrator decision 2026-12-05: replaces the sorted
+  `Task<IReadOnlyList<DocumentKey>>` page.)
+- **FR-011** `public sealed record KeyScanQuery(string Collection, string Prefix = "")` with `Validate()`: collection =
+  `MaintenanceQueryRules.ValidateCollection`; `Prefix` non-null, at most 250 UTF-8 bytes, empty = whole collection **[DEFAULT]**.
+  Violations → `ArgumentException` naming the part, thrown by `ScanKeysAsync` itself (before enumeration). No `Limit`, no `AfterKey`
+  (orchestrator decision 2026-12-05).
+- **FR-012** Contract (orchestrator decision 2026-12-05): enumerating the result runs **one complete pass** over the keys of `Collection` that
+  start with `Prefix` and yields keys only **[DEFAULT]**; the order is unspecified (FR-013); every matching document that exists for the
+  whole pass is yielded exactly once; documents created or removed during the pass may or may not appear; expired documents are
+  skipped where the store knows it (in-memory, File; Couchbase skips what the server has expired — V-CB12). Cancellation stops the pass
+  (`OperationCanceledException`). Enumerating the same result twice runs two passes. Resumption is the caller's concern: a lease job
+  doing per-key work must make that work idempotent and may restart a pass after a crash or a lost lease. Not for the request path
+  (FR-016, FR-018).
+- **FR-013** Order: unspecified **[orchestrator decision 2026-12-05]**. In-memory and File may yield ordinal order; tests and docs never rely
+  on it. (The `CompareKeys` comparer of the earlier design is dropped.)
+- **FR-014** In-memory / File: at enumeration, under the lock, `EnsureCollection` (unprovisioned → `CollectionNotProvisionedException`)
+  and a snapshot of the matching live keys (these stores hold every document in memory already); the keys are then yielded outside the
+  lock, checking the token between keys.
+- **FR-015** Couchbase: `ScanAsync` on the collection with `ScanOptions().IdsOnly(true).Token(ct)` — `PrefixScan(Prefix)` for a non-empty
+  prefix, `RangeScan()` (whole collection) for an empty one — yielding each id as the SDK streams it (no client-side buffering of the
+  collection). Unknown collection (the SDK's `CollectionNotFoundException`, or a timeout whose retry reasons say `CollectionNotFound`,
+  as `CouchbaseCollectionProbe.IsUnknownCollection`) → `CollectionNotProvisionedException`.
+- **FR-016** Couchbase cost and requirements, in the XML doc and PCR platform: one pass reads every matching id once (ids only, the
+  1024 vbucket streams of the SDK), so its cost grows linearly with the collection; the rate (keys/second of a full pass over
+  100 000 keys) is measured at the gate (V-CB11) and written in PCR platform §27. Needs Couchbase Server 7.6+ (an older server →
+  `NotSupportedException("… KV range scan needs Couchbase Server 7.6 or later … Fix: …")`, no startup check **[DEFAULT]**) and
+  `Data Reader` (the runtime identity has it). Fit for full passes over any collection — every `pa_*` collection (every player)
+  included, the use slice 026 makes of it — from a lease job, never from the request path.
 - **FR-017** DI: `AddCouchbaseDocumentStore`, `AddInMemoryDocumentStore` and the File store registration remove and register
   `IMaintenanceScanStore` → the same store instance (as `IMaintenanceQueryStore`).
 - **FR-018** `ConstructorDependencies.Forbidden` (`src/GameServer.Platform/Registry/ConstructorDependencies.cs:36-59`) gains
   `IMaintenanceScanStore`: query handlers, scope resolvers and self-granting resolvers may not take it (existing startup line).
 - **FR-019** Any provisioned collection may be scanned, `pa_*` and `receipts` included (read-only) **[DEFAULT]**.
-- **FR-020** Conformance (`StoreConformanceTests`): paging order and exactly-once over 2 500 keys with mixed prefixes (`Limit` 1000 and 7),
-  `AfterKey` outside the prefix, empty prefix, expired document skipped, removed document skipped, unprovisioned collection, validation
-  cases; one case with a supplementary character and a U+E000 character pins the order.
-- **FR-021** A lease-job example in tests (`LeaseJobHostTests` style) pages a collection with the scan inside its budget and resumes from
-  a cursor (no framework job uses the scan).
+- **FR-020** Conformance (`StoreConformanceTests`, orchestrator decision 2026-12-05): a pass over 2 500 keys with two sub-prefixes yields each
+  key of the scanned prefix exactly once (set equality, no duplicate, order not asserted); prefix respected; empty prefix (the whole
+  collection: the test's keys each once among the others); expired document skipped (in-memory / File, fake clock); removed document
+  skipped; unprovisioned collection; validation cases; cancellation mid-pass stops it; keys with a supplementary character and a
+  U+E000 character are yielded unchanged.
+- **FR-021** A lease-job example in tests (`LeaseJobHostTests` style) walks a collection with the scan inside its budget and removes the
+  documents whose content says `orphan: true` (idempotent per key); a run cancelled mid-pass leaves the rest, the next run restarts the
+  pass and finishes (no framework job uses the scan).
 - **FR-022** Docs: PCR platform §10 capability row, §16 maintenance table row, new §27; consumer guide §18.2.
 
 ### Analytics envelope: operation and actor (FG-064 a)
@@ -269,7 +279,7 @@ A k8s Deployment restarts pods with new `HOSTNAME`s on the same volume; `RetainL
 | 025/BC-4 | `EconomyAnalytics.Fields` and `DevCommandAnalytics.Fields` lose player / actor (and operation) parameters; `LedgerFields.ActorId`, `DevCommandFields.Operation` / `ActorId` removed; their receipt payloads no longer hold those keys (FR-034) | callers of these helpers (none in zh-pvp at `ba381cc`); tests that read `actorId`/`operation` from an outbox payload | call the new signatures; read the record line (the keys are there, from the envelope) |
 | 025/BC-5 | `RetainLocalDays` deletes old files of **every** instance of the game in the directory (FR-050) | operators who shared one directory between deployments of the same game id, or between games `x` and `x-y` | one analytics directory per deployment |
 
-Additive: `IMaintenanceScanStore`, `KeyScanQuery` (+ `CompareKeys`), `AnalyticsFieldOmission`, `AnalyticsEventType.Omit`,
+Additive: `IMaintenanceScanStore`, `KeyScanQuery`, `AnalyticsFieldOmission`, `AnalyticsEventType.Omit`,
 `AnalyticsFields.Omit`, `AnalyticsFileNames.GamePrefix` / `IsGameDataFile`, the `IMaintenanceScanStore` constructor rule (a new type, no
 existing code uses it). Wire, SDK, error codes, receipts' shape, `--provision`, collections, indexes: unchanged.
 
@@ -307,8 +317,8 @@ existing code uses it). Wire, SDK, error codes, receipts' shape, `--provision`, 
 ## Success Criteria
 
 - **SC-001** Touch: conformance cases green on in-memory and File; on Couchbase the expiry read back equals the touched one (V-CB10).
-- **SC-002** Scan: a paging over 2 500 keys returns each key exactly once in UTF-8 order on in-memory and File; on Couchbase the same
-  test passes and the full-pass cost for 100 000 keys is measured and written in PCR platform §27 (V-CB11).
+- **SC-002** Scan: a pass over 2 500 keys yields each key exactly once (order not asserted) on in-memory and File; on Couchbase the
+  same test passes and the keys/second of a full pass over 100 000 keys is measured and written in PCR platform §27 (V-CB11).
 - **SC-003** Every outbox analytics line has `operation`; `ledger` / `dev_command` lines parse to the same key/value set as at `v0.8.0`;
   receipt goldens (`receipt-golden-unscoped`, `receipt-golden-iap-*`) unchanged.
 - **SC-004** An `Empty` type stores the pruned payload; every `Null` type is byte-for-byte `v0.8.0`.
@@ -322,10 +332,10 @@ existing code uses it). Wire, SDK, error codes, receipts' shape, `--provision`, 
 - [DEFAULT] Touch `null` = never expires; zero / negative refused (FR-002).
 - [DEFAULT] Touch refuses the same collections as every KV write (FR-005).
 - [DEFAULT] Couchbase touch without durability (SDK has none for touch) (FR-007).
-- [DEFAULT] Scan = sorted pages by key with `AfterKey` (same contract as `ReferenceQuery`), Couchbase does a full id scan per page and
-  keeps the smallest `Limit` (FR-012, FR-015); rejected: unordered stream, opaque continuation (research R2).
+- orchestrator decision 2026-12-05 (replaces the sorted-page default): scan = one unordered, streamed pass (`IAsyncEnumerable<string>`),
+  keys only, exactly once for documents present for the whole pass, resumption by the caller (idempotent per-key work, restart the
+  pass); Couchbase `PrefixScan` / `RangeScan` with ids only, streamed (FR-010..FR-016).
 - [DEFAULT] Separate `IMaintenanceScanStore` interface; keys only; empty prefix = whole collection; any collection (FR-010..FR-012, FR-019).
-- [DEFAULT] Order = UTF-8 byte order (FR-013).
 - [DEFAULT] No startup check of the Couchbase server version for the scan (FR-016).
 - [DEFAULT] `operation` on every outbox line; `actorId` only when actor ≠ player; nothing on emitted events; no emitter change
   (FR-030..FR-032).

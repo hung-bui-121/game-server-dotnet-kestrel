@@ -75,55 +75,54 @@ in-memory and File.
 
 ## Phase 2 — Key scan (US2, FG-061, FR-010..FR-022)
 
-- [ ] T020 Types (FR-010, FR-011, FR-013): new `src/GameServer.Platform/Persistence/MaintenanceScans.cs` with `IMaintenanceScanStore`,
-  `KeyScanQuery` (`Validate()`, `CompareKeys`), XML doc of FR-012/FR-016; reuse `MaintenanceQueryRules` (`MaintenanceQueries.cs:154-183`).
-  Done when: `tests/GameServer.Platform.Tests/Persistence/KeyScanQueryTests.cs` — invalid collection, `Prefix` null, prefix of 251 UTF-8
-  bytes (multi-byte characters counted as bytes), `AfterKey` "" and 251 bytes, limit 0 / 1001 → exceptions naming the part; empty prefix
-  valid; `CompareKeys` theory: `"a::1" < "a::10" < "a::2"`, `"" < "\U0001F600"` (UTF-8 order, the opposite of `string.CompareOrdinal`),
-  equal strings 0. Effort S.
+Rewritten by the orchestrator decision 2026-12-05: one unordered, streamed pass (`IAsyncEnumerable<string>`) instead of sorted
+`AfterKey` pages (spec FR-010..FR-021, research R2 "Decision: A").
+
+- [ ] T020 Types (FR-010, FR-011): new `src/GameServer.Platform/Persistence/MaintenanceScans.cs` with `IMaintenanceScanStore`
+  (`IAsyncEnumerable<string> ScanKeysAsync(KeyScanQuery, CancellationToken)`), `KeyScanQuery(string Collection, string Prefix = "")`
+  with `Validate()`, XML doc of FR-012/FR-016; reuse `MaintenanceQueryRules` (`MaintenanceQueries.cs:154-183`). Done when:
+  `tests/GameServer.Platform.Tests/Persistence/KeyScanQueryTests.cs` — invalid collection, `Prefix` null, prefix of 251 UTF-8 bytes
+  (multi-byte characters counted as bytes) → exceptions naming the part; a 250-byte prefix and the empty prefix are valid. Effort S.
 - [ ] T021 In-memory / File (FR-014, FR-017): `InMemoryDocumentStore` implements `IMaintenanceScanStore` (class declaration `:19-20`):
-  `EnsureOpen`, `Validate`, under `_lock` `EnsureCollection(new DocumentKey(collection, ""))`, live entries of the collection, prefix
-  (`StartsWith` ordinal), `CompareKeys(key, after) > 0`, ordered with `CompareKeys`, `Take(Limit)`. Register in
-  `src/GameServer.Platform.LocalStore/InMemoryServiceCollectionExtensions.cs:16-33` and
-  `src/GameServer.Platform.LocalStore/FileStore/FileStoreServiceCollectionExtensions.cs:61-72` (`RemoveAll` + `AddSingleton` → the store
-  instance). Done when: build green; a host on each flavor resolves `IMaintenanceScanStore` to the same instance as `IKeyValueStore`
-  (`tests/GameServer.Platform.Web.Tests/StorageConformanceTests.cs` or the DI test that checks `IMaintenanceQueryStore` today). Effort S.
-  Depends on T020.
-- [ ] T022 Couchbase (FR-015, FR-016, FR-017): `CouchbaseDocumentStore` implements `IMaintenanceScanStore` (declaration `:26-27`): scan type
-  per FR-015, `ScanOptions().IdsOnly(true).Token(ct)` (no `ItemLimit` tuning unless V-CB11 shows a need), bounded max-heap of `Limit` ids
-  (`PriorityQueue<string, string>` with a reversed `CompareKeys` comparer), filter `StartsWith(prefix)` and `> AfterKey` on the client,
-  sort, map to `DocumentKey`. `CollectionNotFoundException` → `CollectionNotProvisionedException`; `FeatureNotAvailableException` →
+  `EnsureOpen`, `Validate` at the call; at enumeration, under `_lock`, `EnsureCollection(new DocumentKey(collection, ""))` and a
+  snapshot of the live keys of the collection with the prefix (`StartsWith` ordinal), yielded outside the lock with
+  `ThrowIfCancellationRequested` between keys. Register in `src/GameServer.Platform.LocalStore/InMemoryServiceCollectionExtensions.cs:16-33`
+  and `src/GameServer.Platform.LocalStore/FileStore/FileStoreServiceCollectionExtensions.cs:61-72` (`RemoveAll` + `AddSingleton` → the
+  store instance). Done when: build green; a host on each flavor resolves `IMaintenanceScanStore` to the same instance as
+  `IKeyValueStore`. Effort S. Depends on T020.
+- [ ] T022 Couchbase (FR-015, FR-016, FR-017): `CouchbaseDocumentStore` implements `IMaintenanceScanStore` (declaration `:26-27`):
+  `Validate` at the call; `collection.ScanAsync(prefix == "" ? new RangeScan() : new PrefixScan(prefix), new ScanOptions().IdsOnly(true)
+  .Token(ct))`, each `IScanResult.Id` yielded as it streams (no buffering, no sort). Unknown collection
+  (`CouchbaseCollectionProbe.IsUnknownCollection`) → `CollectionNotProvisionedException`; `FeatureNotAvailableException` →
   `NotSupportedException` with the FR-016 text and `Fix:`. Register in
-  `src/GameServer.Platform.Couchbase/CouchbaseServiceCollectionExtensions.cs:22-30`. Implementation-local `internal static` helper
-  `KeyScanTop.Select(IEnumerable<string>/IAsyncEnumerable<string>, KeyScanQuery)` with unit tests in
-  `tests/GameServer.Platform.Tests/Persistence/` (via `InternalsVisibleTo` if the Couchbase project already grants it to a test project;
-  else test it through the integration tests only and say so here). Done when: build green; `ArchitectureTests.Only_the_couchbase_adapter_uses_the_couchbase_sdk`
-  green. Effort M. Depends on T020.
+  `src/GameServer.Platform.Couchbase/CouchbaseServiceCollectionExtensions.cs:22-30`. Done when: build green;
+  `ArchitectureTests.Only_the_couchbase_adapter_uses_the_couchbase_sdk` green. Effort S. Depends on T020.
 - [ ] T023 Constructor rule (FR-018): `src/GameServer.Platform/Registry/ConstructorDependencies.cs:36-59` adds
   `typeof(IMaintenanceScanStore)`. Done when: a query-handler test in `tests/GameServer.Platform.Web.Tests/QueryStartupAndLimitTests.cs`
   (pattern of `:244`) with a handler taking `IMaintenanceScanStore` gets the line `… takes IMaintenanceScanStore 'scans'…`; existing
   dependency tests unchanged. Effort S. Depends on T020.
 - [ ] T024 Conformance (FR-012, FR-014, FR-020) in `StoreConformanceTests` (Couchbase subclass needs the scan — T022): collection
   `conf_docs` (already provisioned by every subclass), keys inserted through `IKeyValueStore` with a per-test unique prefix
-  (`"s-" + Guid` + `::`), so parallel cases never see each other:
-  1. `Key_scan_pages_in_key_order_with_the_prefix` (US2-1: `a::1`, `a::2`, `a::10`, `b::1` under the unique prefix, `Limit` 2);
-  2. `Key_scan_returns_every_key_exactly_once` (2 500 keys, two sub-prefixes; paging with `Limit` 1000 and with `Limit` 7 over one
-     sub-prefix; union = inserted set, no duplicate, strictly ascending by `CompareKeys`);
-  3. `Key_scan_after_a_key_outside_the_prefix` (`AfterKey` lower and higher than the prefix);
+  (`"s-" + Guid` + `::`), so parallel cases never see each other; **no case asserts an order**:
+  1. `Key_scan_yields_the_keys_with_the_prefix_once` (US2-1: `a::1`, `a::2`, `a::10`, `b::1` under the unique prefix);
+  2. `Key_scan_yields_every_key_exactly_once` (2 500 keys, two sub-prefixes; one pass over one sub-prefix and one over both: set =
+     inserted set, no duplicate);
+  3. `Key_scan_with_an_empty_prefix_covers_the_whole_collection` (the test's keys each once among the others);
   4. `Key_scan_skips_removed_documents` (and, in-memory/File only — fake clock — expired ones; Couchbase expired case is V-CB12);
-  5. `Key_scan_of_an_unprovisioned_collection_throws` (`CollectionNotProvisionedException`);
-  6. `Key_scan_orders_by_utf8_bytes` (keys `…`, `…\U0001F600`).
+  5. `Key_scan_of_an_unprovisioned_collection_throws` (`CollectionNotProvisionedException` from the enumeration);
+  6. `Key_scan_yields_keys_with_any_characters` (supplementary character, U+E000);
+  7. `Key_scan_stops_when_cancelled` (cancel after the first key → `OperationCanceledException`);
+  8. `Key_scan_validates_the_query_at_the_call` (invalid collection → `ArgumentException` before any enumeration).
   Done when: green on in-memory and File. Effort M. Depends on T021.
-- [ ] T025 Lease-job example (FR-021): `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` — a test `ILeaseJob` that pages a
-  collection with `IMaintenanceScanStore` and removes documents whose content says `orphan: true`, stopping after N pages per run and
-  keeping its cursor in a KV document of its own; two runs clean everything; a run interrupted mid-way resumes from the cursor. Done
-  when: green on in-memory and File. Effort M. Depends on T024.
+- [ ] T025 Lease-job example (FR-021): `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` — a test `ILeaseJob` that walks a
+  collection with `IMaintenanceScanStore` and removes documents whose content says `orphan: true` (idempotent per key: a removed key is
+  simply gone); a run cancelled mid-pass leaves the rest; the next run starts a new pass and finishes the cleanup. Done when: green on
+  in-memory and File. Effort M. Depends on T024.
 - [ ] T026 **Gate item** — Couchbase scan (V-CB11, V-CB12): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseKeyScanTests.cs`:
-  conformance cases of T024 on Couchbase; expired document (expiry 2 s, wait until `GetAsync` reads missing) not returned; empty-prefix
-  scan; prefix-end encoding decision of FR-015 (record which scan type the code uses and why); runtime data-only identity can scan
-  (`CouchbaseProvisionerRolesTests` user); opt-in `GAMESERVER_PERF=1` measurement: 100 000 keys under one prefix, full paging with
-  `Limit` 1000 — wall time, ids read, per-page p50/p95 — written into PCR platform §27 (T060). Done when: written and compiling; results
-  recorded here or "not run: <reason>". Effort M. Depends on T022, T024.
+  conformance cases of T024 on Couchbase (`CouchbaseStoreConformanceTests`); expired document (expiry 2 s, wait until `GetAsync` reads
+  missing) not yielded; runtime data-only identity can scan (`DataOnlyUser`); opt-in `GAMESERVER_PERF=1` measurement: 100 000 keys
+  under one prefix, one full pass — wall time and keys/second (plus time to first key) — written into PCR platform §27 (T060). Done
+  when: written and compiling; results recorded here or "not run: <reason>". Effort M. Depends on T022, T024.
 
 Checkpoint 2: commit `feat(store): key scan for maintenance jobs (025, FG-061)`; Platform, Platform.Web, Architecture tests green on
 in-memory and File.
@@ -245,7 +244,7 @@ Checkpoint 6: commit `docs: store touch, key scan and analytics envelope (025)`.
 | # | What | Procedure | Expected |
 | --- | --- | --- | --- |
 | V-CB10 | Touch on Couchbase | `CouchbaseTouchTests` + touch cases of `CouchbaseStoreConformanceTests` (`& "$HOME\.dotnet10\dotnet.exe" test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Release -- --parallel none`, environment of `docs/guides/local-real-env-testing.md` §2) | 0 failed; 90-day expiry read back; CAS changes |
-| V-CB11 | Key scan on Couchbase, contract and cost | `CouchbaseKeyScanTests`; `GAMESERVER_PERF=1` 100 000-key paging | 0 failed; exactly-once and order; cost numbers written in PCR platform §27 |
+| V-CB11 | Key scan on Couchbase, contract and rate (orchestrator decision 2026-12-05) | `CouchbaseKeyScanTests` + scan cases of `CouchbaseStoreConformanceTests`; `GAMESERVER_PERF=1` full pass over 100 000 keys | 0 failed; exactly once, prefix respected; keys/second written in PCR platform §27 |
 | V-CB12 | Scan visibility and roles | expired document skipped; data-only runtime identity scans | as listed |
 
 ## Dependency summary
@@ -260,7 +259,7 @@ T072 → T073.
 | --- | --- |
 | US1-1..US1-5 touch | T012 (conformance 1–4, in-memory / File expiry), T014 (Couchbase) |
 | US1-6 File restart | T012 (`FileDocumentStoreTests`, reopen invariant of `FileStoreConformanceTests`) |
-| US2-1..US2-4 scan | T020, T024 (1–6), T026 |
+| US2-1..US2-4, US2-7 scan | T020, T024 (1–8), T025, T026 |
 | US2-5 constructor rule | T023 |
 | US2-6 old server | T022 (mapping, unit-level), V-CB11 note |
 | US3-1..US3-6 envelope | T030–T032 (formatter, consumer, parity, purge) |
@@ -271,8 +270,8 @@ T072 → T073.
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| Couchbase scan cost grows with `N²/Limit`; a game uses it on a large collection or on a hot path | Med | Contract and numbers in XML doc and PCR §27 (V-CB11); `IMaintenanceScanStore` forbidden in query handlers / resolvers (T023); consumer guide shows it only in a lease job |
-| KV range scan semantics on Couchbase differ from the docs read here (order, expired docs, prefix-end term, permissions, server < 7.6) | Med | Contract does not depend on server order (client sorts); gate rows V-CB11/V-CB12 decide the scan-type detail; old server → clear `NotSupportedException` |
+| A game uses the scan on the request path, or a job assumes an order or a cursor | Med | Contract (orchestrator decision 2026-12-05): unordered, one pass, restart = new pass, per-key work idempotent — in XML doc, PCR §27 and the consumer guide; `IMaintenanceScanStore` forbidden in query handlers / resolvers (T023); linear cost measured (V-CB11) |
+| KV range scan semantics on Couchbase differ from the docs read here (expired docs, empty-prefix range, unknown collection, permissions, server < 7.6) | Med | Contract does not depend on server order; gate rows V-CB11/V-CB12 check visibility and roles; old server → clear `NotSupportedException` |
 | Adding `operation`/`actorId` changes data-team ingestion and could duplicate keys of existing events | Med | Line-parity pin before the change (T002) and after (T032); `ledger`/`dev_command` drop their own keys; collision rule logs once per type; BC-3 in the release notes |
 | `Omit = Empty` drops a meaningful `false`/`""` for an event type that opts in | Low | Opt-in per type; framework types keep `Null`; rule documented; numbers kept |
 | Retention deletes files another deployment / game still needs (shared directory, prefix ambiguity) | Low | Only files older than the operator's retention; "one directory per deployment" in every retention doc; lock files never deleted |
