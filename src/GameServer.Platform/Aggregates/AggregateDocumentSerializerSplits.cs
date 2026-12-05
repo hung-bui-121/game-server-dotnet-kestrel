@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameServer.Aggregates;
+using GameServer.Errors;
 using GameServer.Platform.Persistence;
 
 namespace GameServer.Platform.Aggregates;
@@ -18,7 +19,88 @@ public sealed partial class AggregateDocumentSerializer
     /// (target upgraders) or the default. Rev 0, no document; <see cref="LoadedAggregate.FromSplit"/> unless the result is the default.
     /// A source failure never reports the source (it may not even be requested): only the target's failure is returned.
     /// </summary>
-    private AggregateReadFailure? ReadSplit(PlayerAggregateDescriptor target, string playerId, AggregateSplitInput input, out LoadedAggregate? loaded)
+    private AggregateReadFailure? ReadSplit(PlayerAggregateDescriptor target, string playerId, AggregateSplitInput input, out LoadedAggregate? loaded) =>
+        ReadSplit(target, playerId, input, countRead: true, out loaded);
+
+    /// <summary>
+    /// The split state of an absent target a writer carries into its source (FR-021, FR-024): <see cref="ReadSplit(PlayerAggregateDescriptor,
+    /// string, AggregateSplitInput, out LoadedAggregate?)"/> without counting <c>aggregate_split_reads_total</c>, which counts reads shown to a
+    /// reader, not the planning of a commit (026 review r1 m5). A state that cannot be built is reported once and thrown as the target's
+    /// typed read failure (never drop the moved part).
+    /// </summary>
+    internal LoadedAggregate LoadCarry(PlayerAggregateDescriptor target, string playerId, AggregateSplitInput input)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(input);
+        var failure = ReadSplit(target, playerId, input, countRead: false, out var loaded);
+        if (loaded is not null)
+        {
+            return loaded;
+        }
+
+        var reported = failure ?? throw new InvalidOperationException($"Splitting '{target.AggregateId}' of {playerId} gave neither a state nor a failure.");
+        _failures.Report(reported);
+        throw reported.ToException();
+    }
+
+    /// <summary>
+    /// 026 review r1 m3: a source document carries an entry for <paramref name="targetId"/>, which is no longer a declared split target of
+    /// <paramref name="source"/> (its <c>SplitFrom</c> was removed while entries remained). Writing the source would drop the entry, the only
+    /// copy of that part of the player's data: the write fails with <c>split_failed</c> on the undeclared target, reported once, nothing
+    /// committed. Fix: declare the split again, run the bulk upgrade of the source until the census shows <c>carrying none</c>, then remove it.
+    /// </summary>
+    internal GameServerException UndeclaredCarry(PlayerAggregateDescriptor source, string targetId, string playerId, int entrySchemaVersion)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var failure = new AggregateReadFailure(
+            targetId, playerId, AggregateReadFailureReason.SplitFailed, typeof(InvalidOperationException).FullName!, entrySchemaVersion, 0);
+        _failures.Report(failure);
+        return failure.ToException();
+    }
+
+    /// <summary>
+    /// 026 review r1 M1: true when an absent split target would read as its default only because its source, stored past
+    /// <see cref="AggregateSplit.SourceSchemaVersion"/> (and not ahead of the code), carries no entry for it. That is the player's true state
+    /// when the split state was the default, and also what a read outside a transaction sees between the per-document commit of a transaction
+    /// that inserted the target and rewrote the source: the caller re-reads such pairs inside a transaction. A damaged source envelope is false
+    /// (the load reports it). Allocates nothing.
+    /// </summary>
+    internal static bool IsUncarriedSplit(PlayerAggregateDescriptor target, PlayerAggregateDescriptor source, StoredDocument? targetDocument, StoredDocument? sourceDocument)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(source);
+        if (targetDocument is not null || sourceDocument is null || target.SplitFrom is not { } split)
+        {
+            return false;
+        }
+
+        var content = sourceDocument.Content;
+        int version;
+        try
+        {
+            version = JsonNumbers.ToInt32(content["schemaVersion"]) ?? 1;
+        }
+        catch (Exception ex) when (IsDamage(ex))
+        {
+            return false;
+        }
+
+        return version > split.SourceSchemaVersion
+            && version <= source.SchemaVersion
+            && content[SplitsField] switch
+            {
+                null => true,
+                JsonObject entries => !entries.ContainsKey(target.AggregateId),
+                _ => false,
+            };
+    }
+
+    private AggregateReadFailure? ReadSplit(
+        PlayerAggregateDescriptor target,
+        string playerId,
+        AggregateSplitInput input,
+        bool countRead,
+        out LoadedAggregate? loaded)
     {
         loaded = null;
         var split = target.SplitFrom!;
@@ -99,7 +181,11 @@ public sealed partial class AggregateDocumentSerializer
             return SplitFailure(target, playerId, ex.GetType());
         }
 
-        _metrics.AggregateSplitRead(target.AggregateId);
+        if (countRead)
+        {
+            _metrics.AggregateSplitRead(target.AggregateId);
+        }
+
         loaded = new LoadedAggregate(target, playerId, null, 0, target.SchemaVersion, false, typed, canonical, fromSplit: true);
         return null;
     }
