@@ -196,6 +196,10 @@ initialSchemaVersion = 1)` — `sourceSchemaVersion` là version cuối của so
 (null = mặc định), phải thuần (không clock, config, random, I/O). Luật startup (một dòng mỗi lỗi, `… (FG-062).`): source chưa đăng
 ký, source = target, `sourceSchemaVersion` ngoài 1..`SchemaVersion` source − 1, `initialSchemaVersion` ngoài 1..`SchemaVersion`
 target, `initialState` null, `profile` là target hoặc source, chuỗi split (target cũng là source). Một source có thể có nhiều target.
+Source có client state filter (`wallet`, `inventory` của economy, hoặc aggregate game có `AddClientStateFilter`) bị từ chối ở mọi host
+mode (serve, provision, census, bulk upgrade): `[aggregate {target}] is split from '{source}', which has a client state filter: …
+(FG-062). Fix: …` — state split dựng từ toàn bộ state đã lưu của source, nên sẽ chép phần filter giấu (số dư ẩn) sang target không có
+filter đó (r3 close review M2; `AggregateEvolutionCheck` của kit không có luật này vì không có DI).
 
 **State split của target chưa có document (FR-011, một cài đặt duy nhất):**
 

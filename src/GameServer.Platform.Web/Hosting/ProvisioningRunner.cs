@@ -1,4 +1,5 @@
 using System.Globalization;
+using GameServer.Platform.Aggregates;
 using GameServer.Platform.Config;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Registry;
@@ -82,7 +83,11 @@ internal static class ProvisioningRunner
         services.GetRequiredService<GameConfigLoad>().Mode = GameConfigLoadMode.NotLoaded;
         services.GetRequiredService<ConfigCatalogStore>().NotLoaded();
         var options = services.GetRequiredService<GameServerOptions>();
-        var errors = services.GetRequiredService<ModuleRegistry>().Validate(options, config: null).ToList();
+        var registry = services.GetRequiredService<ModuleRegistry>();
+        var errors = registry.Validate(options, config: null).ToList();
+
+        // r3 close review M2: the bulk upgrade materializes split targets, so a split of a filtered source is refused here as well.
+        errors.AddRange(services.GetRequiredService<ClientStateFilters>().CheckSplitSources(registry.Aggregates));
 
         // Declarations are checked even though nothing is mapped here (spec edge case --provision): duplicate names, templates, mappers.
         errors.AddRange(services.GetRequiredService<WireCatalog>().Validate());

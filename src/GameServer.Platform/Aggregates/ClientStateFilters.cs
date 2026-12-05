@@ -159,6 +159,34 @@ public sealed class ClientStateFilters
         return lines;
     }
 
+    /// <summary>
+    /// r3 close review M2: one startup line per aggregate whose <see cref="PlayerAggregateDescriptor.SplitFrom"/> names a source with a
+    /// client state filter (the economy's <c>wallet</c> and <c>inventory</c>). The split state is built from the source's whole stored
+    /// state, the part the filter keeps off the client included, and the target's own filters do not know that part. Creates no filter
+    /// function, so it runs in every host mode; a registration that cannot be resolved gives no line (<see cref="Check"/> reports it).
+    /// </summary>
+    public IReadOnlyList<string> CheckSplitSources(IReadOnlyDictionary<string, PlayerAggregateDescriptor> aggregates)
+    {
+        ArgumentNullException.ThrowIfNull(aggregates);
+        Dictionary<string, IClientStateFilter[]> byAggregate;
+        try
+        {
+            byAggregate = _byAggregate.Value;
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            return [];
+        }
+
+        return
+        [
+            .. aggregates.Values
+                .Where(a => a.SplitFrom?.SourceAggregateId is { } source && byAggregate.ContainsKey(source))
+                .OrderBy(a => a.AggregateId, StringComparer.Ordinal)
+                .Select(a => FilteredSplitSource(a.AggregateId, a.SplitFrom!.SourceAggregateId!)),
+        ];
+    }
+
     private static IEnumerable<string> Create(IClientStateFilter filter)
     {
         try
@@ -191,6 +219,11 @@ public sealed class ClientStateFilters
     private static string NotCreated(string aggregateId, Exception exception) =>
         $"[aggregate {aggregateId}] its client state filter could not be created: {exception.GetType().Name}: {exception.Message.TrimEnd('.')}. " +
         "Fix: correct the factory given to AddClientStateFilter; it runs once at startup, after the config phase.";
+
+    private static string FilteredSplitSource(string target, string source) =>
+        $"[aggregate {target}] is split from '{source}', which has a client state filter: the split state would copy what that filter keeps " +
+        $"off the client into '{target}', which the filter does not cover (FG-062). Fix: keep that data in '{source}', or split an " +
+        "aggregate without a client state filter.";
 
     private static string RegistrationFailed(Exception exception) =>
         "[client state filters] an IClientStateFilter registration could not be resolved: " +
