@@ -271,7 +271,7 @@ Health endpoints (`/health/live`, `/health/ready`) do module `platform.observabi
 | Policy/service của module | `ConfigureExtensions(x => x.ReplacePolicy<TService, TImpl>())` |
 | Gate (maintenance/version) | đăng ký `IGateEvaluator` |
 | Outbox consumer | đăng ký `IOutboxConsumer` cho một `kind` |
-| Document store | `ITransactionalDocumentStore` + `IKeyValueStore` (Couchbase; in-memory chỉ Development/Test — startup chặn ở môi trường khác) |
+| Document store | `ITransactionalDocumentStore` + `IKeyValueStore` (Couchbase; in-memory chỉ Development/Test — startup chặn ở môi trường khác); `IKeyValueStore.TouchAsync` (slice 025) là member bắt buộc của mọi store tự viết — mục 27 |
 | Command guard | `ICommandGuard` (chạy trước mỗi lần thực thi mới) |
 | Scope theo request (slice 024) | `Command.Define<TReq, TRes>(bound).HandledBy<H>().ScopedBy<TScope>()`, `TScope : ICommandScopeResolver<TReq>` (Core): tạo từ DI mỗi lần thực thi; constructor theo luật của query handler (không store, runner, writer, provider — một dòng startup mỗi tham số); kiểu không resolve scope cho `TReq` → một dòng startup; `ReplaceHandler` giữ scope resolver — mục 2 |
 | Identity provider | `IIdentityProviderAdapter` (module identity, slice 009) |
@@ -281,6 +281,7 @@ Health endpoints (`/health/live`, `/health/ready`) do module `platform.observabi
 | Lease job (slice 010) | `ModuleDescriptor.Jobs = [new JobDescriptor(name, typeof(TJob), intervalSeconds)]`, `TJob : ILeaseJob` (Core) — mục 16 |
 | Xoá dữ liệu player (slice 010) | `CollectionSpec(..., Deletion: DeletionTreatment, PlayerField = "playerId")` bắt buộc; `ModuleDescriptor.DeletionSteps = [new DeletionStepRegistration(name, typeof(TStep))]`, `TStep : IAccountDeletionStep` — mục 16 |
 | Truy vấn bảo trì (slice 010) | `IMaintenanceQueryStore` (`QueryDueAsync`, `QueryReferencesAsync`; in-memory và Couchbase) — chỉ cho job |
+| Quét key cho job (slice 025) | `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery)`: một lượt duyệt không thứ tự, stream, các key của một collection theo prefix (in-memory, File, Couchbase 7.6+ KV range scan) — chỉ cho job, cấm ở query handler và resolver — mục 27 |
 | Hook sau command (slice 010) | `MapPlayerCommand(..., afterExecute)` / `MapGmCommand(..., afterExecute)`: `Func<CommandExecution, HttpContext, Task>` chạy sau commit **hoặc** replay (execution có receipt), không chạy khi bị từ chối bằng mã nghiệp vụ; dùng để làm mới cache của instance phục vụ (vd. `ProfileCache`) |
 
 ## 12. GM API dùng chung (semantic — slice 004)
@@ -663,6 +664,7 @@ trường chỉ gồm định danh:
 | --- | --- | --- |
 | `QueryDueAsync(DueQuery)`: trường thời gian `<= now`, trường unset `IS NOT VALUED`, cũ nhất trước rồi theo key | record đến hạn (`nextAttemptAtUtc`), profile hết grace (`state.deleted.purgeAfterUtc`, định dạng STJ — `DueTimeFormat.Json`) | `ix_account_deletions_due (nextAttemptAtUtc, META().id) WHERE purgedAtUtc IS NOT VALUED`, `ix_profile_deletion_due (state.deleted.purgeAfterUtc, META().id) WHERE state.deleted.purgeStartedAtUtc IS NOT VALUED`: đọc theo thứ tự index, không sort. (Bản đầu không có `META().id` trong key → planner sort **toàn bộ backlog đến hạn** mỗi run — sửa khi chạy EXPLAIN ở T052) |
 | `QueryReferencesAsync(ReferenceQuery)`: trường = giá trị, theo key, `AfterKey` (thêm ở slice 010, additive) để phân trang qua document job không đổi | các step purge, `ScrubOutboxAsync` | index `_player_ref (field, META().id)` của mọi collection Anonymize/Remove (receipts, gm_audit, identities, sessions, extref_claims, counter_log; `ledger` cho tới slice 019): thứ tự index, LIMIT đẩy xuống, không sort (assert trên EXPLAIN). Bản trước review T054 dùng `ix_receipts_player`/`ix_ledger_player`/`ix_gm_audit_player` (khoá thứ hai `committedAtUtc`) → sort toàn bộ lịch sử của player mỗi batch (~n²/BatchSize) — đã sửa. Không truy vấn nào primary/sequential scan |
+| `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery)` (slice 025, interface riêng): mọi key của collection bắt đầu bằng prefix, một lượt, không thứ tự | collection không có field/index để truy vấn (slice 026: mọi `pa_*`) | **không index**: Couchbase KV range scan (ids only, Server 7.6+, `Data Reader`), chi phí tuyến tính theo collection; đọc snapshot trên đĩa của vbucket — mục 27 |
 
 **Store primitive mới:** `ITransactionContext.RemoveAsync(StoredDocument existing)` (Couchbase `AttemptContext.RemoveAsync`;
 in-memory: staged remove, có version check, rollback giữ document; conformance chạy cả hai store).
@@ -769,6 +771,8 @@ profile Dev ngoài Development/Test ở ba lớp (startup, pipeline, runner — 
 | `Couchbase` | dev, beta, uat, live | mọi môi trường |
 
 Store bị từ chối thì thư mục/kết nối không bị chạm tới (lỗi báo trước khi store mở).
+
+- **Touch (slice 025):** `IKeyValueStore.TouchAsync(key, expiry, ct)` đổi expiry của document key-value mà không ghi lại nội dung: `true` khi document còn, `false` khi không có / đã hết hạn; `expiry` null = không bao giờ hết hạn, ≤ 0 → `ArgumentOutOfRangeException`. Đổi CAS (handle đọc trước touch thua CAS). Bị từ chối ở cùng collection như ghi (`receipts`, `pa_*`). Couchbase: **không durable** (SDK không có durability cho touch) — failover ngay sau touch có thể mất expiry mới, document hết hạn theo giờ cũ. File store giữ expiry qua restart. Mục 27.
 
 ### File store (semantic với công cụ dev)
 
@@ -1002,8 +1006,10 @@ Mỗi record là **một** object JSON trên một dòng (UTF-8, không BOM, `\n
 | 8 | `{time}Utc` | string | cùng thời điểm, `yyyy-MM-ddTHH:mm:ss.fffZ` (cắt tới millisecond **trước** khi đổi múi giờ) |
 | 9 | `timeZone` | string | tên IANA của deployment (`UTC` chỉ khi mặc định ở Development/Test) |
 | 10 | `utcOffset` | string | `±hh:mm` tại thời điểm đó (`+00:00` cho UTC, không bao giờ `Z`) |
-| 11 | `receiptId` | string | chỉ event qua outbox (payment) |
-| 12.. | field theo type | — | null không ghi; field trùng tên envelope bị bỏ (log lỗi một lần mỗi type) |
+| 11 | `receiptId` | string | chỉ event qua outbox (payment, `ledger`, `dev_command`, event game từ command) |
+| 12 | `operation` | string | slice 025: operation của command đã ghi event (ví dụ `iap.purchase`, `economy.adjust`) — mọi event qua outbox |
+| 13 | `actorId` | string | slice 025: chỉ khi actor của command khác player (`staff-7`, `system:identity.account-purge`); command của chính player không có key này |
+| 14.. | field theo type | — | null không ghi (event `Omit = Empty` bỏ thêm field rỗng, mục 27); field trùng tên envelope **mà record này ghi** bị bỏ (log lỗi một lần mỗi type): `operation`/`actorId` chỉ tính là tên envelope trên record có chúng (event best effort giữ field cùng tên) |
 
 `{time}` là `chargeTime` (payment) và `activeTime` (login). `log_month`/`log_date` = 7/10 ký tự đầu của `{time}` (lịch local
 của deployment, theo yêu cầu owner); muốn lịch UTC dùng `{time}Utc`. Một deployment = một múi giờ (không theo player).
@@ -1026,7 +1032,8 @@ của deployment, theo yêu cầu owner); muốn lịch UTC dùng `{time}Utc`. M
 
 `dev_command` v1 (slice 021 FR-006; owner: `userID` = player bị tác động, `commandTime`): `commandTime`/`commandTimeUtc` (giờ commit),
 `receiptId`, `operation` (ví dụ `cheat.grant`), `actorType` (`player`, `gm`, `system`), `actorId` (chỉ khi actor khác player, ví dụ
-GM). Deployment = `gameId` + `environmentId` của envelope. Entry outbox thêm 203–222 byte vào receipt của command Dev (đo với `cheat.grant`, actor player / GM) cho tới khi relay xong.
+GM). Từ slice 025 `operation` và `actorId` là key của envelope (vị trí 12, 13); payload outbox chỉ còn `actorType` — dòng giữ nguyên bộ key
+và giá trị, `schemaVersion` vẫn 1. Deployment = `gameId` + `environmentId` của envelope. Entry outbox thêm 203–222 byte vào receipt của command Dev (đo với `cheat.grant`, actor player / GM) cho tới khi relay xong.
 
 `login` (owner: `userID`, `activeTime`): `activeTime`/`activeTimeUtc` (giờ login thành công hoặc request được xác thực),
 `source` (`login` | `resume`), `provider` (chỉ `source=login`: `guest`, `pgs`, `gamecenter` hoặc provider của game),
@@ -1054,15 +1061,18 @@ xuất hiện (lọc theo `schemaVersion`).
 - Một writer cho mỗi (game, instance, thư mục): lock `.{gameId}-{instanceId}.lock` (`FileShare.None`) lấy trong
   `StartingAsync` (trước khi server nghe — [VERIFY] V3 đã kiểm trên Windows và Linux); bận → exit 1, thông báo nêu
   `Observability:InstanceId`. Lock không đáng tin trên NFS/SMB: chỉ volume local/block.
-- **Kubernetes**: Deployment + instance id mặc định `HOSTNAME` → tên pod đổi mỗi lần restart → file mới mỗi lần, và
-  `RetainLocalDays` chỉ dọn file của **chính** instance id hiện tại (file của pod cũ ở lại). Dùng StatefulSet (tên pod ổn
-  định) hoặc đặt `Observability:InstanceId` rõ ràng. `Directory` mặc định `analytics` nằm trong filesystem của container (mất
+- **Kubernetes**: Deployment + instance id mặc định `HOSTNAME` → tên pod đổi mỗi lần restart → file mới mỗi lần; từ slice 025
+  `RetainLocalDays` dọn file cũ của **mọi** instance của game trong thư mục (file của pod cũ được pod còn lại dọn). StatefulSet
+  (tên pod ổn định) hoặc `Observability:InstanceId` rõ ràng vẫn nên dùng để số file không tăng theo số lần restart. `Directory` mặc định `analytics` nằm trong filesystem của container (mất
   khi container bị thay): mount volume bền và trỏ `GameServer:Analytics:Directory` vào đó lúc deploy (ví dụ
   `GameServer__Analytics__Directory=/var/lib/gameserver/analytics`); flavor mẫu không đặt đường dẫn tuyệt đối.
 - Ghi file là I/O đồng bộ dưới một lock, không theo cancellation: đĩa treo (I/O stall) chặn dispatcher và **ngân sách drain
   lúc dừng không giới hạn được** trường hợp này (process chờ tới khi orchestrator kill). Payment vẫn an toàn (receipt chờ
   sweeper); login còn trong hàng đợi mất.
-- Server không xoá file analytics trừ khi đặt `GameServer:Analytics:RetainLocalDays` (chỉ file của chính instance cũ hơn N ngày UTC).
+- Server không xoá file analytics trừ khi đặt `GameServer:Analytics:RetainLocalDays`: khi start và mỗi lần đổi ngày UTC, xoá file dữ liệu
+  của **mọi instance của game** (tên bắt đầu bằng `{gameId}-`) có ngày UTC trước hôm nay − N; file lock và file khác giữ nguyên; file
+  không xoá được bỏ qua (một Warning mỗi lượt, lượt sau thử lại). **Một thư mục analytics cho mỗi deployment**: beta và uat của một game,
+  hay game `x` và `x-y`, không được dùng chung (slice 025, mục 27).
 
 ### Cấu hình (vận hành; section `GameServer:Analytics`, kiểu `AnalyticsOptions`, `ValidateOnStart`)
 
@@ -1076,7 +1086,7 @@ xuất hiện (lọc theo `schemaVersion`).
 | `GameServer:Analytics:ResumeTrackerCapacity` | `200000` | 1 000..10 000 000 | player nhớ cho quy tắc resume mỗi ngày local mỗi instance |
 | `GameServer:Analytics:LowDiskBytes` | `1073741824` | ≥ 0 | ngưỡng Degraded |
 | `GameServer:Analytics:ErrorWindowSeconds` | `300` | 10..86 400 | Degraded sau lỗi sink |
-| `GameServer:Analytics:RetainLocalDays` | (không = không xoá) | ≥ 1 | |
+| `GameServer:Analytics:RetainLocalDays` | (không = không xoá) | ≥ 1 | file của mọi instance của game trong thư mục (slice 025) |
 
 "Active" = `Enabled` **và** có ít nhất một `IAnalyticsSink` đăng ký (SD5). Không key nào là secret (không thêm vào
 `GameServer:SecretKeys`). `--provision` không đọc setting analytics, không tạo thư mục/lock/file. Flavor mẫu: cả năm flavor
@@ -1111,7 +1121,7 @@ cùng kind → lỗi khởi động `[outbox] two consumers handle kind 'analyti
 | Điểm | Cách dùng |
 | --- | --- |
 | Sink mới (P1: Couchbase, Kafka, HTTP) | đăng ký thêm `IAnalyticsSink` (`GameServer.Platform.Analytics`); nhận đúng các byte của file sink; payment chỉ ack khi **mọi** sink thành công |
-| Event at-least-once từ command | `ctx.AddAnalyticsEvent(new AnalyticsEventType(name, version, timeField), fields)` (Core, `GameServer.Analytics`); file riêng theo `name`. **Preview**: field của event game chưa phải hợp đồng công bố |
+| Event at-least-once từ command | `ctx.AddAnalyticsEvent(new AnalyticsEventType(name, version, timeField), fields)` (Core, `GameServer.Analytics`); file riêng theo `name`; envelope tự thêm `operation` và `actorId` (slice 025); `new AnalyticsEventType(...) { Omit = AnalyticsFieldOmission.Empty }` bỏ field rỗng (mục 27). **Preview**: field của event game chưa phải hợp đồng công bố |
 | Event best effort từ adapter | `IAnalyticsEmitter.TryEmit(type, userId, occurredAtUtc, fields)` |
 | Host | `gameServer.AddAnalyticsFiles()` (`GameServer.Platform.Observability.Analytics`) — host mẫu gọi sau `AddObservability()`; idempotent (gọi hai lần = một lần). `Enabled=true` mà không có sink nào: Staging/Production **lỗi khởi động** (exit 1, nêu cách sửa `AddAnalyticsFiles()` hoặc `GameServer:Analytics:Enabled=false`); Development/Test → inactive + một warning, entry payment được ack mà không ghi |
 
@@ -2277,3 +2287,100 @@ của runner); `Seed(playerId, aggregateId, state)`, `Break(playerId, aggregateI
 | 1 | Export wire contract có `kind` trước `operation` | test ghim JSON export | cập nhật golden |
 | 2 | Tên operation chung cho command và query | module có command và query trùng tên | đổi tên query |
 | 3 | `CommandRouteValidator` nhận thêm tham số tuỳ chọn (tập operation query); `EndpointCatalogValidator` báo route query/command map lệch | code gọi thẳng validator | không cần (tham số tuỳ chọn) |
+
+## 27. Store và analytics cho job (slice 025 — FG-060, FG-061, FG-064 a/b/d; FR-001..FR-056)
+
+Bốn thay đổi nhỏ cho job và data team: đổi expiry không ghi lại document, duyệt key của một collection không có index, envelope
+analytics mang `operation`/`actorId`, event bỏ field rỗng, retention dọn file của mọi instance.
+
+### Touch key-value (semantic với store tự viết — FR-001..FR-009)
+
+- `Task<bool> IKeyValueStore.TouchAsync(DocumentKey key, TimeSpan? expiry, CancellationToken)`: đặt expiry mới (tính từ bây giờ)
+  cho document key-value, nội dung giữ nguyên. `true` = document còn; `false` = không có hoặc đã hết hạn (không tạo document).
+  `expiry` null = không bao giờ hết hạn; `expiry <= 0` → `ArgumentOutOfRangeException` (`ParamName` "expiry"), kiểm trước khi gọi
+  store (`KeyValueExpiry.EnsureValidTouch`).
+- Đổi CAS: `ReplaceAsync`/`RemoveAsync` với handle đọc trước touch trả `false`. Touch và CAS replace chạy đua: lệnh tới sau thắng;
+  replace tự đặt expiry của nó.
+- Từ chối như ghi: `receipts` và `pa_*` (aggregate chỉ ghi qua transaction) → `InvalidOperationException`.
+- Couchbase: `collection.TouchAsync`, **không durable** (SDK không có durability cho touch): failover ngay sau touch có thể mất
+  expiry mới, document hết hạn theo giờ cũ. Expiry > 30 ngày dùng đường giờ tuyệt đối của SDK (đã kiểm 90 ngày, V-CB10).
+  In-memory: dưới lock, `Write` lại cùng nội dung với expiry mới (version tăng). File: expiry mới sống qua restart.
+- Store tự viết **phải** cài (member trừu tượng, CS0535 khi bump — BC-1); decorator đếm/forward như ghi.
+- Test: `StoreConformanceTests` (4 ca, chạy trên in-memory, File, Couchbase), `InMemoryDocumentStoreTouchTests`,
+  `FileDocumentStoreTests.A_touched_expiry_survives_a_restart_and_an_expired_document_cannot_be_touched`, `CouchbaseTouchTests`.
+
+### Quét key (semantic với job — FR-010..FR-022)
+
+- `IMaintenanceScanStore.ScanKeysAsync(KeyScanQuery query, CancellationToken)` → `IAsyncEnumerable<string>`; interface riêng,
+  đăng ký → cùng instance store (`AddInMemoryDocumentStore`, File, `AddCouchbaseDocumentStore`). `KeyScanQuery(Collection, Prefix = "")`:
+  tên collection theo luật truy vấn bảo trì, prefix khác null và ≤ 250 byte UTF-8, `""` = cả collection. Query sai →
+  `ArgumentException` ngay khi gọi (trước khi enumerate).
+- Hợp đồng: enumerate = **một lượt đầy đủ** qua các key của collection bắt đầu bằng prefix; chỉ key (đọc nội dung bằng `GetAsync`);
+  **thứ tự không xác định** (in-memory/File tình cờ theo ordinal — không test, doc hay caller nào dựa vào); document tồn tại suốt lượt
+  được trả đúng một lần; document tạo/xoá trong lượt có thể có hoặc không; document hết hạn bị bỏ khi store biết. Enumerate hai lần =
+  hai lượt. Cancellation dừng lượt (`OperationCanceledException`). Collection chưa provision → `CollectionNotProvisionedException`
+  từ enumeration. Mọi collection đã provision quét được, kể cả `pa_*` và `receipts` (chỉ đọc).
+- Không có cursor: tiếp tục là việc của caller. Job làm việc idempotent theo từng key và bắt đầu lượt mới sau crash, mất lease hay
+  run bị huỷ. Ví dụ đã compile: `OrphanSweepJob` trong `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` (consumer guide §18.2).
+- In-memory/File: dưới lock, snapshot key còn sống của collection theo prefix, trả ngoài lock, kiểm token giữa các key.
+- Couchbase: KV range scan, `ScanOptions().IdsOnly(true)`; `PrefixScan(prefix)`, prefix rỗng → `RangeScan()`; id trả ngay khi SDK
+  stream (không buffer, không sort). Cần **Couchbase Server 7.6+** (server cũ → `NotSupportedException` có `Fix:`, không kiểm lúc
+  startup) và `Data Reader` (identity runtime chỉ data có quyền này — đã kiểm). Chi phí: mỗi id đọc một lần, tuyến tính theo
+  collection. **Độ mới:** range scan đọc **snapshot trên đĩa** của từng vbucket — document ghi hoặc xoá ngay trước/trong lượt mà còn
+  trong hàng ghi đĩa có thể thiếu / vẫn còn (EE 7.6.13: ngay sau 100 000 insert, một lượt thấy 55 823). "Tồn tại suốt lượt" trên
+  Couchbase = "đã nằm trong snapshot của vbucket trước khi lượt bắt đầu" (đã xuống đĩa, cộng một độ trễ ngắn: ngay sau ack
+  `PersistToMajority` của 200 key, các lượt thấy 184, 191, 197 rồi 200); job bỏ qua key mà `GetAsync` trả null và dựa vào lượt sau.
+  Test Couchbase ghi không durability rồi lặp scan thường tới khi thấy các lần ghi (`CouchbaseScanWrites`); scan `ConsistentWith`
+  mutation token không dùng được (với 100 000 token, `RangeScanCreate` không trả lời trong 15 phút; SDK 3.10).
+- Cấm ở đường request: `ConstructorDependencies.Forbidden` có `IMaintenanceScanStore` — query handler, scope resolver và
+  resolver tự cấp quyền nhận nó → một dòng startup `… takes IMaintenanceScanStore '…'`.
+- Đo (V-CB11, opt-in `GAMESERVER_PERF=1`, `CouchbaseKeyScanTests`): 100 000 key dưới một prefix, 3 lượt:
+  823–840 ms một lượt = **~120 000 key/giây**, key đầu sau 1–2 ms (EE 7.6.13 một node local, 2026-12-05).
+  Chi phí tuyến tính: ước lượng ~8 s cho 1 triệu key trên cùng máy.
+- Test: `StoreConformanceTests` (7 ca quét), `KeyScanQueryTests`, `InMemoryDocumentStoreScanTests`, `KeyScanJobTests`,
+  `QueryStartupAndLimitTests`, `CouchbaseKeyScanTests`.
+
+### Envelope analytics: `operation` và `actorId` (semantic với data team — FR-030..FR-037)
+
+- Mọi dòng của event qua outbox (payment, `ledger`, `dev_command`, event game từ command) có `operation` (operation của command)
+  ngay sau `receiptId`, rồi `actorId` khi actor khác player (so sánh ordinal; GM `staff-7`, system `system:identity.account-purge`).
+  Command của chính player: không có `actorId`. Event best effort (login): không key nào.
+- Va chạm theo từng record: field của type tên `operation`/`actorId` bị bỏ (một Error mỗi type) chỉ trên record mà envelope ghi key
+  đó; event best effort hoặc record không có actor khác giữ field cùng tên.
+- `ledger` và `dev_command` thôi mang bản sao trong payload outbox (`LedgerFields.ActorId`, `DevCommandFields.Operation`/`ActorId`
+  bỏ; `EconomyAnalytics.Fields(source, resource, delta, balanceAfter)`, `DevCommandAnalytics.Fields(actorType)`). Dòng giữ nguyên bộ
+  key và giá trị (thêm `operation`), `schemaVersion` vẫn 1 — ghim bằng `AnalyticsLineParityTests` (fixture `analytics-lines-v080.json`
+  tạo ở `v0.8.0`).
+- `AnalyticsEnvelope(..., object Fields, string? Operation = null, string? ActorId = null)`: sink tự viết nhận cùng byte.
+
+### Bỏ field rỗng theo type (semantic với code module — FR-040..FR-046)
+
+- `AnalyticsEventType.Omit` (`AnalyticsFieldOmission`): `Null` (mặc định, như `v0.8.0`) bỏ field null cấp trên cùng; `Empty` bỏ thêm,
+  đệ quy, member có giá trị `""`, `false`, mảng rỗng, object rỗng sau khi tỉa. Số giữ nguyên (cả 0). Phần tử mảng giữ vị trí: object
+  trong mảng được tỉa (có thể thành `{}`), null/`""`/`false` trong mảng giữ.
+- Áp một lần: `AddAnalyticsEvent` tỉa payload lưu trong receipt (`AnalyticsFields.Omit`); event emit (best effort) của type `Empty`
+  được formatter tỉa trên bản sao (object của caller không đổi). `Omit` không lưu trong payload outbox. Type của framework giữ `Null`.
+- Enum trong field: serializer mặc định ghi số — muốn chuỗi thì đặt `JsonStringEnumConverter` trên property.
+
+### Retention analytics (semantic với vận hành — FR-050..FR-056)
+
+- `RetainLocalDays` = N: khi start và mỗi lần đổi ngày UTC, sink xoá file dữ liệu của **mọi instance của game** trong thư mục
+  (`AnalyticsFileNames.IsGameDataFile`: tên parse được, owner bắt đầu bằng `GamePrefix` = `{gameId}-` đã làm sạch) có ngày UTC trước
+  hôm nay − N. File ngày hôm nay − N trở đi không bao giờ bị xoá; file lock và file khác giữ.
+- Mỗi file một `try/catch`: file không xoá được bị bỏ qua, lượt chạy tiếp; một Warning mỗi lượt (số file, thư mục); một Information
+  khi có file bị xoá (tổng, bao nhiêu của instance khác). Lượt sau (ngày UTC sau) thử lại.
+- **Một thư mục analytics cho mỗi deployment**: beta và uat của một game, hay game `x` và `x-y` (`x-` là prefix của `x-y-…`), không
+  dùng chung một thư mục.
+- Thư mục trên SSD / block volume (FG-064 e, nhắc lại): mỗi batch có record outbox `fsync` trên đường ack inline.
+- Test: `AnalyticsFileSinkTests.Retention_deletes_old_files_of_every_instance_of_the_game`,
+  `An_undeletable_file_does_not_stop_the_retention_pass`.
+
+### Breaking (slice 025 — so với `v0.8.0`)
+
+| # | Thay đổi | Thấy ở đâu | Việc của game |
+| --- | --- | --- | --- |
+| BC-1 | `IKeyValueStore` thêm member trừu tượng `TouchAsync` | mọi store/decorator tự viết: CS0535 | cài (forward tới store bên trong; đếm như ghi) |
+| BC-2 | `AnalyticsEnvelope` thêm hai tham số vị trí (`Operation`, `ActorId`) | code deconstruct nó hoặc chưa build lại (sink/test tự viết) | build lại; tạo với 6 tham số vẫn compile |
+| BC-3 | Dòng analytics qua outbox thêm `operation` (luôn) và `actorId` (actor ≠ player); field cùng tên của event game qua outbox bị bỏ (envelope thắng, một Error mỗi type) | ingestion của data team (cột mới trên mọi event của command, ví dụ `payment`); event game có field như vậy | nhận cột mới; đổi tên field của game |
+| BC-4 | `EconomyAnalytics.Fields`, `DevCommandAnalytics.Fields` bỏ tham số player/actor (và operation); `LedgerFields.ActorId`, `DevCommandFields.Operation`/`ActorId` bỏ; payload receipt không còn các key đó | code gọi helper; test đọc `actorId`/`operation` từ payload outbox | gọi chữ ký mới; đọc dòng record (key vẫn có, từ envelope) |
+| BC-5 | `RetainLocalDays` xoá file cũ của **mọi** instance của game trong thư mục | vận hành dùng chung một thư mục cho nhiều deployment cùng game id, hoặc game `x` và `x-y` | một thư mục analytics cho mỗi deployment |

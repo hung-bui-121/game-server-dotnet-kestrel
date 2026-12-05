@@ -29,6 +29,9 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 - `instanceId` không nhất thiết ổn định: trên Kubernetes Deployment (instance id mặc định = `HOSTNAME` = tên pod) mỗi lần pod
   restart là một `instanceId` mới, tức một bộ file mới. Đừng giả định một instance = một file mỗi ngày; gom theo `event` và
   ngày trong record. Vận hành (StatefulSet hoặc `Observability:InstanceId`, volume bền): `docs/guides/environments-and-local-run.md` mục 7.2.
+- Retention trên volume của server (`GameServer:Analytics:RetainLocalDays`, slice 025): xoá file cũ của **mọi** instance của game
+  trong thư mục, kể cả file của pod đã bị thay. Shipper phải đẩy file đi trước khi tới hạn đó. Thư mục nằm trên SSD / block volume:
+  mỗi batch có record ít-nhất-một-lần được `fsync` trước khi xác nhận.
 
 ## 3. Field chung (mọi record)
 
@@ -44,9 +47,12 @@ purchase bị từ chối (`ALREADY_GRANTED`, `INVALID_RECEIPT`, sản phẩm kh
 | `{time}Utc` | string | cùng thời điểm theo UTC, ví dụ `2026-10-30T14:05:09.123Z` |
 | `timeZone` | string | múi giờ IANA của deployment, ví dụ `Asia/Ho_Chi_Minh`, `Asia/Taipei`, `Europe/London` (`UTC` chỉ ở dev/test) |
 | `utcOffset` | string | offset **tại thời điểm đó** (`+07:00`; `Europe/London` là `+00:00` mùa đông, `+01:00` mùa hè) |
+| `receiptId` | string | receipt của server — chỉ record ít-nhất-một-lần (payment, ledger, dev_command, event của game từ command) |
+| `operation` | string | (slice 025) lệnh server đã ghi record, ví dụ `iap.purchase`, `economy.adjust`, `cheat.grant` — cùng các record có `receiptId` |
+| `actorId` | string, tuỳ chọn | (slice 025) chỉ khi người chạy lệnh không phải chính player: staff id của GM, `system:…` của job |
 
-`{time}` là `chargeTime` với payment, `changeTime` với ledger, `activeTime` với login và `commandTime` với dev_command. `receiptId` (receipt của server) có ở
-payment, ledger và dev_command.
+`{time}` là `chargeTime` với payment, `changeTime` với ledger, `activeTime` với login và `commandTime` với dev_command. Field chung
+đứng trước field riêng của event, theo thứ tự bảng trên. `login` không có `receiptId`, `operation`, `actorId`.
 
 ### Ngữ nghĩa thời gian
 
@@ -104,16 +110,20 @@ Một record cho mỗi thay đổi số dư của một resource; một lệnh c
 | `balanceAfter` | int64 | số dư sau thay đổi |
 | `externalReference` | string, tuỳ chọn | tham chiếu của nguồn: id vật phẩm shop, id trận, với `iap` là `transactionID` của record `payment` (không bao giờ là purchase token) |
 | `orderId` | string, tuỳ chọn | order id của store (IAP) |
-| `actorId` | string, tuỳ chọn | chỉ khi người làm thay đổi không phải player: staff id với `gm_adjust` |
+| `actorId` | string, tuỳ chọn | field chung (mục 3): chỉ khi người làm thay đổi không phải player, ví dụ staff id với `gm_adjust` |
 
 Dedupe theo `eventId` (bản sao của một record giống nhau ở mọi field, trừ có thể `userID` sau purge, như payment). Tổng `delta`
 theo `userID` + `resource` (sau dedupe) = số dư hiện tại của player, trừ thay đổi từ trước slice 019 (nằm ở collection `ledger`
 cũ của database, nếu deployment đã chạy bản cũ).
 
+Từ slice 025 `actorId` (và `operation`) là field chung của envelope; dòng `ledger` có cùng các key và giá trị như trước, thêm
+`operation`, `schemaVersion` vẫn 1.
+
 ### `dev_command` v1 (slice 021)
 
-Field ngoài envelope: `commandTime`/`commandTimeUtc` (giờ commit), `receiptId`, `operation` (ví dụ `cheat.grant`), `actorType`
-(`player`, `gm`, `system`), `actorId` (chỉ khi người chạy không phải chính player, ví dụ GM). Thay đổi số dư do cheat vẫn có record
+Field: `commandTime`/`commandTimeUtc` (giờ commit), `receiptId`, `operation` (ví dụ `cheat.grant`), `actorType`
+(`player`, `gm`, `system`), `actorId` (chỉ khi người chạy không phải chính player, ví dụ GM). Từ slice 025 `operation` và `actorId`
+là field chung (mục 3); bộ key và giá trị của dòng không đổi, `schemaVersion` vẫn 1. Thay đổi số dư do cheat vẫn có record
 `ledger` riêng (`sourceType` của cheat).
 
 ## 6. `login` v1
@@ -214,5 +224,8 @@ Một command của game có thể ghi event at-least-once của riêng nó ch�
 context.AddAnalyticsEvent(new AnalyticsEventType("tutorial_done", 1, "eventTime"), new { step = 3 });
 ```
 
-Event có file riêng (`…-tutorial_done-…`), envelope chuẩn (`eventTime`/`eventTimeUtc`, `receiptId`, …) và field của game. Event
+Event có file riêng (`…-tutorial_done-…`), envelope chuẩn (`eventTime`/`eventTimeUtc`, `receiptId`, `operation` của lệnh và
+`actorId` khi người chạy không phải player — slice 025, tự động) và field của game. Field của game tên `operation` hoặc `actorId`
+bị bỏ trên record mà envelope ghi key đó (một log lỗi mỗi type). `new AnalyticsEventType(...) { Omit = AnalyticsFieldOmission.Empty }`
+bỏ thêm field rỗng (`""`, `false`, mảng/object rỗng, đệ quy; số giữ) khỏi payload và dòng (PCR platform mục 27). Event
 best effort từ adapter: `IAnalyticsEmitter.TryEmit`. Đây là **preview**: field của event game chưa phải hợp đồng công bố.

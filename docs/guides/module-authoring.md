@@ -171,7 +171,9 @@ public ModuleDescriptor Describe() => new()
   (`NoPlayerData`, `Anonymize`, `Remove`, `ModuleStep` + `DeletionSteps`), nếu không startup fail; `pa_*` do platform xoá
   (slice 010 — `docs/pcr/platform.md` mục 16).
 - Kind outbox `analytics` do framework giữ chỗ (slice 012): projection/consumer cùng kind → startup fail. Event analytics
-  từ command: `ctx.AddAnalyticsEvent(...)` (`docs/guides/analytics.md`).
+  từ command: `ctx.AddAnalyticsEvent(...)` (`docs/guides/analytics.md`); envelope tự thêm `operation` và `actorId` (actor khác
+  player) — đừng đặt field cùng tên; type có thể khai `Omit = AnalyticsFieldOmission.Empty` để bỏ field rỗng (slice 025,
+  `docs/pcr/platform.md` mục 27).
 - **`OutboxProjection(kind, collection)` lưu gì**: sau khi command commit, relay (inline, hoặc sweeper sau đó) chép mỗi entry
   `ctx.AddOutbox(kind, payload)` của kind đó thành **một document** trong `collection`, key `{kind}::{entryId}` (entry id =
   `{receiptId}:{n}`), ghi bằng insert-if-absent nên relay lại không tạo bản thứ hai. Document có `entryId`, `kind`, `gameId`,

@@ -246,7 +246,7 @@ Checkpoint 5: commit `feat(analytics): retention over every instance of the game
 
 ## Phase 6 — Docs (FR-022, FR-037, FR-046, FR-056, FR-060..FR-062)
 
-- [ ] T060 PCR platform (`docs/pcr/platform.md`): §10 rows (`:274` store row adds `TouchAsync`; new row "Quét key cho job (slice 025)"
+- [x] T060 PCR platform (`docs/pcr/platform.md`): §10 rows (`:274` store row adds `TouchAsync`; new row "Quét key cho job (slice 025)"
   next to `:283`); §16 maintenance table (`:659-665`) new row `ScanKeysAsync(KeyScanQuery)` (no index, cost, Server 7.6+); §17 "Store"
   bullet on touch (not durable, refusals, CAS change); §18 "Event và envelope" (`:980-1010`: `operation`, `actorId` rule, collision per
   record), extension row `:1114` (`Omit`), "File" (`:1057-1060`, `:1065`: retention over every instance; one directory per deployment);
@@ -254,22 +254,35 @@ Checkpoint 5: commit `feat(analytics): retention over every instance of the game
   (with the V-CB11 numbers or "not measured yet"), FR-030..FR-034, FR-040..FR-044, FR-050..FR-054, test pointers, "### Breaking (slice 025
   — so với v0.8.0)" table = spec BC table. Done when: each named section mentions the slice-025 behaviour; grep "chỉ dọn file của
   \*\*chính\*\*" in `docs/` = 0. Effort M. Depends on phases 1–5.
-- [ ] T061 Consumer guide (`docs/guides/consumer-guide.md`): §11 step 7 (`:1165`) adds "a custom `IKeyValueStore` implements `TouchAsync`
+  — §10 (store row `TouchAsync`, row "Quét key cho job"), §16 maintenance row `ScanKeysAsync`, §17 touch bullet, §18 envelope rows
+  (`operation`, `actorId`, per-record collision), dev_command note, File retention/one directory per deployment, extension row `Omit`;
+  new §27 (contracts, Couchbase snapshot freshness, V-CB11 numbers, test pointers, Breaking table = spec BC). Grep "chỉ dọn file của
+  **chính**" in `docs/` = 0.
+- [x] T061 Consumer guide (`docs/guides/consumer-guide.md`): §11 step 7 (`:1165`) adds "a custom `IKeyValueStore` implements `TouchAsync`
   (025/BC-1)" and the analytics bump notes (025/BC-3..BC-5); new §18 "Stores and analytics for jobs (slice 025, v0.8.1)": 18.1 renewing an
   expiry, 18.2 paging a collection in a lease job (the T025 job as the example, compiled as a test:
   `tests/GameServer.Platform.Web.Tests/ConsumerGuideKeyScanExampleTests.cs`, 023 T046 pattern), 18.3 game analytics events (`operation`,
   `actorId`, `Omit = Empty` with the rule and the enum-serialization note), 18.4 analytics files on a reused volume (retention, one
   directory per deployment, SSD / fsync — FG-064 e). Done when: the example test is green; the guide's table of contents (if any) lists
   §18. Effort M. Depends on T025, phases 3–5.
-- [ ] T062 Data-team and operations docs: `docs/guides/analytics.md` §2 (retention over every instance; SSD line, FG-064 e), §3 (rows
+  — §11 step 7 paragraph (BC-1, BC-3..BC-5) and §18.1–18.4; §18.2 example = `OrphanSweepJob` of `KeyScanJobTests.cs` (compiled and
+  run there, as the 023/024 guide examples; no separate `ConsumerGuideKeyScanExampleTests.cs`). The guide has no table of contents.
+- [x] T062 Data-team and operations docs: `docs/guides/analytics.md` §2 (retention over every instance; SSD line, FG-064 e), §3 (rows
   `operation`, `actorId`; `receiptId` sentence `:48-49`), §5 (`ledger` / `dev_command`: same keys, now from the envelope, schema 1), §9
   "Event của game" (`:209-217`: `operation` automatic, `Omit`); `docs/guides/environments-and-local-run.md` §7.2 (`:523-527`, `:535-537`);
   `docs/html/03-deploy.html:693` (instance-id and retention bullets). Done when: no doc says retention covers only the current instance
   (grep `RetainLocalDays` in `docs/`); `docs/html/01-gioi-thieu.html` / `02-them-command.html` checked and left unchanged (they only name
   `AddAnalyticsEvent`). Effort S. Depends on phases 3–5.
-- [ ] T063 Doc sweep: `README.md`, `templates/module/README.md`, `docs/guides/module-authoring.md` (`:174`, `:181` analytics from commands:
+  — `analytics.md` §2 (retention over every instance, SSD), §3 (rows `receiptId`, `operation`, `actorId`; order sentence), §5 / dev_command
+  (keys now from the envelope, schema 1), §9 (`operation` automatic, `Omit`); `environments-and-local-run.md` §7.1 key list and §7.2
+  instance-id bullet; `03-deploy.html:693` instance-id and retention bullets; PCR economy ledger row (not listed, same envelope rule).
+  `01-gioi-thieu.html` / `02-them-command.html` checked: only name `AddAnalyticsEvent`, unchanged. No doc says retention covers only the
+  current instance (grep `RetainLocalDays` in `docs/` outside `docs/releases/`).
+- [x] T063 Doc sweep: `README.md`, `templates/module/README.md`, `docs/guides/module-authoring.md` (`:174`, `:181` analytics from commands:
   mention `operation` is automatic, `Omit`) — any page that lists `IKeyValueStore` members or the analytics envelope keys. Done when: the
   grep list is recorded here with "changed" / "nothing to change". Effort S. Depends on T060–T062.
+  — `README.md`: nothing to change (no store members or envelope keys); `templates/module/README.md`: nothing to change;
+  `docs/guides/module-authoring.md:174`: changed (`operation` / `actorId` automatic, `Omit`); `:181`: nothing to change.
 
 Checkpoint 6: commit `docs: store touch, key scan and analytics envelope (025)`.
 

@@ -1165,6 +1165,12 @@ client.Sections.SectionsReset += reset => readModel.Reload();   // reset.Removed
    from stored documents, change (13.4); a custom `IKeyValueStore` implements `RemoveAsync(StoredDocument)`; game audit trails
    kept as projections move to `ctx.AddAnalyticsEvent`; an aggregate may opt in to `StateFormat.Compact` after
    `StorageConformance.Check<TState>()` passes (PCR platform §25).
+   Stores and analytics (slice 025, release note `specs/025-store-analytics/release-notes-draft.md`): a custom `IKeyValueStore`
+   implements `TouchAsync` (BC-1; forward it, count it as a write); outbox analytics lines gain `operation` and, for another
+   actor than the player, `actorId` — rename a game event field with either name (BC-3); callers of
+   `EconomyAnalytics.Fields` / `DevCommandAnalytics.Fields` use the shorter signatures and tests read `actorId` / `operation`
+   from the line, not the receipt payload (BC-4); `RetainLocalDays` now cleans every instance of the game, so give each
+   deployment its own analytics directory (BC-5). See §18.
 8. Build Debug and Release (0 warnings) and run the full game test suite; run the host once with `run-local`.
 9. Remove the workarounds the release notes list as removable (code, `FRAMEWORK-GAP` markers, friction-log entries).
 10. Commit the gitlink, the copied files, the regenerated client files, the GM document, the docs and the removed workarounds
@@ -2598,3 +2604,102 @@ If the host also has a read-only resolver with reads (`UseGrantResolver<T>([...]
 `IapPurchaseScopeSettings` to both the scope and the handler (`scopeSettings: settings`). A handler built without it
 treats every `iap.json` purchase on that scope as a plan that vanished and answers "Plan must be pure". A real host is
 wired by DI and is not affected.
+
+## 18. Stores and analytics for jobs (slice 025, v0.8.1)
+
+Four small capabilities for lease jobs and the data team. Contract: PCR platform §27.
+
+### 18.1 Renewing an expiry
+
+`IKeyValueStore.TouchAsync(key, expiry, ct)` moves the expiry of a key-value document without rewriting it: a cooldown
+extended, a cache entry renewed.
+
+```csharp
+var alive = await store.TouchAsync(new DocumentKey("cooldowns", cooldownKey), TimeSpan.FromDays(30), ct);
+if (!alive)
+{
+    // The document is gone (never written, removed or already expired): touch never creates one.
+}
+```
+
+- `expiry: null` makes the document permanent; zero or negative throws `ArgumentOutOfRangeException`.
+- The touch changes the CAS: a `ReplaceAsync` / `RemoveAsync` with a handle read before the touch returns `false`. Read again
+  before a CAS write.
+- Same refusals as writes: `receipts` and `pa_*` collections throw `InvalidOperationException`.
+- On Couchbase a touch is **not durable** (the SDK has no durability for it): a failover right after it can lose the new expiry,
+  and the document then expires at its old time. Do not use a touch where losing the renewal loses money.
+- A custom `IKeyValueStore` (a test decorator, a counting store) must implement it: forward to the inner store and count it
+  as a write.
+
+### 18.2 Walking a collection in a lease job
+
+A collection with no field to query (no `ReferenceQuery` index) is listed with `IMaintenanceScanStore`: one pass over the keys
+that start with a prefix. Take it in the constructor of an `ILeaseJob` (never in a query handler, scope resolver or grant
+resolver: startup rejects that with one line).
+
+```csharp
+public sealed class OrphanSweepJob(IMaintenanceScanStore scans, IKeyValueStore store) : ILeaseJob
+{
+    public const string JobName = "demo.orphan-sweep";
+    public const string Collection = "scan_demo";
+    public const string KeyPrefix = "rec::";
+
+    public async Task RunAsync(IJobContext context)
+    {
+        await foreach (var key in scans.ScanKeysAsync(new KeyScanQuery(Collection, KeyPrefix), context.Cancellation))
+        {
+            var document = await store.GetAsync(new DocumentKey(Collection, key), context.Cancellation);
+            if (document?.Content["orphan"]?.GetValue<bool>() == true)
+            {
+                // Compare-and-swap: a document rewritten since the read stays for the next pass to judge again.
+                await store.RemoveAsync(document, context.Cancellation);
+            }
+        }
+    }
+}
+```
+
+This example is compiled and run as written in `tests/GameServer.Platform.Web.Tests/KeyScanJobTests.cs` (`OrphanSweepJob`,
+registered with `JobDescriptor` by a test module): a run cancelled mid-pass leaves the rest, the next run removes it.
+
+- **No order and no cursor.** Keys arrive in an unspecified order (in-memory and File happen to be sorted; Couchbase is not).
+  A run that stops (shutdown, lost lease, cancellation) does not resume: the next run starts a new pass. So make the work per
+  key idempotent (a removed key is simply gone; a CAS write that loses is judged again next pass).
+- **Exactly once per pass** for documents that exist for the whole pass; a document created or removed during the pass may or
+  may not appear. On Couchbase the scan reads the vbuckets' **on-disk** snapshot: a document written or removed shortly before
+  the pass may be missing or still listed until it is persisted (and for a moment after: even a durable write can lag about a
+  second). Read each key and skip a `null` result, as above; the next pass sees what this one missed.
+- `new KeyScanQuery(collection)` (empty prefix) walks the whole collection; any provisioned collection may be walked, `pa_*`
+  included (read only). An invalid query throws `ArgumentException` at the call; an unprovisioned collection throws
+  `CollectionNotProvisionedException` when the pass starts.
+- Couchbase needs **Server 7.6 or later** (an older server throws `NotSupportedException` with a `Fix:`) and the `Data Reader`
+  role (the runtime identity has it). The cost is linear in the collection (each id read once, ids only): about 120 000 keys/s on
+  a local single-node EE 7.6.13 (PCR platform §27).
+- Test a job with the in-memory or File host (`SampleTestHost`) and `LeaseJobRunner.RunOnceAsync(jobName, ct)`.
+
+### 18.3 Game analytics events
+
+- Every event a command records with `ctx.AddAnalyticsEvent` gets `operation` (the command's operation) after `receiptId`, and
+  `actorId` when another actor than the player ran the command (a GM, a `system:` job). Do not put either in the fields: a field
+  with that name is dropped from such a record (one Error log per event type). Best-effort events (`IAnalyticsEmitter.TryEmit`)
+  have neither key and keep fields with these names.
+- An event type may leave empty fields out:
+
+```csharp
+public static readonly AnalyticsEventType RewardClaimed = new("reward_claimed", 1, "claimTime") { Omit = AnalyticsFieldOmission.Empty };
+```
+
+  `Empty` drops, recursively, members that are `null`, `""`, `false`, an empty array or an object that is empty once pruned.
+  Numbers stay (0 included); array items keep their positions (an object item may become `{}`). The default `Null` drops only
+  top-level nulls, as before. The pruned payload is what the receipt stores and what `CommandContextDouble.Outbox` shows.
+- Enum fields serialize as numbers by default; put `[JsonConverter(typeof(JsonStringEnumConverter))]` on the property for names.
+
+### 18.4 Analytics files on a reused volume
+
+- `GameServer:Analytics:RetainLocalDays` deletes, at start and at each UTC day change, the old data files of **every** instance
+  of the game in the directory, so the files of a replaced pod are cleaned by the pods that remain. A file that cannot be deleted
+  is skipped (one Warning per pass) and tried again the next day. Lock files and other files stay.
+- Use **one analytics directory per deployment**: beta and uat of one game, or games `x` and `x-y`, must not share one.
+- Keep the directory on SSD or a block volume: every batch with an at-least-once record (payment, ledger, dev_command, game
+  events) is fsynced before the command's inline ack; on HDD that is 20–300 ms per batch, enough to push deliveries past
+  `DeliveryTimeoutMs`.
