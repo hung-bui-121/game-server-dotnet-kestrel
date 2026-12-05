@@ -195,7 +195,7 @@ Checkpoint 4: commit `feat(iap): retired resources in resolver output and parked
 
 ## Phase 5 — Sample game end to end (FR-050..FR-052)
 
-- [ ] T050 Sample config and code: `samples/SampleHost/config/base/resources.json` rows `gold_earned`, `trophy`, `old_key` (FR-050);
+- [x] T050 Sample config and code: `samples/SampleHost/config/base/resources.json` rows `gold_earned`, `trophy`, `old_key` (FR-050);
   `battle.json` optional `trophies: {win, loss}`; `SampleGameConfigRules` (`samples/SampleGame/SampleGame/SampleGameConfigRules.cs`) checks
   `trophies` and passes `retiredFix` for rewards/drops (`:123`) and shop grants (`:274`); rule `sample.account` (`:30`, `:150-154`) adds
   "startingGold grants 'gold', which is retired in resources.json" via `ResourceReferences.IsRetired`; `EndBattleHandler`
@@ -205,17 +205,31 @@ Checkpoint 4: commit `feat(iap): retired resources in resolver output and parked
   line), `ConfigCatalogHostTests.cs`, `CatalogLoadAgreementTests.cs` green; handler tests in `tests/SampleGame.Tests/BattleTests.cs`
   (double): win adds `gold_earned` hidden + trophies, ledger lines only for `gold`/`potion`/`trophy`; loss at 3 trophies with loss 5 → 0,
   one ledger line `-3`; loss at 0 → no write of `wallet`. Effort M. Depends on phase 3.
-- [ ] T051 HTTP scenarios (new `tests/SampleGame.Tests/EconomyFlagsHttpTests.cs`, theory in-memory + File, `GameHttp.StartSampleHostAsync`
+  — Sample config rows + `trophies {win 30, loss 20}`; `BattleCatalog.Trophies` (`BattleTrophies`); rule `sample.battle` checks
+  `trophies` (`win` 0..trophy cap, no cap without a `trophy` row; `loss` ≥ 0) and passes `retiredFix` for rewards/drops; shop grants
+  (not prices) pass it; `sample.account` reports a retired gold. `EndBattleHandler`: `GrantUpTo(gold_earned)` after each granted gold
+  line (rewards and drops), `GrantUpTo(trophy, win)`, loss `DebitUpTo(trophy, loss)`; any error rejects. `SampleConfigRulesTests` +12
+  cases (42 green); `ConfigCatalogHostTests`, `CatalogLoadAgreementTests` green. Deviation: the double tests are a new
+  `tests/SampleGame.Tests/EndBattleEconomyFlagsTests.cs` (`BattleTests.cs` is HTTP-only), plus a win near the trophy cap (+10).
+- [x] T051 HTTP scenarios (new `tests/SampleGame.Tests/EconomyFlagsHttpTests.cs`, theory in-memory + File, `GameHttp.StartSampleHostAsync`
   on the committed SampleHost config): win → `wallet` section has `gold`, `trophy`, no `gold_earned`; GM player view has
   `hiddenBalances.gold_earned`; the analytics ledger JSONL has no `gold_earned` record; loss at 0 trophies; `cheat.grant old_key` →
   `RESOURCE_RETIRED`; GM `economy.adjust old_key +1` → `RESOURCE_RETIRED`, seeded balance (test seam) then `-n` → 0. Done when: green on
   both stores; existing SampleGame HTTP tests and config-version pins unchanged. Effort M. Depends on T050.
-- [ ] T052 Kit receipt parity of a battle with the hidden counter (`ReceiptParityTests` pattern): host and double measure the same receipt.
+  — Deviation: the file is `tests/GameServer.Gm.Tests/EconomyFlagsHttpTests.cs` (the GM client helpers live there);
+  `GmTestHost.StartAsync` gained `storeKind` and runs on `StorageFootprint.SampleHostConfigPath()` (FullGame + GM, so the stage-pack
+  resolver is not registered; unused here). 6 green (3 cases × in-memory/File). The ledger check filters `sourceType = battle` (the
+  account's starting gold has a record). SampleGame 608 / Gm 353 / Web 1171 green, config-version pins unchanged.
+- [x] T052 Kit receipt parity of a battle with the hidden counter (`ReceiptParityTests` pattern): host and double measure the same receipt.
   Done when: green. Effort S. Depends on T050.
-- [ ] T053 **Couchbase gate** (FR-052): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseEconomyTests.cs` — a hidden
+  — `ReceiptParityTests.A_battle_end_with_the_hidden_gold_counter_measures_the_same_in_the_host_and_the_double` on the SampleHost
+  config (stored wallet has `hiddenBalances.gold_earned`); 0 bytes difference.
+- [x] T053 **Couchbase gate** (FR-052): `tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseEconomyTests.cs` — a hidden
   balance written and read back (compact, `hiddenBalances` present; an account without hidden resources stores the T002 bytes); the T024
   other-player query on Couchbase strips it. Done when: test compiles and skips without Couchbase like its neighbours; run results recorded
   in T072. Effort S. Depends on T024, T050.
+  — Two tests (round trip + other-player strip with an own probe query module; v0.8.0 bytes `{"balances":{"gold":5,"gem":2}}`);
+  compile, skip without `COUCHBASE_CONNSTR`. Results in T072.
 
 Checkpoint 5: commit `feat(sample): hidden gold counter, clamped trophies, retired key (027 T050-T053)`.
 

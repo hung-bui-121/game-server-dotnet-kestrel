@@ -20,14 +20,24 @@ public static class SampleGameConfigRules
 
     private const string LineFix = "name a resource of resources.json with a quantity of at least 1";
     private const string UnknownFix = "add it to resources.json or correct the line (ECO-07)";
+    private const string RetiredFix = "grant a resource that is not retired, or set \"retired\": false (ECO-07, FG-056)";
 
-    /// <summary>Rule <c>sample.battle</c>: maxStage, battleHours, one row per stage with xp, rewards and drops.</summary>
+    /// <summary>
+    /// Rule <c>sample.battle</c>: maxStage, battleHours, the optional trophies, one row per stage with xp, rewards and drops (no retired
+    /// resource).
+    /// </summary>
     public static ConfigRule Battle { get; } = new("sample.battle", CheckBattle);
 
-    /// <summary>Rule <c>sample.shop</c>: every item has a price and a grant naming resources of <c>resources.json</c>.</summary>
+    /// <summary>
+    /// Rule <c>sample.shop</c>: every item has a price and a grant naming resources of <c>resources.json</c>; the grant names no retired
+    /// resource (a price may: it is a debit).
+    /// </summary>
     public static ConfigRule Shop { get; } = new("sample.shop", CheckShop);
 
-    /// <summary>Rule <c>sample.account</c>: <c>startingGold</c> is an integer from 0 to the gold maxQuantity of <c>resources.json</c>.</summary>
+    /// <summary>
+    /// Rule <c>sample.account</c>: <c>startingGold</c> is an integer from 0 to the gold maxQuantity of <c>resources.json</c>, and gold is not
+    /// retired (account creation would fail).
+    /// </summary>
     public static ConfigRule Account { get; } = new("sample.account", CheckAccount);
 
     /// <summary>
@@ -49,6 +59,7 @@ public static class SampleGameConfigRules
         }
 
         var resources = ResourceReferences.Read(context);
+        CheckTrophies(root, problems, resources);
         var firstRow = new Dictionary<long, int>();
         var number = 0;
         foreach (var row in stages.EnumerateArray())
@@ -74,6 +85,28 @@ public static class SampleGameConfigRules
         {
             CheckEveryStageHasARow(max, firstRow, problems);
         }
+    }
+
+    /// <summary>
+    /// The optional <c>trophies</c> (slice 027): an object with integers <c>win</c> (0 to the trophy maxQuantity) and <c>loss</c> (at
+    /// least 0). Without a <c>trophy</c> row in <c>resources.json</c> battles change no trophies.
+    /// </summary>
+    private static void CheckTrophies(JsonElement root, ConfigProblems problems, ResourceReferences resources)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("trophies", out _))
+        {
+            return;
+        }
+
+        if (!ConfigJson.TryGetObject(root, "trophies", ConfigLocation.WholeFile, problems, out var trophies, "write {\"win\": …, \"loss\": …} or remove trophies"))
+        {
+            return;
+        }
+
+        var at = ConfigLocation.Path(ConfigJson.PathOf("trophies"));
+        var cap = resources.TryGetMaxQuantity(EndBattleHandler.Trophy, out var max) ? max : long.MaxValue;
+        ConfigJson.RequiredInteger(trophies, "win", at, problems, 0, cap, "set the trophies a win grants, from 0 to the trophy maxQuantity");
+        ConfigJson.RequiredInteger(trophies, "loss", at, problems, min: 0, fix: "set the trophies a loss takes, at least 0");
     }
 
     /// <summary>One line per missing stage; a single line when more than <see cref="MaxListedMissingStages"/> are missing.</summary>
@@ -120,7 +153,7 @@ public static class SampleGameConfigRules
             var at = ConfigLocation.Path(ConfigJson.PathOf("stages", index, property, position++));
             if (ConfigJson.RequireObject(line, at, problems, "write each line as {\"resource\": …, \"quantity\": …}"))
             {
-                resources.CheckLine(line, "quantity", at, problems, capAtMaxQuantity: false, LineFix, UnknownFix);
+                resources.CheckLine(line, "quantity", at, problems, capAtMaxQuantity: false, LineFix, UnknownFix, RetiredFix);
             }
         }
     }
@@ -152,6 +185,15 @@ public static class SampleGameConfigRules
                 ConfigLocation.WholeFile,
                 $"startingGold grants '{SampleAccountInitializer.Resource}', which is not defined in resources.json",
                 "add it to resources.json or remove account.json");
+            return;
+        }
+
+        if (ResourceReferences.Read(context).IsRetired(SampleAccountInitializer.Resource))
+        {
+            problems.Error(
+                ConfigLocation.WholeFile,
+                $"startingGold grants '{SampleAccountInitializer.Resource}', which is retired in resources.json",
+                "set \"retired\": false on gold or remove account.json (account creation would fail) (FG-056)");
             return;
         }
 
@@ -271,7 +313,7 @@ public static class SampleGameConfigRules
             if (ConfigJson.TryGetObject(item.Value, "grant", at, problems, out var grant, "give the item a grant {\"resource\": …, \"quantity\": …}"))
             {
                 var grantAt = ConfigLocation.Path(ConfigJson.PathOf("items", item.Name, "grant"));
-                resources.CheckLine(grant, "quantity", grantAt, problems, capAtMaxQuantity: true, "correct the grant", UnknownFix);
+                resources.CheckLine(grant, "quantity", grantAt, problems, capAtMaxQuantity: true, "correct the grant", UnknownFix, RetiredFix);
             }
         }
     }

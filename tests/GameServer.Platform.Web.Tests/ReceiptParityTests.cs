@@ -63,6 +63,25 @@ public sealed partial class ReceiptParityTests
         run.Measured.ShouldBe(run.Stored);
     }
 
+    /// <summary>
+    /// Slice 027 T052 (FR-050): on the committed SampleHost config a won battle also writes the hidden, unledgered <c>gold_earned</c>
+    /// (the <c>hiddenBalances</c> member of the stored wallet) and the trophies; host and double still measure the same receipt.
+    /// </summary>
+    [Fact]
+    public async Task A_battle_end_with_the_hidden_gold_counter_measures_the_same_in_the_host_and_the_double()
+    {
+        await using var host = await GameHttp.StartSampleHostAsync(settings: NoInlineRelay);
+        var (player, _) = await host.NewPlayerAsync();
+        var battleId = Wire.StartBattleResult.Parser.ParseFrom((await player.StartBattleAsync(1)).Result).BattleId;
+        var request = new EndBattleCommand(battleId, Won: true);
+
+        var run = await MeasureAsync(host, player, EndBattleHandler.Operation, request, () => player.EndBattleAsync(battleId, won: true, RequestId));
+
+        run.Measured.ShouldBe(run.Stored);
+        var wallet = host.Store.Peek(new DocumentKey(EconomyAggregates.WalletDescriptor.Collection, player.PlayerId)).ShouldNotBeNull();
+        wallet["state"]!["hiddenBalances"]!["gold_earned"]!.GetValue<long>().ShouldBeGreaterThan(0);
+    }
+
     [Fact]
     public async Task The_creation_receipt_measures_the_same_in_the_host_and_the_double()
     {

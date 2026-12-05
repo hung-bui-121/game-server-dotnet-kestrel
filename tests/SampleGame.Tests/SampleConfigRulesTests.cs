@@ -33,6 +33,17 @@ public sealed class SampleConfigRulesTests
         ]}
         """;
 
+    private const string WithFlags = """
+        {"resources": [
+          {"id": "gold", "kind": "currency", "maxQuantity": 1000000000, "displayName": "Gold"},
+          {"id": "trophy", "kind": "currency", "maxQuantity": 100, "displayName": "Trophy"},
+          {"id": "potion", "kind": "item", "maxQuantity": 999, "displayName": "Potion"},
+          {"id": "old_key", "kind": "item", "maxQuantity": 10, "displayName": "Old key", "retired": true}
+        ]}
+        """;
+
+    private const string RetiredLine = "resource 'old_key' is retired in resources.json. Fix: grant a resource that is not retired, or set \"retired\": false (ECO-07, FG-056).";
+
     [Theory]
     [InlineData("""{"steam:pack": {"gemPerStage": 1}}""", "the key must be \"google:{productId}\" or \"apple:{productId}\" with a product id of 1 to 128 characters")]
     [InlineData("""{"google:pack": {"gemPerStage": 0}}""", "'gemPerStage' must be an integer from 1 to 1000, found 0")]
@@ -190,6 +201,74 @@ public sealed class SampleConfigRulesTests
         errors.ShouldContain(e => e.StartsWith("[module economy] config resources.json row 1:", StringComparison.Ordinal));
     }
 
+    // ---- Slice 027 T050 (ECO-07, FG-056): trophies and retired resources ----
+
+    [Theory]
+    [InlineData("""{"win": 30, "loss": 20}""")]
+    [InlineData("""{"win": 0, "loss": 0}""")]
+    [InlineData("""{"win": 100, "loss": 1000}""")]
+    public void Trophies_within_the_trophy_cap_pass(string trophies)
+    {
+        Errors(battle: BattleWith($"\"trophies\": {trophies},"), resources: WithFlags).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("""{"win": 101, "loss": 20}""", "'win' must be an integer from 0 to 100, found 101")]
+    [InlineData("""{"win": 30, "loss": -1}""", "'loss' must be an integer of at least 0, found -1")]
+    [InlineData("""{"win": 30}""", "'loss'")]
+    [InlineData("""[30, 20]""", "'trophies' must be an object, found array")]
+    public void Trophies_are_checked(string trophies, string problem)
+    {
+        var line = Errors(battle: BattleWith($"\"trophies\": {trophies},"), resources: WithFlags).ShouldHaveSingleItem();
+
+        line.ShouldStartWith(Battle);
+        line.ShouldContain(problem);
+    }
+
+    [Fact]
+    public void Trophies_without_a_trophy_resource_have_no_cap()
+    {
+        Errors(battle: BattleWith("\"trophies\": {\"win\": 5000, \"loss\": 20},")).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void A_battle_reward_or_drop_of_a_retired_resource_is_reported()
+    {
+        Errors(
+            battle: """
+                {"maxStage": 1, "stages": [
+                  {"stage": 1, "xp": 0, "rewards": [{"resource": "old_key", "quantity": 1}], "drops": [{"resource": "old_key", "quantity": 1}]}
+                ]}
+                """,
+            resources: WithFlags).ShouldBe(
+        [
+            Battle + " at $.stages[0].rewards[0]: " + RetiredLine,
+            Battle + " at $.stages[0].drops[0]: " + RetiredLine,
+        ]);
+    }
+
+    [Fact]
+    public void A_shop_grant_of_a_retired_resource_is_reported_a_retired_price_is_not()
+    {
+        Errors(
+            shop: """{"items": {"k": {"price": {"resource": "gold", "amount": 1}, "grant": {"resource": "old_key", "quantity": 1}}}}""",
+            resources: WithFlags).ShouldBe([ShopLine + " at $.items.k.grant: " + RetiredLine]);
+        Errors(
+            shop: """{"items": {"k": {"price": {"resource": "old_key", "amount": 1}, "grant": {"resource": "potion", "quantity": 1}}}}""",
+            resources: WithFlags).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Starting_gold_of_a_retired_gold_is_reported()
+    {
+        Errors(
+            account: """{"startingGold": 100}""",
+            resources: """{"resources": [{"id": "gold", "kind": "currency", "maxQuantity": 1000000000, "displayName": "Gold", "retired": true}, {"id": "potion", "kind": "item", "maxQuantity": 999, "displayName": "Potion"}]}""")
+            .ShouldContain(
+                AccountLine + ": startingGold grants 'gold', which is retired in resources.json. " +
+                "Fix: set \"retired\": false on gold or remove account.json (account creation would fail) (FG-056).");
+    }
+
     [Theory]
     [InlineData("samples/SampleHost/config")]
     [InlineData("tests/Shared/config")]
@@ -227,6 +306,9 @@ public sealed class SampleConfigRulesTests
 
         return ConfigDeclarationCheck.Check(TestGameConfig.FromJson(files), new EconomyModule(), new SampleGameModule()).Errors;
     }
+
+    private static string BattleWith(string settings) =>
+        $$"""{"maxStage": 1, {{settings}} "stages": [{"stage": 1, "xp": 0, "rewards": [], "drops": []}]}""";
 
     private static string RepositoryRoot()
     {
