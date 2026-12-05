@@ -72,7 +72,9 @@ message ProviderLoginRequest {
 }
 
 // POST /api/v1/identity/link  (Player command identity.link, IDN-05)
-// 409 IDENTITY_CONFLICT (details provider) when another player has the identity; business code PROVIDER_ALREADY_LINKED.
+// 409 IDENTITY_CONFLICT (details provider, conflict_ticket) when another player has the identity; business code PROVIDER_ALREADY_LINKED.
+// conflict_ticket (slice 028): opaque, at most 1024 characters, valid Identity:LinkConflict:TicketSeconds (default 300 s), bound to
+// this player; send it to identity.link_conflict and identity.take_over_link. Absent when the server could not read the holder.
 message LinkIdentityRequest {
   ProviderCredential credential = 1;
 }
@@ -80,6 +82,34 @@ message LinkIdentityRequest {
 message LinkIdentityResult {
   string provider = 1;
   bool already_linked = 2;
+}
+
+// POST /api/v1/identity/link-conflict  (Player, query semantics: QueryResponse, no receipt, no X-Request-Id needed; slice 028)
+// What the holder of a conflicted identity has, before the player chooses. Business codes (HTTP 200 in QueryResponse):
+// LINK_NOT_CONFLICTED (details state = unlinked | self | changed | expired), LINK_HOLDER_PURGING, LINK_HOLDER_SUSPENDED.
+// 400 BAD_REQUEST for a conflict_ticket above 1024 characters.
+message LinkConflictRequest {
+  string conflict_ticket = 1;
+}
+
+message LinkConflictResult {
+  int64 pending_deletion_until_utc_ms = 1;   // 0 when the holder is not pending deletion
+  bytes summary = 2;                         // the game's ILinkConflictSummaryProvider message; empty without a provider
+  string conflict_ticket = 3;                // fresh ticket bound to what this answer showed
+}
+
+// POST /api/v1/identity/link-take-over  (Player command identity.take_over_link; slice 028)
+// Moves the identity of the ticket to the calling player in one transaction; no credential (the ticket proves the earlier
+// verification). Business codes: LINK_NOT_CONFLICTED (details state), PROVIDER_ALREADY_LINKED, LINK_HOLDER_PURGING,
+// LINK_HOLDER_SUSPENDED, game codes; 401 ACCOUNT_DELETED for the caller's own deletion; 400 for a ticket above 1024 characters.
+message TakeOverLinkRequest {
+  string conflict_ticket = 1;
+}
+
+message TakeOverLinkResult {
+  string provider = 1;
+  bool already_linked = 2;
+  int64 former_holder_purge_after_utc_ms = 3;   // 0 when nothing moved or the former holder is kept (Identity:LinkTakeOver:FormerHolder = Keep)
 }
 
 // POST /api/v1/identity/display-name  (Player command identity.set_display_name, PRF-01)

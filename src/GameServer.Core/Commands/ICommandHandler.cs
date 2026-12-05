@@ -179,8 +179,8 @@ public interface ICommandContext
     /// Moves an existing claim marker from <paramref name="expectedOwnerPlayerId"/> to <paramref name="newOwnerPlayerId"/> (slice 028,
     /// FG-047 b), both the actor's player or the <see cref="CounterpartyPlayerId"/>, distinct. Reads the marker in the transaction:
     /// <see cref="ClaimReassignment.Reassigned"/> stages its replace (<c>playerId</c> = new owner, <c>receiptId</c> = this command's receipt,
-    /// <c>reassignedAtUtc</c> = <see cref="Now"/>, every other field kept), <see cref="ClaimReassignment.Missing"/> and
-    /// <see cref="ClaimReassignment.OtherOwner"/> stage nothing. Same collection rules as <see cref="TryClaimAsync(string, string)"/>; counts
+    /// <c>reassignedAtUtc</c> = <see cref="Now"/>, every other field kept), <see cref="ClaimReassignment.Missing"/>,
+    /// <see cref="ClaimReassignment.AlreadyNewOwner"/> and <see cref="ClaimReassignment.OtherOwner"/> stage nothing. Same collection rules as <see cref="TryClaimAsync(string, string)"/>; counts
     /// toward <see cref="CommandDescriptor.MaxClaimMarkers"/>; one claim operation per key per command. A third owner id is a module bug
     /// (<see cref="InvalidOperationException"/>). The default member throws <see cref="NotSupportedException"/>.
     /// </summary>

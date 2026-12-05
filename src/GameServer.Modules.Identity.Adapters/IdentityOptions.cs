@@ -128,6 +128,7 @@ public sealed class IdentityMetrics : IDisposable
     private readonly Counter<long> _deletionCancellations;
     private readonly Counter<long> _resumeTrackerResets;
     private readonly Counter<long> _defaultNameRejected;
+    private readonly Counter<long> _linkTakeOvers;
 
     public IdentityMetrics()
     {
@@ -140,6 +141,8 @@ public sealed class IdentityMetrics : IDisposable
         _defaultNameRejected = _meter.CreateCounter<long>(
             "identity_default_display_name_rejected_total",
             description: "Logins whose IDefaultDisplayName result was rejected (slice 028 FR-072)");
+        _linkTakeOvers = _meter.CreateCounter<long>(
+            "identity_link_take_over_total", description: "Committed identity.take_over_link answers by result (moved, already_linked)");
     }
 
     public void Login(string result) => _logins.Add(1, new KeyValuePair<string, object?>("result", result));
@@ -155,6 +158,9 @@ public sealed class IdentityMetrics : IDisposable
     public void ResumeTrackerReset() => _resumeTrackerResets.Add(1);
 
     public void DefaultDisplayNameRejected() => _defaultNameRejected.Add(1);
+
+    /// <summary>A committed take-over answered on this instance (slice 028 FR-048): <c>moved</c> or <c>already_linked</c>.</summary>
+    public void LinkTakeOver(string result) => _linkTakeOvers.Add(1, new KeyValuePair<string, object?>("result", result));
 
     public void Dispose() => _meter.Dispose();
 }

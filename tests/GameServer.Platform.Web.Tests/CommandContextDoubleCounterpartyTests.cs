@@ -55,10 +55,14 @@ public sealed class CommandContextDoubleCounterpartyTests
     [Fact]
     public async Task A_reassign_follows_the_runners_owner_rules_and_is_recorded()
     {
-        var context = Gift().AsPlayer(Actor).WithCounterparty(Other).SeedClaim(KitGiftModule.Claims, "k1", Other).SeedClaim(KitGiftModule.Claims, "k2", "p_third");
+        var context = Gift().AsPlayer(Actor).WithCounterparty(Other)
+            .SeedClaim(KitGiftModule.Claims, "k1", Other)
+            .SeedClaim(KitGiftModule.Claims, "k2", "p_third")
+            .SeedClaim(KitGiftModule.Claims, "k4", Actor);
 
         (await context.ReassignClaimAsync(KitGiftModule.Claims, "k1", Other, Actor)).ShouldBe(ClaimReassignment.Reassigned);
         (await context.ReassignClaimAsync(KitGiftModule.Claims, "k2", Other, Actor)).ShouldBe(ClaimReassignment.OtherOwner);
+        (await context.ReassignClaimAsync(KitGiftModule.Claims, "k4", Other, Actor)).ShouldBe(ClaimReassignment.AlreadyNewOwner);
 
         context.ReassignedClaims.ShouldBe([new RecordedReassignment(KitGiftModule.Claims, "k1", Other, Actor)]);
         (await Should.ThrowAsync<InvalidOperationException>(async () => await context.ReassignClaimAsync(KitGiftModule.Claims, "k3", "p_third", Actor)))

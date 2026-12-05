@@ -86,7 +86,7 @@ internal sealed partial class CommandContext
         var owner = marker.Content["playerId"] is JsonValue value && value.TryGetValue<string>(out var playerId) ? playerId : null;
         if (!string.Equals(owner, expectedOwnerPlayerId, StringComparison.Ordinal))
         {
-            return ClaimReassignment.OtherOwner;
+            return string.Equals(owner, newOwnerPlayerId, StringComparison.Ordinal) ? ClaimReassignment.AlreadyNewOwner : ClaimReassignment.OtherOwner;
         }
 
         // Every other field stays (attributes, a login mapping's linkedAtUtc): only the owner, the receipt and the time of the move change.

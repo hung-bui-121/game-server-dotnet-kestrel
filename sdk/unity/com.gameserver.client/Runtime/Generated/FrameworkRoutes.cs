@@ -33,6 +33,12 @@ namespace GameServer.Client
         /// <summary>HTTP method of <see cref="IdentityLink"/>.</summary>
         public const string IdentityLinkMethod = "POST";
 
+        /// <summary><c>POST api/v1/identity/link-conflict</c>: profile Player, module <c>identity</c>.</summary>
+        public const string IdentityLinkConflict = "api/v1/identity/link-conflict";
+
+        /// <summary>HTTP method of <see cref="IdentityLinkConflict"/>.</summary>
+        public const string IdentityLinkConflictMethod = "POST";
+
         /// <summary><c>POST api/v1/identity/login/guest</c>: profile Public, module <c>identity</c>.</summary>
         public const string IdentityLoginGuest = "api/v1/identity/login/guest";
 
@@ -62,6 +68,12 @@ namespace GameServer.Client
 
         /// <summary>HTTP method of <see cref="IdentitySetDisplayName"/>.</summary>
         public const string IdentitySetDisplayNameMethod = "POST";
+
+        /// <summary><c>POST api/v1/identity/link-take-over</c>: command <c>identity.take_over_link</c>, profile Player, module <c>identity</c>.</summary>
+        public const string IdentityTakeOverLink = "api/v1/identity/link-take-over";
+
+        /// <summary>HTTP method of <see cref="IdentityTakeOverLink"/>.</summary>
+        public const string IdentityTakeOverLinkMethod = "POST";
 
         /// <summary><c>POST api/v1/config/get</c>: profile Player, platform.</summary>
         public const string PlatformConfig = "api/v1/config/get";

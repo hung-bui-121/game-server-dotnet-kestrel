@@ -111,8 +111,8 @@ Platform.Web, SampleGame, Architecture green on in-memory and File.
   module projections + IOutboxConsumer kinds (IOutboxRelay unchanged).
 - [x] T021 Ambiguous-commit test: `StoreFaultInjector` ambiguous-after-commit on the adapter transaction → the sweeper delivers;
   ambiguous-before-commit → nothing delivered. Done when: green in-memory and File. **[CB]** carrier is returned by
-  `QueryPendingOutboxAsync` on Couchbase (receipts index) — VERIFY row V3. Effort S. Depends T020.
-  — done: AdapterOutboxHostTests, after-commit delivered by the sweeper, before-commit nothing; green in-memory and File. [CB] V3 row: run
+  `QueryPendingOutboxAsync` on Couchbase (receipts index) — VERIFY row V-CB32. Effort S. Depends T020.
+  — done: AdapterOutboxHostTests, after-commit delivered by the sweeper, before-commit nothing; green in-memory and File. [CB] V-CB32 row: run
   in phase 8 (Couchbase gate).
 - [x] T022 Architecture: `AdapterOutbox` is the only public path that writes a `receipts` document outside the runner / account writer
   (rule in `tests/GameServer.Architecture.Tests/ArchitectureTests.cs`); public allow-list entry. Done when: rule green, a deliberate
@@ -169,44 +169,75 @@ Checkpoint 3: commit `feat(identity): mapping reader, login anchor check, defaul
 
 ## Phase 4 — Conflict ticket, summary, take-over (US1, US2, US3; FR-020..FR-049)
 
-- [ ] T040 Wire: `identity.proto` gains `LinkConflictRequest/Result`, `TakeOverLinkRequest/Result` and the `conflict_ticket` comment;
+- [x] T040 Wire: `identity.proto` gains `LinkConflictRequest/Result`, `TakeOverLinkRequest/Result` and the `conflict_ticket` comment;
   `IdentityRoutes.LinkConflict` (`RouteDeclaration.Query`) and `IdentityRoutes.TakeOverLink` (`RouteDeclaration.Command`) in `All`;
   wire-contract export, WireGen fixtures, SDK `Runtime/Generated` and sample outputs regenerated (as 020 T012/T021). Done when: wire /
   route catalog tests (`WireCatalogTests`, `RouteDeclarationTests`, `WireContractExportTests`, WireGen tests) green with the regenerated
   fixtures in the commit. Effort M. Depends phase 3.
-- [ ] T041 `LinkConflictTickets` (FR-020): seal / open, payload fields, expiry from `IClock`, 1024-character cap. Done when:
+  — 4 messages + conflict_ticket comment in identity.proto; IdentityRoutes.LinkConflict is RouteDeclaration.Post (declared endpoint,
+  FR-034 fallback - see T045) and TakeOverLink is RouteDeclaration.Command, both in All after Link; SDK Runtime/Generated
+  (FrameworkRoutes.cs, Identity.cs) regenerated with WireGen, sample generation 0 files changed; catalog / route / export / WireGen tests
+  green.
+- [x] T041 `LinkConflictTickets` (FR-020): seal / open, payload fields, expiry from `IClock`, 1024-character cap. Done when:
   `tests/GameServer.Platform.Web.Tests/LinkConflictTicketTests.cs` — round trip; edited byte, other purpose, other caller, other key → null;
   expired detected with the fake clock; a ticket from instance 1 opens on instance 2 of the same deployment (shared key ring, two hosts on
   one store) and not on another environment id. Effort M. Depends T035.
-- [ ] T042 `identity.link` ticket (FR-021, FR-022): endpoint filter (or wrapper) adds `conflict_ticket` to the 409 details; holder profile
+  — LinkConflictTickets (internal, purpose gameserver.identity.link-conflict.v1, app name gameserver:{GameId}:{EnvironmentId}, base64url,
+  expiry in the payload from IClock, 1024 cap on seal and open); LinkConflictTicketTests 3 tests green: round trip, edited / other purpose
+  / other caller / other key -> null, expired, instance 2 opens and another environment does not.
+- [x] T042 `identity.link` ticket (FR-021, FR-022): endpoint filter (or wrapper) adds `conflict_ticket` to the 409 details; holder profile
   missing → epoch 0; read failure → 409 without ticket + Warning. Done when: `ProviderIdentityTests` (or new `LinkConflictHttpTests`) —
   409 has `provider` + ticket; the success path and `PROVIDER_ALREADY_LINKED` unchanged; no holder id in the envelope bytes. Effort M.
   Depends T041.
-- [ ] T043 `LinkTakeOverRules` (FR-042, FR-043, FR-045, FR-046) public pure decision in `src/GameServer.Modules.Identity/LinkTakeOver.cs`
+  — LinkConflictTicketFilter on the identity.link endpoint (AddEndpointFilter): key remembered in HttpContext.Items by VerifyLinkAsync,
+  holder read fresh, epoch 0 without profile, read failure -> 409 without ticket + Warning (FR-021); LinkConflictHttpTests 4 green, no
+  holder id in the envelope bytes.
+- [x] T043 `LinkTakeOverRules` (FR-042, FR-043, FR-045, FR-046) public pure decision in `src/GameServer.Modules.Identity/LinkTakeOver.cs`
   (+ `LinkTakeOverFacts`, `ILinkTakeOverRule`, policy enum). Done when: `tests/GameServer.Platform.Tests/Identity/LinkTakeOverRulesTests.cs`
   covers each rule in order (US2 1–8), both policies (earlier `Deleted` kept / `Keep` leaves it), epoch + 1, self-heal, game rule code,
   game rule returning a non-200 code → `InvalidOperationException`. Effort M. Depends T035.
-- [ ] T044 Take-over command (FR-040, FR-041, FR-044, FR-047..FR-049): `TakeOverLinkHandler` (counterparty profile, `ReassignClaimAsync`,
+  — LinkTakeOverRules.Decide public pure in LinkTakeOver.cs with LinkTakeOverFacts, ILinkTakeOverRule, FormerHolderPolicy,
+  LinkClaimHolder; LinkTakeOverRulesTests 22 green (US2 order, both policies, epoch + 1, self-heal, game rule code, non-200 ->
+  InvalidOperationException -> INTERNAL). Deviation: only the HTTP 200 half of 'registered HTTP 200 code' is enforced; the pure handler
+  cannot see the error catalog and the runner checks the catalog for commits only (CommitRules.CheckCode), so an uncatalogued rule code
+  reaches the client by name like any CommandOutcome.Reject (consumer guide says to list it in the module's ErrorCodeSet).
+- [x] T044 Take-over command (FR-040, FR-041, FR-044, FR-047..FR-049): `TakeOverLinkHandler` (counterparty profile, `ReassignClaimAsync`,
   two `identity_link` events), `TakeOverCounterparty` resolver, mapper (ticket open, no credential), after hook (cache refresh of both),
   log + metric, registration in `IdentityModule.Describe`. Done when: `tests/GameServer.Platform.Web.Tests/LinkTakeOverHttpTests.cs` (fake
   provider, fake clock) — US1 3–5 (claim, both profiles, B `ACCOUNT_DELETED` with `purgeAfter` on this instance, provider login enters A,
   replay, new id → `already_linked`, self-heal), US2 1–8 each with nothing written and no receipt, policy `Keep` (B logs in by guest, no G),
   analytics: two records, own `userID`s, same `linkChangeId`, no subject, no actor id in B's record; ticket > 1024 → 400; banned caller's
   `identity` command group → guard refusal. Effort L. Depends T043, T042, phase 1.
-- [ ] T045 Summary query (FR-030..FR-034): `ILinkConflictSummaryProvider`, `LinkConflictHolder`, `LinkConflictReader`, query registration
+  — TakeOverLinkHandler + TakeOverCounterparty + two identity_link events; new MapPlayerCommand overload (sync mapper with HttpContext +
+  after hook). Deviations: (1) ClaimReassignment.AlreadyNewOwner added (FR-010 listed three values) so the handler tells 'already the
+  caller's' from 'a third holder'; (2) the mapper runs before replay lookup so the holder id is in Items for the cache refresh - replay
+  outcome unchanged; (3) metric identity_link_take_over_total results moved / already_linked only (refusals are business codes already
+  counted by the runner). LinkTakeOverHttpTests green (move, replay / heal, 11 refusal cases with nothing written and no receipt, Keep,
+  analytics, 1025 chars -> 400, ban guard).
+- [x] T045 Summary query (FR-030..FR-034): `ILinkConflictSummaryProvider`, `LinkConflictHolder`, `LinkConflictReader`, query registration
   (or declared endpoint per FR-034 `[VERIFY]`), startup check of `Reads`, 4 KiB cap. Done when: `LinkConflictQueryTests` — every FR-031 branch,
   fresh ticket with current epoch, summary bytes from a test provider reading a hidden + a visible aggregate of B pending deletion, no
   provider → empty bytes, provider throws / oversize → 500 once-logged, unknown read id → startup line, no receipt written, no holder id /
   name / ban in the response. Effort M. Depends T041.
-- [ ] T046 Race tests (US3; FR-045, FR-050..FR-053), `tests/GameServer.Platform.Web.Tests/LinkTakeOverRaceTests.cs` with `IdentityTestSeams`
+  — [VERIFY] FR-034 result: refused as a 020 query (query context answers Unavailable for a player pending deletion and
+  QueryRouteValidator needs a registered query), fallback taken: declared Post endpoint mapped with MapDeclared().AsPlayerEndpoint()
+  answering a QueryResponse, no receipt. LinkConflictReader + ILinkConflictSummaryProvider + LinkConflictHolder + startup check + 4 KiB
+  cap; other player's aggregates go through OtherPlayerStates (027 client-state filter, hidden members stripped; a server-only aggregate
+  is passed whole as an explicit game opt-in). LinkConflictQueryTests 8 green.
+- [x] T046 Race tests (US3; FR-045, FR-050..FR-053), `tests/GameServer.Platform.Web.Tests/LinkTakeOverRaceTests.cs` with `IdentityTestSeams`
   and a commit gate (store fault injector / recording store hook): B login paused after mapping read + take-over commits → `ACCOUNT_DELETED`
   (RequestDeletion) / `CONCURRENT_UPDATE identity_moved` (Keep), B never regains G; B login commits during take-over → `changed`; A1 / A2
   same ticket in parallel → one move, loser not deleted; same request id twice in parallel → one move, one receipt; purge begin vs
   take-over and GM ban vs take-over serialize; ambiguous commit → SDK-style resend same id → replay or run, never `IDENTITY_PROOF_INVALID`;
   later real purge job of B keeps A's claim (FG-047 h). Done when: green in-memory and File, 20 consecutive runs without a flake (loop
-  recorded). **[CB]** login ↔ take-over write conflict and parallel take-overs on Couchbase — VERIFY rows V1, V2. Effort L. Depends T044.
-- [ ] T047 Kit test of the take-over handler with the double (counterparty seeded, claim seeded with `playerId`), as module-authoring
+  recorded). **[CB]** login ↔ take-over write conflict and parallel take-overs on Couchbase — VERIFY rows V-CB30, V-CB31. Effort L. Depends T044.
+  — LinkTakeOverRaceTests 10 green with IdentityTestSeams + CountingStore.BeforeNextCommit commit gate; loop: the race / HTTP / query /
+  conflict / ticket classes (42 tests) 20 consecutive runs in-memory and 20 on File, 0 failures. [CB] V-CB30 / V-CB31 run in phase 8
+  (T081).
+- [x] T047 Kit test of the take-over handler with the double (counterparty seeded, claim seeded with `playerId`), as module-authoring
   example. Done when: green; listed in the consumer guide snippet. Effort S. Depends T044, T015.
+  — LinkTakeOverKitTests 2 green (CommandContextDouble: counterparty + claim seeded, written state of both players, ReassignedClaims,
+  per-player outbox, CheckCommit); consumer guide snippet in T072.
 
 Checkpoint 4: commit `feat(identity): link conflict ticket, summary query and identity.take_over_link (028 T040-T047, FG-047)`.
 
@@ -263,15 +294,15 @@ Checkpoint 7: commit `docs(identity): take-over, counterparty, adapter outbox, d
 
 - [ ] T080 Full verification: `--no-incremental` Release build 0 warnings; full suite in-memory and File; T003/T004 goldens unchanged
   except the intended T032 key; totals vs T002 recorded. Done when: numbers under the task. Effort S.
-- [ ] T081 **[CB]** Couchbase VERIFY rows: V1 login ↔ take-over write conflict on B's profile (T046 scenario 1 on Couchbase), V2 parallel
-  take-overs, V3 adapter carrier picked by the sweeper, V4 take-over transaction (4 documents) commit + replay, V5 provider returning login
+- [ ] T081 **[CB]** Couchbase VERIFY rows: V-CB30 login ↔ take-over write conflict on B's profile (T046 scenario 1 on Couchbase), V-CB31 parallel
+  take-overs, V-CB32 adapter carrier picked by the sweeper, V-CB33 take-over transaction (4 documents) commit + replay, V-CB34 provider returning login
   with the anchor key in one bundle read. Done when: each row PASS with date, or listed for the round gate. Effort M.
 - [ ] T082 zh-pvp checklist re-read (read only) at the game's then-current commit: every file:line of spec "zh-pvp upgrade items" still
   exists as written, corrections applied to `release-notes-draft.md`. Done when: commit sha of the game recorded. Effort S.
 - [ ] T083 `specs/028-identity/release-notes-draft.md` in the format of `specs/024-iap-grant-resolver/release-notes-draft.md`: header
   (status, fixed FG-047 a/b/d/e/f/g/h/i/j/k, FG-064 c, FG-054, FG-041 closed by D-L), "Unchanged", "Implementation" (commits per phase),
   sections per feature, "Breaking changes" (028/BC-1..6 with migration), "zh-pvp migration checklist — after the `v0.8.1` tag" (spec items
-  1–13), "Decisions taken without the owner ([DEFAULT])", "Verification" (totals, VERIFY table V1–V5), "Known limitations and follow-ups"
+  1–13), "Decisions taken without the owner ([DEFAULT])", "Verification" (totals, VERIFY table V-CB30–V-CB34), "Known limitations and follow-ups"
   (counterparty not leased, B's pending giver event after purge, FG-041 future slice). Done when: file complete; every BC and default of
   the spec appears once. Effort M. Depends T080–T082.
 - [ ] T084 Round bookkeeping: `AgentMemories/features/improve-r3/00_summary.md` slice map row 028 → done with commits; input for the round
@@ -288,9 +319,9 @@ T040/T044/T045. Inside phase 4: T040 → T041 → {T042, T043, T045} → T044 �
 | --- | --- |
 | US1 1–6 | T042, T044, T045, T046 (ambiguous), T053, T061 |
 | US2 1–8 | T043 (pure order), T044 (HTTP, nothing written) |
-| US3 1–6 | T046 (+ [CB] T081 V1, V2) |
+| US3 1–6 | T046 (+ [CB] T081 V-CB30, V-CB31) |
 | US4 1–6 | T014, T015, T012, T047 |
-| US5 | T020, T021 (+ [CB] V3) |
+| US5 | T020, T021 (+ [CB] V-CB32) |
 | US6 1–4 | T033, T003 golden |
 | US7 1–4 | T051, T050, T031, T034 |
 | SC-001 | T003, T004, T080 |
@@ -300,8 +331,8 @@ T040/T044/T045. Inside phase 4: T040 → T041 → {T042, T043, T045} → T044 �
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
 | Counterparty plumbing changes receipts or read keys of existing commands | high | goldens pinned before (T003/T004), separate loaded dictionary, receipt never stores counterparty data (FR-006) |
-| Login ↔ take-over race leaves G in B's profile under policy `Keep` | high | FR-050 anchor check + invariant "move writes B's profile"; race tests T046 in-memory, File and Couchbase (V1) |
-| Couchbase reads not conflict-detected → a race visible only on Couchbase | high | serialization relies on a write-write conflict on B's profile, not on reads; [CB] V1/V2 at the gate |
+| Login ↔ take-over race leaves G in B's profile under policy `Keep` | high | FR-050 anchor check + invariant "move writes B's profile"; race tests T046 in-memory, File and Couchbase (V-CB30) |
+| Couchbase reads not conflict-detected → a race visible only on Couchbase | high | serialization relies on a write-write conflict on B's profile, not on reads; [CB] V-CB30/V-CB31 at the gate |
 | 025 envelope puts A's id (actor) in B's analytics record | med | FR-015 + T012 assertion; T001 reads 025's final envelope |
 | Conflict ticket replay / theft | med | bound to caller id + key + holder epoch, 5 min TTL, authenticated encryption; take-over still needs A's bearer session |
 | Summary needs B's data while B is pending deletion (query pipeline refuses unavailable players) | med | dedicated reader (FR-033/034) with the declared-endpoint fallback `[VERIFY]` at T045 |

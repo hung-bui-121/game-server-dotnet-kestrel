@@ -14,6 +14,7 @@ public sealed class CountingStore
     private int _writes;
     private int _transactions;
     private int _queries;
+    private Func<Task>? _beforeNextCommit;
 
     /// <summary>Key-value reads outside transactions (get, get-many).</summary>
     public int Reads => Volatile.Read(ref _reads);
@@ -36,6 +37,13 @@ public sealed class CountingStore
         Decorate<IMaintenanceQueryStore>(services, inner => new Maintenance(counting, inner));
         return counting;
     }
+
+    /// <summary>
+    /// Slice 028 T046: awaits <paramref name="action"/> once, at the end of the body of the next transaction attempt (its reads done and
+    /// its writes staged, before the store commits them): e.g. let a login commit between the take-over's reads and its commit. The gate
+    /// is cleared before the action runs, so the action's own transactions pass through.
+    /// </summary>
+    public void BeforeNextCommit(Func<Task> action) => Volatile.Write(ref _beforeNextCommit, action);
 
     public void Reset()
     {
@@ -86,7 +94,18 @@ public sealed class CountingStore
         public Task<T> RunTransactionAsync<T>(Func<ITransactionContext, Task<T>> body, TransactionRunOptions options)
         {
             Interlocked.Increment(ref counts._transactions);
-            return inner.RunTransactionAsync(tx => body(new Context(counts, tx)), options);
+            return inner.RunTransactionAsync(
+                async tx =>
+                {
+                    var result = await body(new Context(counts, tx));
+                    if (Interlocked.Exchange(ref counts._beforeNextCommit, null) is { } gate)
+                    {
+                        await gate();
+                    }
+
+                    return result;
+                },
+                options);
         }
 
         public Task<StoredDocument?> GetAsync(DocumentKey key, CancellationToken cancellationToken)

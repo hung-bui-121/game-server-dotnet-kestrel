@@ -29,6 +29,9 @@ public enum ClaimReassignment
     /// <summary>No marker exists under the key; nothing is staged.</summary>
     Missing,
 
-    /// <summary>The marker names another owner than the expected one (or none); nothing is staged.</summary>
+    /// <summary>The marker names another owner than the expected one and the new one (or none); nothing is staged.</summary>
     OtherOwner,
+
+    /// <summary>The marker already names the new owner (an earlier command moved it); nothing is staged.</summary>
+    AlreadyNewOwner,
 }

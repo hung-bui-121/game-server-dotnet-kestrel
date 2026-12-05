@@ -202,18 +202,22 @@ public sealed class CounterpartyRunnerTests
     }
 
     [Fact]
-    public async Task A_reassign_answers_missing_and_other_owner_without_staging()
+    public async Task A_reassign_answers_missing_other_owner_and_already_new_owner_without_staging()
     {
         using var h = Harness();
         await DepositAsync(h, Other, 10);
         await DepositAsync(h, "p_third", 1, claim: "held");
+        await DepositAsync(h, Actor, 1, claim: "mine");
 
         var missing = await h.RunAsync(GiveHandler.Operation, new GiveRequest(Other, 1, "reassign", "nobody"), Actor);
         var other = await h.RunAsync(GiveHandler.Operation, new GiveRequest(Other, 1, "reassign", "held"), Actor);
+        var already = await h.RunAsync(GiveHandler.Operation, new GiveRequest(Other, 1, "reassign", "mine"), Actor);
 
         Result(missing).Reassignment.ShouldBe("Missing");
         Result(other).Reassignment.ShouldBe("OtherOwner");
+        Result(already).Reassignment.ShouldBe("AlreadyNewOwner");
         h.Store.Peek(new DocumentKey(CounterpartyModule.Claims, "held"))!["playerId"]!.GetValue<string>().ShouldBe("p_third");
+        h.Store.Peek(new DocumentKey(CounterpartyModule.Claims, "mine"))!["reassignedAtUtc"].ShouldBeNull();
         h.Store.Peek(new DocumentKey(CounterpartyModule.Claims, "nobody")).ShouldBeNull();
     }
 

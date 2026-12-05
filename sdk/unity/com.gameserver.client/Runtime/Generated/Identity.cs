@@ -52,14 +52,21 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
             "bmtJZGVudGl0eVJlcXVlc3QSPgoKY3JlZGVudGlhbBgBIAEoCzIqLmdhbWVz",
             "ZXJ2ZXIuaWRlbnRpdHkudjEuUHJvdmlkZXJDcmVkZW50aWFsIj4KEkxpbmtJ",
             "ZGVudGl0eVJlc3VsdBIQCghwcm92aWRlchgBIAEoCRIWCg5hbHJlYWR5X2xp",
-            "bmtlZBgCIAEoCCItChVTZXREaXNwbGF5TmFtZVJlcXVlc3QSFAoMZGlzcGxh",
-            "eV9uYW1lGAEgASgJIiwKFFNldERpc3BsYXlOYW1lUmVzdWx0EhQKDGRpc3Bs",
-            "YXlfbmFtZRgBIAEoCSIfCh1SZXF1ZXN0QWNjb3VudERlbGV0aW9uUmVxdWVz",
-            "dCJXChxSZXF1ZXN0QWNjb3VudERlbGV0aW9uUmVzdWx0EhsKE3JlcXVlc3Rl",
-            "ZF9hdF91dGNfbXMYASABKAMSGgoScHVyZ2VfYWZ0ZXJfdXRjX21zGAIgASgD",
-            "Ig8KDUxvZ291dFJlcXVlc3QiLAoOTG9nb3V0UmVzcG9uc2USGgoSc2VydmVy",
-            "X3RpbWVfdXRjX21zGAEgASgDQiqqAidHYW1lU2VydmVyLk1vZHVsZXMuSWRl",
-            "bnRpdHkuUHJvdG9jb2wuVjFiBnByb3RvMw=="));
+            "bmtlZBgCIAEoCCIuChNMaW5rQ29uZmxpY3RSZXF1ZXN0EhcKD2NvbmZsaWN0",
+            "X3RpY2tldBgBIAEoCSJlChJMaW5rQ29uZmxpY3RSZXN1bHQSJQodcGVuZGlu",
+            "Z19kZWxldGlvbl91bnRpbF91dGNfbXMYASABKAMSDwoHc3VtbWFyeRgCIAEo",
+            "DBIXCg9jb25mbGljdF90aWNrZXQYAyABKAkiLgoTVGFrZU92ZXJMaW5rUmVx",
+            "dWVzdBIXCg9jb25mbGljdF90aWNrZXQYASABKAkiaAoSVGFrZU92ZXJMaW5r",
+            "UmVzdWx0EhAKCHByb3ZpZGVyGAEgASgJEhYKDmFscmVhZHlfbGlua2VkGAIg",
+            "ASgIEigKIGZvcm1lcl9ob2xkZXJfcHVyZ2VfYWZ0ZXJfdXRjX21zGAMgASgD",
+            "Ii0KFVNldERpc3BsYXlOYW1lUmVxdWVzdBIUCgxkaXNwbGF5X25hbWUYASAB",
+            "KAkiLAoUU2V0RGlzcGxheU5hbWVSZXN1bHQSFAoMZGlzcGxheV9uYW1lGAEg",
+            "ASgJIh8KHVJlcXVlc3RBY2NvdW50RGVsZXRpb25SZXF1ZXN0IlcKHFJlcXVl",
+            "c3RBY2NvdW50RGVsZXRpb25SZXN1bHQSGwoTcmVxdWVzdGVkX2F0X3V0Y19t",
+            "cxgBIAEoAxIaChJwdXJnZV9hZnRlcl91dGNfbXMYAiABKAMiDwoNTG9nb3V0",
+            "UmVxdWVzdCIsCg5Mb2dvdXRSZXNwb25zZRIaChJzZXJ2ZXJfdGltZV91dGNf",
+            "bXMYASABKANCKqoCJ0dhbWVTZXJ2ZXIuTW9kdWxlcy5JZGVudGl0eS5Qcm90",
+            "b2NvbC5WMWIGcHJvdG8z"));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { global::GameServer.Protocol.Core.V1.CoreReflection.Descriptor, },
           new pbr::GeneratedClrTypeInfo(null, null, new pbr::GeneratedClrTypeInfo[] {
@@ -73,6 +80,10 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
             new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.ProviderLoginRequest), global::GameServer.Modules.Identity.Protocol.V1.ProviderLoginRequest.Parser, new[]{ "Credential", "SwitchAccount" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.LinkIdentityRequest), global::GameServer.Modules.Identity.Protocol.V1.LinkIdentityRequest.Parser, new[]{ "Credential" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.LinkIdentityResult), global::GameServer.Modules.Identity.Protocol.V1.LinkIdentityResult.Parser, new[]{ "Provider", "AlreadyLinked" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.LinkConflictRequest), global::GameServer.Modules.Identity.Protocol.V1.LinkConflictRequest.Parser, new[]{ "ConflictTicket" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.LinkConflictResult), global::GameServer.Modules.Identity.Protocol.V1.LinkConflictResult.Parser, new[]{ "PendingDeletionUntilUtcMs", "Summary", "ConflictTicket" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.TakeOverLinkRequest), global::GameServer.Modules.Identity.Protocol.V1.TakeOverLinkRequest.Parser, new[]{ "ConflictTicket" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.TakeOverLinkResult), global::GameServer.Modules.Identity.Protocol.V1.TakeOverLinkResult.Parser, new[]{ "Provider", "AlreadyLinked", "FormerHolderPurgeAfterUtcMs" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.SetDisplayNameRequest), global::GameServer.Modules.Identity.Protocol.V1.SetDisplayNameRequest.Parser, new[]{ "DisplayName" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.SetDisplayNameResult), global::GameServer.Modules.Identity.Protocol.V1.SetDisplayNameResult.Parser, new[]{ "DisplayName" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::GameServer.Modules.Identity.Protocol.V1.RequestAccountDeletionRequest), global::GameServer.Modules.Identity.Protocol.V1.RequestAccountDeletionRequest.Parser, null, null, null, null, null),
@@ -2518,7 +2529,9 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
 
   /// <summary>
   /// POST /api/v1/identity/link  (Player command identity.link, IDN-05)
-  /// 409 IDENTITY_CONFLICT (details provider) when another player has the identity; business code PROVIDER_ALREADY_LINKED.
+  /// 409 IDENTITY_CONFLICT (details provider, conflict_ticket) when another player has the identity; business code PROVIDER_ALREADY_LINKED.
+  /// conflict_ticket (slice 028): opaque, at most 1024 characters, valid Identity:LinkConflict:TicketSeconds (default 300 s), bound to
+  /// this player; send it to identity.link_conflict and identity.take_over_link. Absent when the server could not read the holder.
   /// </summary>
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class LinkIdentityRequest : pb::IMessage<LinkIdentityRequest>
@@ -2963,6 +2976,970 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
   }
 
   /// <summary>
+  /// POST /api/v1/identity/link-conflict  (Player, query semantics: QueryResponse, no receipt, no X-Request-Id needed; slice 028)
+  /// What the holder of a conflicted identity has, before the player chooses. Business codes (HTTP 200 in QueryResponse):
+  /// LINK_NOT_CONFLICTED (details state = unlinked | self | changed | expired), LINK_HOLDER_PURGING, LINK_HOLDER_SUSPENDED.
+  /// 400 BAD_REQUEST for a conflict_ticket above 1024 characters.
+  /// </summary>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class LinkConflictRequest : pb::IMessage<LinkConflictRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<LinkConflictRequest> _parser = new pb::MessageParser<LinkConflictRequest>(() => new LinkConflictRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<LinkConflictRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[10]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public LinkConflictRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public LinkConflictRequest(LinkConflictRequest other) : this() {
+      conflictTicket_ = other.conflictTicket_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public LinkConflictRequest Clone() {
+      return new LinkConflictRequest(this);
+    }
+
+    /// <summary>Field number for the "conflict_ticket" field.</summary>
+    public const int ConflictTicketFieldNumber = 1;
+    private string conflictTicket_ = "";
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string ConflictTicket {
+      get { return conflictTicket_; }
+      set {
+        conflictTicket_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as LinkConflictRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(LinkConflictRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ConflictTicket != other.ConflictTicket) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ConflictTicket.Length != 0) hash ^= ConflictTicket.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ConflictTicket.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ConflictTicket.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ConflictTicket.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(LinkConflictRequest other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ConflictTicket.Length != 0) {
+        ConflictTicket = other.ConflictTicket;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            ConflictTicket = input.ReadString();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            ConflictTicket = input.ReadString();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class LinkConflictResult : pb::IMessage<LinkConflictResult>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<LinkConflictResult> _parser = new pb::MessageParser<LinkConflictResult>(() => new LinkConflictResult());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<LinkConflictResult> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[11]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public LinkConflictResult() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public LinkConflictResult(LinkConflictResult other) : this() {
+      pendingDeletionUntilUtcMs_ = other.pendingDeletionUntilUtcMs_;
+      summary_ = other.summary_;
+      conflictTicket_ = other.conflictTicket_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public LinkConflictResult Clone() {
+      return new LinkConflictResult(this);
+    }
+
+    /// <summary>Field number for the "pending_deletion_until_utc_ms" field.</summary>
+    public const int PendingDeletionUntilUtcMsFieldNumber = 1;
+    private long pendingDeletionUntilUtcMs_;
+    /// <summary>
+    /// 0 when the holder is not pending deletion
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public long PendingDeletionUntilUtcMs {
+      get { return pendingDeletionUntilUtcMs_; }
+      set {
+        pendingDeletionUntilUtcMs_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "summary" field.</summary>
+    public const int SummaryFieldNumber = 2;
+    private pb::ByteString summary_ = pb::ByteString.Empty;
+    /// <summary>
+    /// the game's ILinkConflictSummaryProvider message; empty without a provider
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pb::ByteString Summary {
+      get { return summary_; }
+      set {
+        summary_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "conflict_ticket" field.</summary>
+    public const int ConflictTicketFieldNumber = 3;
+    private string conflictTicket_ = "";
+    /// <summary>
+    /// fresh ticket bound to what this answer showed
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string ConflictTicket {
+      get { return conflictTicket_; }
+      set {
+        conflictTicket_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as LinkConflictResult);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(LinkConflictResult other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (PendingDeletionUntilUtcMs != other.PendingDeletionUntilUtcMs) return false;
+      if (Summary != other.Summary) return false;
+      if (ConflictTicket != other.ConflictTicket) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (PendingDeletionUntilUtcMs != 0L) hash ^= PendingDeletionUntilUtcMs.GetHashCode();
+      if (Summary.Length != 0) hash ^= Summary.GetHashCode();
+      if (ConflictTicket.Length != 0) hash ^= ConflictTicket.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (PendingDeletionUntilUtcMs != 0L) {
+        output.WriteRawTag(8);
+        output.WriteInt64(PendingDeletionUntilUtcMs);
+      }
+      if (Summary.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteBytes(Summary);
+      }
+      if (ConflictTicket.Length != 0) {
+        output.WriteRawTag(26);
+        output.WriteString(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (PendingDeletionUntilUtcMs != 0L) {
+        output.WriteRawTag(8);
+        output.WriteInt64(PendingDeletionUntilUtcMs);
+      }
+      if (Summary.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteBytes(Summary);
+      }
+      if (ConflictTicket.Length != 0) {
+        output.WriteRawTag(26);
+        output.WriteString(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (PendingDeletionUntilUtcMs != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(PendingDeletionUntilUtcMs);
+      }
+      if (Summary.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeBytesSize(Summary);
+      }
+      if (ConflictTicket.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(LinkConflictResult other) {
+      if (other == null) {
+        return;
+      }
+      if (other.PendingDeletionUntilUtcMs != 0L) {
+        PendingDeletionUntilUtcMs = other.PendingDeletionUntilUtcMs;
+      }
+      if (other.Summary.Length != 0) {
+        Summary = other.Summary;
+      }
+      if (other.ConflictTicket.Length != 0) {
+        ConflictTicket = other.ConflictTicket;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            PendingDeletionUntilUtcMs = input.ReadInt64();
+            break;
+          }
+          case 18: {
+            Summary = input.ReadBytes();
+            break;
+          }
+          case 26: {
+            ConflictTicket = input.ReadString();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            PendingDeletionUntilUtcMs = input.ReadInt64();
+            break;
+          }
+          case 18: {
+            Summary = input.ReadBytes();
+            break;
+          }
+          case 26: {
+            ConflictTicket = input.ReadString();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  /// <summary>
+  /// POST /api/v1/identity/link-take-over  (Player command identity.take_over_link; slice 028)
+  /// Moves the identity of the ticket to the calling player in one transaction; no credential (the ticket proves the earlier
+  /// verification). Business codes: LINK_NOT_CONFLICTED (details state), PROVIDER_ALREADY_LINKED, LINK_HOLDER_PURGING,
+  /// LINK_HOLDER_SUSPENDED, game codes; 401 ACCOUNT_DELETED for the caller's own deletion; 400 for a ticket above 1024 characters.
+  /// </summary>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class TakeOverLinkRequest : pb::IMessage<TakeOverLinkRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<TakeOverLinkRequest> _parser = new pb::MessageParser<TakeOverLinkRequest>(() => new TakeOverLinkRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<TakeOverLinkRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[12]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TakeOverLinkRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TakeOverLinkRequest(TakeOverLinkRequest other) : this() {
+      conflictTicket_ = other.conflictTicket_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TakeOverLinkRequest Clone() {
+      return new TakeOverLinkRequest(this);
+    }
+
+    /// <summary>Field number for the "conflict_ticket" field.</summary>
+    public const int ConflictTicketFieldNumber = 1;
+    private string conflictTicket_ = "";
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string ConflictTicket {
+      get { return conflictTicket_; }
+      set {
+        conflictTicket_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as TakeOverLinkRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(TakeOverLinkRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ConflictTicket != other.ConflictTicket) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ConflictTicket.Length != 0) hash ^= ConflictTicket.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ConflictTicket.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ConflictTicket.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ConflictTicket.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ConflictTicket);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(TakeOverLinkRequest other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ConflictTicket.Length != 0) {
+        ConflictTicket = other.ConflictTicket;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            ConflictTicket = input.ReadString();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            ConflictTicket = input.ReadString();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class TakeOverLinkResult : pb::IMessage<TakeOverLinkResult>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<TakeOverLinkResult> _parser = new pb::MessageParser<TakeOverLinkResult>(() => new TakeOverLinkResult());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<TakeOverLinkResult> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[13]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TakeOverLinkResult() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TakeOverLinkResult(TakeOverLinkResult other) : this() {
+      provider_ = other.provider_;
+      alreadyLinked_ = other.alreadyLinked_;
+      formerHolderPurgeAfterUtcMs_ = other.formerHolderPurgeAfterUtcMs_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TakeOverLinkResult Clone() {
+      return new TakeOverLinkResult(this);
+    }
+
+    /// <summary>Field number for the "provider" field.</summary>
+    public const int ProviderFieldNumber = 1;
+    private string provider_ = "";
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string Provider {
+      get { return provider_; }
+      set {
+        provider_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "already_linked" field.</summary>
+    public const int AlreadyLinkedFieldNumber = 2;
+    private bool alreadyLinked_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool AlreadyLinked {
+      get { return alreadyLinked_; }
+      set {
+        alreadyLinked_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "former_holder_purge_after_utc_ms" field.</summary>
+    public const int FormerHolderPurgeAfterUtcMsFieldNumber = 3;
+    private long formerHolderPurgeAfterUtcMs_;
+    /// <summary>
+    /// 0 when nothing moved or the former holder is kept (Identity:LinkTakeOver:FormerHolder = Keep)
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public long FormerHolderPurgeAfterUtcMs {
+      get { return formerHolderPurgeAfterUtcMs_; }
+      set {
+        formerHolderPurgeAfterUtcMs_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as TakeOverLinkResult);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(TakeOverLinkResult other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Provider != other.Provider) return false;
+      if (AlreadyLinked != other.AlreadyLinked) return false;
+      if (FormerHolderPurgeAfterUtcMs != other.FormerHolderPurgeAfterUtcMs) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Provider.Length != 0) hash ^= Provider.GetHashCode();
+      if (AlreadyLinked != false) hash ^= AlreadyLinked.GetHashCode();
+      if (FormerHolderPurgeAfterUtcMs != 0L) hash ^= FormerHolderPurgeAfterUtcMs.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (Provider.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(Provider);
+      }
+      if (AlreadyLinked != false) {
+        output.WriteRawTag(16);
+        output.WriteBool(AlreadyLinked);
+      }
+      if (FormerHolderPurgeAfterUtcMs != 0L) {
+        output.WriteRawTag(24);
+        output.WriteInt64(FormerHolderPurgeAfterUtcMs);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (Provider.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(Provider);
+      }
+      if (AlreadyLinked != false) {
+        output.WriteRawTag(16);
+        output.WriteBool(AlreadyLinked);
+      }
+      if (FormerHolderPurgeAfterUtcMs != 0L) {
+        output.WriteRawTag(24);
+        output.WriteInt64(FormerHolderPurgeAfterUtcMs);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (Provider.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(Provider);
+      }
+      if (AlreadyLinked != false) {
+        size += 1 + 1;
+      }
+      if (FormerHolderPurgeAfterUtcMs != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(FormerHolderPurgeAfterUtcMs);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(TakeOverLinkResult other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Provider.Length != 0) {
+        Provider = other.Provider;
+      }
+      if (other.AlreadyLinked != false) {
+        AlreadyLinked = other.AlreadyLinked;
+      }
+      if (other.FormerHolderPurgeAfterUtcMs != 0L) {
+        FormerHolderPurgeAfterUtcMs = other.FormerHolderPurgeAfterUtcMs;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            Provider = input.ReadString();
+            break;
+          }
+          case 16: {
+            AlreadyLinked = input.ReadBool();
+            break;
+          }
+          case 24: {
+            FormerHolderPurgeAfterUtcMs = input.ReadInt64();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            Provider = input.ReadString();
+            break;
+          }
+          case 16: {
+            AlreadyLinked = input.ReadBool();
+            break;
+          }
+          case 24: {
+            FormerHolderPurgeAfterUtcMs = input.ReadInt64();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  /// <summary>
   /// POST /api/v1/identity/display-name  (Player command identity.set_display_name, PRF-01)
   /// Business codes: DISPLAY_NAME_INVALID (format), DISPLAY_NAME_REJECTED (game policy).
   /// </summary>
@@ -2981,7 +3958,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[10]; }
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[14]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3182,7 +4159,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[11]; }
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[15]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3386,7 +4363,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[12]; }
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[16]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3547,7 +4524,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[13]; }
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[17]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3785,7 +4762,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[14]; }
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[18]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3946,7 +4923,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[15]; }
+      get { return global::GameServer.Modules.Identity.Protocol.V1.IdentityReflection.Descriptor.MessageTypes[19]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
