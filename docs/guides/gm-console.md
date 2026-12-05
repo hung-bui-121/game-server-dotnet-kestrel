@@ -1,6 +1,6 @@
 # GM console: chạy local, cấu hình, deploy host tĩnh
 
-> Đúng với framework v0.7.0 + slice 018 `gm-console-hosting-shell` (GM-2, chưa phát hành).
+> Đúng với framework v0.7.0 + slice 018 `gm-console-hosting-shell` (GM-2, phát hành v0.8.0).
 
 GM console là trang web cho staff vận hành game: đăng nhập, xem player, receipt, staff, health/version/gate. Console là
 **site tĩnh riêng** (HTML + JS + CSS), gọi GM API của server bằng `fetch`. Mọi quyết định (permission, CSRF, phạm vi) do

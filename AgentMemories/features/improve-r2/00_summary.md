@@ -93,5 +93,5 @@ Input: game spec `D:\mpsworkspace\deadgate-server\docs\framework-feedback\FG-057
 - Implemented db90558..0e572f2 (phases 0–7); review r1 SHIP WITH FIXES → fixes 1d90cc8/53bb90b (adds public `ICommandContext.Scope` default member, public `ConstructorDependencies`); r2 SHIP → nits 7855002 (PlanVanished, kit Scope non-freezing); r3 SHIP → doc nit 63005ff.
 - Couchbase gate G23–G28 all PASS (1ceaf4c); G28 needed a rerun after compaction (run 2: 6.0/9.4/11.7 ms).
 - Suite after r1: 3 854 tests, 0 failed, in-memory and File. Not pushed.
-- Waiting on owner: override [DEFAULT]s (Q8 startup stop, self-grant counts purchases, rejection-code rule)? more friction-log items for 0.8.0? round close (bump/merge/tag) ON HOLD.
+- 2026-12-05 owner: "chốt đi" — [DEFAULT]s accepted as released; round closed: main fast-forwarded to 024, bump 0.8.0, CHANGELOG.md added, annotated tag `v0.8.0`. Push of main + tag awaits owner approval.
 - Env: `gameserver-dev` has ~19k pending receipts from 023 HDD runs being swept (harmless "relay cancelled" warnings on host stop).

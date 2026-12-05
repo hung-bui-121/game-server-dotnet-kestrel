@@ -3,7 +3,7 @@
 Module game mẫu (slice 003). Nguồn: SMP-01..05, 8.4, PLY-04/05, G7.
 
 Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract` và `019-storage-footprint`, `020-query-route`,
-`024-iap-grant-resolver` (chưa phát hành).
+`024-iap-grant-resolver` (phát hành v0.8.0).
 
 ## Aggregate
 

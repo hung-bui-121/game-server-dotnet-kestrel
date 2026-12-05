@@ -1,7 +1,7 @@
 # Consumer guide — building a game on the framework
 
-> Matches framework v0.8.0 (slices 017–023, release notes `docs/releases/v0.8.0.md`; not tagged yet: until the round-close
-> step the newest tag is `v0.7.0`, which the commands below pin).
+> Matches framework v0.8.0 (released 2026-12-05, tag `v0.8.0`; slices 017–024, release notes `docs/releases/v0.8.0.md`,
+> short list in `CHANGELOG.md`).
 
 This guide is for a **game repository** that uses this framework as a git submodule (the first consumer is
 `zh-pvp-server`). Every code sample below is taken from `tests/ConsumerFixture`, a consumer-shaped repository inside the
@@ -32,8 +32,8 @@ configuration, static host).
 
 ```powershell
 git submodule add https://github.com/hung-bui-121/game-server-dotnet-kestrel.git framework
-git -C framework checkout v0.7.0
-git -C framework describe --tags --exact-match      # must print v0.7.0
+git -C framework checkout v0.8.0
+git -C framework describe --tags --exact-match      # must print v0.8.0
 git add .gitmodules framework
 ```
 
@@ -685,7 +685,7 @@ Contract: `specs/013-consumer-readiness/contracts/run-local-cli.md`.
 
 ## 7. Versions
 
-- Framework: `GameServerVersion.Framework` (`0.7.0`) and `GameServerVersion.FrameworkInformational` (`0.7.0+{git sha}`),
+- Framework: `GameServerVersion.Framework` (`0.8.0`) and `GameServerVersion.FrameworkInformational` (`0.8.0+{git sha}`),
   stamped into every framework assembly from the framework's `Directory.Build.props`, also when built as project
   references from the game. The Unity package `com.gameserver.client` has the same version.
 - Game: the host's `<Version>`; read it with `GameServerVersion.InformationalOf(assembly)` or from
@@ -693,7 +693,7 @@ Contract: `specs/013-consumer-readiness/contracts/run-local-cli.md`.
 - `GameServerRuntimeInfo` (DI singleton, also `GameServerBuilder.Runtime`): game id, environment id, deployment
   environment, instance id, game assembly, game version, framework version.
 - The framework logs one Information line at startup (category `GameServer.Startup`):
-  `Starting fixture 1.2.3+… on framework 0.7.0+…: environment local (Development), instance lf-1a2b3c4d.` A game does not
+  `Starting fixture 1.2.3+… on framework 0.8.0+…: environment local (Development), instance lf-1a2b3c4d.` A game does not
   log its own version line.
 - Telemetry resource: `service.version` = game version, `gameserver.framework.version` = framework version.
 - GM `GET /gm/v1/ops/version` (permission `ops.read`) returns the five values of the instance; public endpoints and health
@@ -816,10 +816,10 @@ Install the client SDK by UPM git URL pinned to the same tag as the submodule (`
 project):
 
 ```text
-https://github.com/hung-bui-121/game-server-dotnet-kestrel.git?path=sdk/unity/com.gameserver.client#v0.7.0
+https://github.com/hung-bui-121/game-server-dotnet-kestrel.git?path=sdk/unity/com.gameserver.client#v0.8.0
 ```
 
-The package version equals the framework version (`0.7.0`). It ships the framework's messages and two generated files,
+The package version equals the framework version (`0.8.0`). It ships the framework's messages and two generated files,
 `Runtime/Generated/FrameworkRoutes.cs` (player-facing framework routes) and `FrameworkSections.cs` (framework sections:
 `wallet`, `inventory`, `profile`). The game generates the same three kinds of file for its own routes, sections and
 `.proto` messages from its own repository with the framework's generator, **WireGen** (sections 10.3–10.6). Nothing in the

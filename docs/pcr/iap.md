@@ -3,9 +3,9 @@
 Module framework `iap` (slice 003, version 0.3.0 từ slice 024; slice 012: event analytics `payment`). Nguồn: IAP-01, IAP-02, ECO-08,
 SMP-04, ANA-01.
 
-Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `019-storage-footprint` (chưa phát hành; ledger IAP, mục kích thước receipt)
-+ nhánh `023-iap` (chưa phát hành; purchase parked và các mục slice 023 bên dưới) + nhánh `024-iap-grant-resolver` (chưa phát
-hành; resolver tự cấp, mục "Resolver tự cấp").
+Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `019-storage-footprint` (phát hành v0.8.0; ledger IAP, mục kích thước receipt)
++ nhánh `023-iap` (phát hành v0.8.0; purchase parked và các mục slice 023 bên dưới) + nhánh `024-iap-grant-resolver` (phát hành
+v0.8.0; resolver tự cấp, mục "Resolver tự cấp").
 
 ## Luồng
 

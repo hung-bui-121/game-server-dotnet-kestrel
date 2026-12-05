@@ -9,10 +9,10 @@ slice 010 lease job và xoá tài khoản, 2026-10-30 — mục 16; slice 011 m�
 readiness, 2026-11-03 — mục 19; slice 014 wire contract, 2026-11-03 — mục 20 và `RouteName` ở mục 13; slice 015 game config,
 2026-11-04 — mục 21, nén `GetConfig` ở mục 1 và 9, metric/readiness ở mục 13, `IStartupCheck` ở mục 17; slice 016 login và
 độ bền command, 2026-11-04 — mục 22, transaction tạo tài khoản ở mục 2, giới hạn ở mục 3 và 5, đọc suy giảm ở mục 4 và 6, ba mã ở
-mục 8, kit ở mục 19). Đúng với framework v0.7.0 (phát hành / released 2026-11-04) + nhánh `017-gm-api-contract` (chưa phát
-hành): slice 017 hợp đồng GM API — mục 23, OpenAPI GM ở mục 14; + nhánh `018-gm-console-hosting-shell` (chưa phát hành):
+mục 8, kit ở mục 19). Đúng với framework v0.7.0 (phát hành / released 2026-11-04) + nhánh `017-gm-api-contract` (phát hành
+v0.8.0): slice 017 hợp đồng GM API — mục 23, OpenAPI GM ở mục 14; + nhánh `018-gm-console-hosting-shell` (phát hành v0.8.0):
 slice 018 GM console (hosting và shell) — mục 24, CORS ở mục 14, `/gm/v1/ui` ở mục 9; + nhánh `019-storage-footprint` (chưa
-phát hành): slice 019 dung lượng lưu trữ — mục 25, receipt ở mục 3, 7, 16, 22; + nhánh `020-query-route` (chưa phát hành): slice 020
+phát hành): slice 019 dung lượng lưu trữ — mục 25, receipt ở mục 3, 7, 16, 22; + nhánh `020-query-route` (phát hành v0.8.0): slice 020
 query chỉ đọc — mục 26, limiter ở mục 1.
 
 ## 1. Limits và timeout theo nhóm endpoint (vận hành — API-06, PERF-04)
@@ -2044,7 +2044,7 @@ Bước chuyển đầy đủ (zh-pvp: không cần setting mới để bump; st
 
 ## 25. Dung lượng lưu trữ: receipt chỉ để replay và hết hạn, envelope gọn, state compact, CAS remove (slice 019 — FG-050, FG-051, FG-040, FG-053; FR-001..FR-033, FR-050)
 
-Đúng với nhánh `019-storage-footprint` (chưa phát hành). Ledger thành analytics: PCR economy; session một document mỗi player:
+Đúng với nhánh `019-storage-footprint` (phát hành v0.8.0). Ledger thành analytics: PCR economy; session một document mỗi player:
 PCR identity; route GM: PCR gm. Số đo trước/sau: `specs/019-storage-footprint/research.md` R7.
 
 ### Receipt (semantic — FR-001..FR-007)

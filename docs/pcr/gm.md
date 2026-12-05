@@ -9,7 +9,7 @@ phần backend cho nó (cookie `__Host-`, CORS, SSO quay về console). Trang t�
 dev, sẽ bỏ sau); ở môi trường khác GM UI là console.
 
 Đúng với framework v0.7.0 (phát hành 2026-11-04) + nhánh `017-gm-api-contract`, `018-gm-console-hosting-shell` và
-`019-storage-footprint` (chưa phát hành).
+`019-storage-footprint` (phát hành v0.8.0).
 
 ## Permission catalog (semantic — SEC-07)
 
