@@ -176,6 +176,9 @@ Counterparty **không** qua guard (ban, deletion) và **không** bị lease: han
 take-over từ chối holder bị ban, đang purge). Không `SetCounterparty` lên document không tồn tại (không tạo dữ liệu của player khác).
 Receipt không lưu id hay aggregate của counterparty; record analytics của player kia mang `userID` của nó, không `actorId`.
 `ReassignClaimAsync` tính vào `MaxClaimMarkers`; hai owner phải là actor và counterparty. Không vừa scoped (mục trên) vừa counterparty.
+`GetCounterparty` trả state **chưa lọc** của player kia (cả member hidden và giá trị bộ lọc client-state 027 bỏ đi): không bao giờ trả
+nó (hay một phần) trong result cho actor, không đưa vào analytics hay outbox của actor; cần cho actor xem thì lọc như
+`OtherPlayerStates` (query của player khác) làm (review r1 m5).
 
 Test bằng kit (`tests/GameServer.Platform.Web.Tests/LinkTakeOverKitTests.cs`): seed state của counterparty và claim nó đang giữ, chạy
 handler, đọc những gì nó sẽ ghi cho cả hai player, claim nó chuyển và outbox của mỗi player, rồi kiểm luật commit:

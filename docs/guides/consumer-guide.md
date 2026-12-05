@@ -3188,7 +3188,10 @@ The take-over is a counterparty command: it reads and writes one aggregate of a 
 between the two and records an event for each. Write and unit-test your own with `docs/guides/module-authoring.md` §3.2
 (a command that changes another player). In short: `counterpartyTouches` in the descriptor (counts in the 4 touches), `.WithCounterparty<TResolver>()`,
 `GetCounterparty` / `SetCounterparty`, `ReassignClaimAsync`, `AddAnalyticsEvent(..., forPlayerId: other)`. The other player is not
-checked by guards (ban, deletion) nor leased: check its state in the handler.
+checked by guards (ban, deletion) nor leased: check its state in the handler. `GetCounterparty` returns the other player's state
+**unfiltered** (hidden members and values a client state filter removes included): never return it, or part of it, to the actor in the
+result, nor put it in the actor's analytics or outbox; to show the actor something of it, filter it the way `OtherPlayerStates` (another
+player's query) does (review r1 m5).
 
 ### 21.6 Default display name
 
