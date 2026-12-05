@@ -1,10 +1,9 @@
 # Release notes draft — slice 026 aggregate-evolution
 
 Framework `0.8.0` + slices 025–028 (round 3, unreleased; the version is bumped to `0.8.1` at round close). Input of the round note
-`docs/releases/v0.8.1.md` (task T084), written like the 024 draft (cross-slice ids `026/BC-n`). Branch `improve-r3`. **Status: planned**
-(spec written 2026-12-05): names are the planned ones; T080 replaces them with the shipped names, adds "Implementation" (commits,
-deviations) and "Verification" (test totals), and re-reads the zh-pvp items against the game repository (planned against
-`deadgate-server` `ba381cc`).
+`docs/releases/v0.8.1.md` (task T084), written like the 024 draft (cross-slice ids `026/BC-n`). Branch `026-aggregate-evolution` (worktree
+`gs-026`, from `improve-r3` @ `5d39850`, 025 merged). **Status: implemented** (2026-12-05): names below are the shipped ones; zh-pvp items
+re-read against `deadgate-server` `ba381cc` (read-only, HEAD `ba381cc`).
 
 **Fixed:** FG-062 (a game splits an aggregate: `SplitFrom` builds a new aggregate's state from its source, the moved part is carried in the
 source document until the target is stored — never duplicated, never lost), FG-063 (the new section has its data from the first login at rev
@@ -18,7 +17,8 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
 ## Aggregate split (FG-062, FG-063)
 
 - Declare on the target: `new PlayerAggregateDescriptor<GuideState>("guide", 1, true, () => new()) { SplitFrom = new AggregateSplit("progress",
-  sourceSchemaVersion: 3, initialState: v3 => …) }`; the source bumps past `sourceSchemaVersion` with an upgrader that drops the moved part.
+  sourceSchemaVersion: 3, initialState: v3 => …, initialSchemaVersion: 1) }` (`initialState`: `Func<JsonObject, JsonObject?>`, pure, null =
+  the target's default); the source bumps past `sourceSchemaVersion` with an upgrader that drops the moved part.
 - Split state of a target without a document: source absent → default; source ≤ `sourceSchemaVersion` → source upgraded to it,
   `initialState`, target upgraders; source newer → the carried entry `splits.<target>` of the source envelope, else default. A stored target
   never looks at its source.
@@ -27,7 +27,10 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
 - Writing the source: target stored → no entry (pruned); target written in the same transaction → no entry; otherwise the target's split
   state is carried in the source envelope. Writers that cannot know (single-aggregate writers) keep entries.
 - Startup lines `[module …] aggregate '…' split from '…' … (FG-062)`; no chains; not on `profile`.
-- `ICommandContext.Presence(id)` → `AggregatePresence(Exists, Rev, FromSplit)` (default member).
+- `ICommandContext.Presence(id)` → `AggregatePresence(Exists, Rev, FromSplit)` (default interface member throws `NotSupportedException`;
+  the runner's context and the kit double implement it).
+- A split failure (an `initialState` that throws, a damaged `splits` entry) is read-failure reason `split_failed` →
+  `AGGREGATE_UNREADABLE`; a carry that cannot be built fails the source write (never drops the moved data).
 
 ## Upgrade write-back, metrics, census, bulk upgrade (FG-030)
 
@@ -36,11 +39,23 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
   limit — the command's outcome never changes.
 - Metrics: `aggregate_upgrade_reads_total` (renamed), `aggregate_upgrade_writes_total{writer}`, `aggregate_split_reads_total`,
   `aggregate_split_writes_total{kind}`, `aggregate_upgrade_writes_skipped_total{reason}`.
-- Host modes: `--aggregate-census [ids]` (counts per `schemaVersion`, carried entries, unreadable; read-only) and
-  `--upgrade-aggregates <ids>` (rewrites old documents, completes splits, rate-limited, CAS-safe next to live traffic, skips players being
-  purged; idempotent; exit 1 if anything stayed). Built on 025's key scan.
+  Labels: `writer` = `command` | `write_back` | `writer` | `bulk`; `kind` = `materialized` | `carried` | `pruned`; `reason` = `too_large` |
+  `receipt_limit`.
+- Host modes (`GameServerCommandLine` → `HostMode.AggregateCensus` / `HostMode.UpgradeAggregates`, `AggregateMaintenanceRunner`, guide
+  `environments-and-local-run.md` §6.2): `--aggregate-census [ids]` (no ids = every aggregate; one line per aggregate
+  `census <id>: N documents; schemaVersion v=n, …; carrying <target>=n, …; unreadable n`; read-only, no hosted service, no endpoint) and
+  `--upgrade-aggregates <ids>` (one transaction per document: rewrites old documents at the code version, materializes absent split targets
+  next to the profile creation anchor, prunes carries; skips players with an `account_deletions` record or without a profile; 3 rounds on a
+  conflict; `GameServer:Aggregates:Maintenance:PageSize` 1..5000 (500) keys per `GetManyAsync`, `MaxDocumentsPerSecond` 1..10000 (100) on
+  `IClock`). Last line `upgrade: complete: this pass wrote nothing (…)`, or `upgrade: not complete: this pass wrote N documents; run it again …`
+  (exit 0), or `upgrade: not complete: N documents unreadable, in conflict or skipped; …` (exit 1); a store failure (e.g. a scan that
+  timed out) is one `stopped, the store failed: …` line, exit 1. Unknown id, mode combinations, misspellings: one `[aggregates]` line each, exit 1. Built on 025's
+  `IMaintenanceScanStore.ScanKeysAsync` (one unordered streamed pass; Couchbase reads the on-disk snapshot).
+- Completeness rule (environments guide §6.2, PCR §6, consumer guide §19.1): a pass proves the upgrade done only when it wrote nothing and
+  started after every server ran the new code and the store had persisted its writes (Couchbase: the scan reads the on-disk snapshot).
 - Removal rule: remove `SplitFrom` / an upgrader only after the census shows nothing left for it.
-- Kit: `CommandContextDouble.SeedDocument`, `Presence`, preview parity, `AggregateEvolutionCheck.Split`.
+- Kit: `CommandContextDouble.SeedDocument(id, schemaVersion, state)`, `.Presence(id)`, `.WithAggregateSettings(…)`, `PreviewCommit` parity
+  with the runner (write-back, carry), `AggregateEvolutionCheck.Split(source, storedVersion, state, modules…)` → `Source` / `Targets`.
 
 ## Breaking changes
 
@@ -53,13 +68,19 @@ without `SplitFrom` and with current-version documents (byte-for-byte: golden re
 
 ## Dead Gate (zh-pvp) upgrade items — after the `v0.8.1` tag
 
-Planned against `deadgate-server` `ba381cc` (read-only); T080 re-reads every file:line.
+Re-read at `deadgate-server` `ba381cc` (read-only, T080): every file:line below checked.
 
-1. Delete `src/ZhPvp.Game/State/ProgressStore.cs` (FG-062 marker `:12`) and its use in 10 `src/` files; carry members
-   `src/ZhPvp.Game/State/ProgressState.cs:39-48`; with schema option (a) `src/ZhPvp.Game/State/ProgressUpgrades.cs` and
-   `src/ZhPvp.Game/State/GameAggregates.cs:23-29` back to `schemaVersion: 1`; the carry tests (spec "zh-pvp upgrade items" 1).
+1. Delete `src/ZhPvp.Game/State/ProgressStore.cs` (FG-062 marker `:12`) and its use in 10 `src/` files (`ZhPvp.Game.Adapters/Ghosts/
+   GhostFinder.cs`, `ZhPvp.Game/Battle/EndBattleHandler.cs`, `Battle/StartBattleHandler.cs`, `Cheat/CheatOnboardingSetHandler.cs`,
+   `Cheat/CheatTutorialFinishHandler.cs`, `Cheat/CheatTutorialResetHandler.cs`, `Guide/GuideCommand.cs`, `Matching/FindGhostHandler.cs`,
+   `State/MatchingState.cs`, `State/PlayerProgress.cs`): handlers `Get` / `Set` `guide` / `matching` directly; carry members
+   `src/ZhPvp.Game/State/ProgressState.cs:39-48` (`GuideCarry`, `MatchingCarry`); the game resets its data, so with schema option (a)
+   `src/ZhPvp.Game/State/ProgressUpgrades.cs` (whole, `V3ToV4` `:82`) goes and `src/ZhPvp.Game/State/GameAggregates.cs:23-29` returns to
+   `schemaVersion: 1` without upgraders (doc comments `:6-10`, `:22`, `:31`, `:35`) — no `SplitFrom` needed after a reset. Tests:
+   `tests/ZhPvp.Tests/Game/ProgressStoreTests.cs`, `ProgressUpgradeTests.cs`, carry cases `MatchingStateTests.cs:14-29`,
+   `GameSectionsTests.cs:78-108`, `:369`, `:408-428`, `GuideHandlerTests.cs:176-191`, `CheatTutorialResetHandlerTests.cs:134-140`.
 2. Delete `tests/ZhPvp.Tests/Repository/RepositoryConsistencyTests.Split.cs`; drop `progress` from commands that touched it only for the carry
-   (touch table `:29-49`).
+   (touch table `:29-49`; e.g. `guide.mark_seen`, `tutorial.*`, `cheat.onboarding_set` touch `progress` only for the carry).
 3. Delete the FG-063 carry emission `src/ZhPvp.Game.Adapters/GameWireMapping.cs:13-35` (marker `:17`), hidden path
    `src/ZhPvp.Game.Adapters/GameModule.cs:50`, fallback proto fields `zhpvp_game.proto:15`, `:22`, recent_* of `:21`; client reads sections
    `guide` / `matching` only.
@@ -67,6 +88,50 @@ Planned against `deadgate-server` `ba381cc` (read-only); T080 re-reads every fil
 5. Write-back: no effect after the data reset.
 6. Next split after launch: consumer guide "Evolving an aggregate".
 7. Friction log: FG-062, FG-063, FG-030 → `fixed-in-v0.8.1` → `workaround-removed` after 1–3.
+
+## Implementation
+
+Commits on `026-aggregate-evolution` (from `improve-r3` @ `5d39850`; not pushed):
+
+| Commit | Content |
+| --- | --- |
+| `4daff8f` | T001–T003: baseline, golden read-key pins of reads without splits, split fixture module (`tests/Shared/SplitProbeModule.cs`) |
+| `63edf19` | T010–T012: `AggregateSplit`, `SplitFrom`, `AggregatePresence`, `ICommandContext.Presence`, registry split rules and startup lines |
+| `23f77f7` | Phases 2–4 (T020–T042): `AggregateReadSet` split-aware reads in every reader, carry / prune / materialize in every writer, `Presence`, upgrade write-back, metrics |
+| `de7a1f1` | Phase 5 (T050–T053): kit `SeedDocument`, `Presence`, preview parity, `AggregateEvolutionCheck.Split`; kit architecture allow-list |
+| `c379663` | Phase 6 (T060–T063): `--aggregate-census` / `--upgrade-aggregates` host modes, `AggregateCensus`, `AggregateUpgrader`, pacer |
+| `c21569b` | Phase 7 (T070–T073): PCR platform §4/5/6/13/17/22, consumer guide §5.1/§11/§19 (+ `GuideAggregateSplitTests`), module-authoring §2, html 01/02/03, environments guide §6.2 |
+| (phase 8) | T080–T082: this draft, `CouchbaseAggregateEvolutionTests` (V-CB14..V-CB17), tasks ticks |
+
+Deviations from the plan (no design change unless stated):
+
+- Phase 6 does not page by cursor: 025 shipped one unordered streamed pass (`ScanKeysAsync(KeyScanQuery)`), so census and upgrade batch the
+  yielded keys `PageSize` at a time into one `GetManyAsync`; "complete" only after a pass that wrote nothing (T001 note, 025 review input).
+- Phases 2–4 landed in one commit (`23f77f7`) instead of one per phase: the read set, the writers and write-back were built and tested
+  together (they share `AggregateWritePlanner`).
+- T024 (forgotten read paths) is its own file `tests/GameServer.Architecture.Tests/SplitReadPathTests.cs` (regex over `src/`, allow-list with
+  reasons) instead of a case in an existing architecture test.
+- The IAP presence test planned in phase 3 moved to phase 5 (needs the kit's `Presence`).
+- FR-073: the kit uses Platform internals through the allow-list (`TestKitArchitectureTests.AllowedInternalTypes`), no public
+  `[EditorBrowsable(Never)]` API.
+- T063 races are runner-level tests in `tests/GameServer.Platform.Tests/Aggregates/AggregateUpgraderTests.cs` (both stores, store fault
+  injection) rather than host tests; the host tests (`AggregateMaintenanceHostTests`) cover the modes end to end.
+- Extracted helpers for the new host modes: `ProvisioningRunner.ValidateAsync` and `GameServerApplicationExtensions.ConfigureStore` (shared
+  with `--provision` / the serving path; behaviour unchanged, covered by their existing tests). `RunInterruptibleAsync` replaces the
+  provision-only Ctrl+C wrapper.
+- Docs: the PCR header version line is not touched (round close edits it); `MaintenanceScans.cs`, `AnalyticsFileSink`, `AnalyticsFileNames`
+  and their docs are not touched (merge-conflict avoidance with 025/027 work on `improve-r3`).
+
+## Verification
+
+- `--no-incremental` Release build: 0 warnings, 0 errors.
+- Full suite in-memory: 4 067 tests, 3 910 passed, 157 skipped, 0 failed; File (`GAMESERVER_TEST_STORE=File`): 4 067 / 3 910 / 157 / 0.
+  Baseline T001 3 936 / 3 783 / 153 / 0: +127 tests passing, +4 skipped = the phase 8 Couchbase gate tests (skipped without Couchbase).
+- `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100 (99 + `SplitReadPathTests`); `SdkPublicApiTests` unchanged (no SDK change);
+  ConsumerFixture builds, Fixture.Tests green.
+- Golden: 024 command receipts and the T002 snapshot read keys unchanged (byte-identical, no `UPDATE_GOLDEN` after T002).
+- Known flakes (`TelemetryTests` trace / version tests): passed in every run of this slice.
+- Couchbase: VERIFY below.
 
 ## Decisions taken without the owner ([DEFAULT])
 
@@ -81,20 +146,37 @@ Planned against `deadgate-server` `ba381cc` (read-only); T080 re-reads every fil
 - No section alias; old clients via the minimum client version.
 - `Presence` default body throws `NotSupportedException`.
 - No split in the sample game; GM view and `QueryContextDouble` unchanged.
+- Bulk upgrade counts a document stored at a version ahead of the code as `unreadable` (rolling deploy: run the upgrade after every server
+  runs the new code), and a write that would exceed the aggregate budget as `skipped`; either makes the pass "not complete" (exit 1).
+- "Complete" = a pass that wrote nothing; valid only when it started after every server ran the new code and the store persisted its writes.
+- The host modes' failure exit code reuses `HostExitCodes.InvalidConfiguration` (1) for every failure (no new exit code).
+- The bulk upgrade reads the profile (creation anchor) only when the aggregate has split targets; the census never reads it.
 
-## VERIFY (T082; Couchbase EE 7.6.13 local node of the 0.8.0 gate, or the round gate)
+## VERIFY (T082; Couchbase EE 7.6.13 local node of the 0.8.0 gate)
 
-| # | What | Command / procedure | Expected |
-| --- | --- | --- | --- |
-| V-CB10 | Couchbase integration suite with split-aware reads and commits | `& "$HOME\.dotnet10\dotnet.exe" test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Release -- --parallel none` (environment of `docs/guides/local-real-env-testing.md` §2) | 0 failed |
-| V-CB11 | Split read and carry on Couchbase | host with the split fixture module on `dev-couchbase`; raw-insert a v2 `stats`; snapshot → `badges` rev 0 split state; `stats`-only command → `stats` v3 with `splits`; `badges` command → `badges` rev 1, next `stats` write prunes | as listed; document bodies checked in the bucket |
-| V-CB12 | Read mode | V-CB11 with `Couchbase:UseGetMulti=true` and the default sequential reads | same answers and documents |
-| V-CB13 | Census and bulk upgrade on Couchbase (025 KV range scan) | `--aggregate-census stats,badges`, `--upgrade-aggregates stats` with a SampleHost serving traffic on the same bucket | exact counts; after upgrade all v3, 0 entries, targets materialized; re-run writes nothing, exit 0 |
-| V-CB14 | Write-back on Couchbase | raw v1 document of a v2 aggregate, no-op command | stored v2, rev + 1 |
-| V-CB15 | No performance change for unsplit commands | `tools/local/start-hosts.ps1 -Count 2` + LoadTest burst as gate G9 | p50/p95/p99 within the G9 numbers (6.1 / 9.3 / 11.2 ms) ± noise |
+Renumbered from the plan's V-CB10..V-CB15 (025 took V-CB10..V-CB12). V-CB14..V-CB17 are automated in phase 8:
+`tests/GameServer.Platform.Couchbase.IntegrationTests/CouchbaseAggregateEvolutionTests.cs` (classes `CouchbaseAggregateEvolutionTests`
+and `CouchbaseAggregateMaintenanceTests`, the latter on its own scope because the census counts a whole collection), split fixture
+`SplitProbe`, run inside V-CB13.
+
+| # | What | Command / procedure | Expected | Result |
+| --- | --- | --- | --- | --- |
+| V-CB13 | Couchbase integration suite with split-aware reads and commits | `& "$HOME\.dotnet10\dotnet.exe" test --project tests/GameServer.Platform.Couchbase.IntegrationTests -c Release -- --parallel none` (environment of `docs/guides/local-real-env-testing.md` §2) | 0 failed | **passed with one pre-existing failure** (2026-12-05/06, EE 7.6.13, 1 h 13 min): 192 tests, 186 passed, 4 skipped (TLS / perf opt-ins), 2 failed: (1) the V-CB16 test on a member-order assertion (`{"best":4,"current":4}` read back for `{"current":4,"best":4}`; fixed to compare JSON values, rerun alone **passed**); (2) `CouchbaseProvisioningTests.A_missing_collection_stops_the_host_…`: the serving sample host does not exit within 120 s after a collection is dropped — **fails identically on the base `5d39850`** (temporary worktree, rerun alone), so not caused by 026; goes to the round gate list |
+| V-CB14 | Split read and carry on Couchbase | `A_split_target_reads_its_source_and_the_source_carries_then_prunes(false)`: raw v2 `stats`; snapshot → `badges` rev 0 split state `[a,b]`, `streak` 5/9; `split.stats` → `stats` v3 rev 7 with `splits.badges` + `splits.streak`; `split.badges` → `badges` rev 1 `[a,b,c]`; next `split.stats` → rev 8, only `splits.streak` | as listed; bodies read back from the bucket | **passed** (in V-CB13 and alone) |
+| V-CB15 | Read mode | same test with `UseGetMulti=true` (own connection) next to the default sequential reads | same answers and documents | **passed** (same answers and bodies with `UseGetMulti=true`) |
+| V-CB16 | Census and bulk upgrade on Couchbase (025 KV range scan) | `CouchbaseAggregateMaintenanceTests`: 6 players (2 × v2, 2 × v1, v3 carrying `streak`, v3 clean); `--aggregate-census stats` through `GameServerCommandLine.Parse` + `RunGameServerAsync`; `--upgrade-aggregates stats` passes until `complete` while a `split.badges` and 10 `split.stats` commands run on the same players; census of the three ids after | `census stats: 6 documents; schemaVersion 1=2, 2=2, 3=2; carrying streak=1`; final pass `complete` exit 0; `stats` 3=6 carrying none, `badges` 2, `streak` 5; live writes kept (`[a,b,live]`, xp 11) | **passed** (rerun alone after the assertion fix: exact census before, passes until `complete` exit 0 next to the live commands, exact census after) |
+| V-CB17 | Write-back on Couchbase | `A_touched_old_document_is_written_back_at_the_code_version`: raw v1 `stats`, `split.stats_noop` | stored v3, rev + 1, state unchanged | **passed** |
+| V-CB18 | No performance change for unsplit commands | `tools/local/start-hosts.ps1 -Count 2` + LoadTest `burst` as gate G9 / G28, analytics on SSD | p50/p95/p99 within the G9 numbers (6.1 / 9.3 / 11.2 ms) ± noise | **passed** (3 runs, `start-hosts.ps1 -Count 2`, analytics on `%TEMP%`): run 1 burst commands p50 / p95 / p99 **5.9 / 9.1 / 12.7 ms**, 9 000 OK, verify 20 / 20; run 2 collapsed (p95 14.5 s, client saturated, KV `Add` timeouts at 2.5 s with 12 retries in the host logs, a Couchbase-side stall right after the 1 h integration suite dropped its scopes, as in G28 run 1); run 3 **6.0 / 9.2 / 10.7 ms**, 9 001 OK, verify 20 / 20 — within G9 (6.1 / 9.3 / 11.2) and G28 (6.0 / 9.4 / 11.7) |
+| V-CB19 | Range-scan lifetime under a slow upgrade pass | opt-in `GAMESERVER_PERF=1` `CouchbaseScanPauseTests`: 120 000 keys (~117 per vbucket), the 025 key scan paused after 1 000 keys for 90 s, then for 330 s (a page of the upgrade pauses the scan `PageSize / MaxDocumentsPerSecond` s) | a paused scan either continues or fails loudly (never ends early) | **measured**: 90 s → 120 000 / 120 000 keys, completed; 330 s → `UnambiguousTimeoutException` (`RangeScanContinue` timed out after the 75 s KV timeout) after 51 200 keys — loud, the upgrade prints `stopped, the store failed` exit 1; rule documented: `PageSize / MaxDocumentsPerSecond` ≤ 60 s (defaults 5 s) |
 
 ## Known limitations and follow-ups
 
+- A page of the bulk upgrade holds the KV range scan open for up to `PageSize / MaxDocumentsPerSecond` seconds (defaults 500 / 100 = 5 s).
+  Measured (V-CB19): a scan paused 90 s continues; paused 330 s it fails (`RangeScanContinue` timed out after the 75 s KV timeout) and
+  the pass stops with exit 1 (rerun continues). Keep `PageSize / MaxDocumentsPerSecond` at or below 60 s (PCR §17, environments §6.2); not
+  validated at startup (owner decision whether to refuse larger ratios).
+- On Couchbase a stored state's member order can differ from the in-memory store's for the same write (seen on a materialized target:
+  `{"best":4,"current":4}`); readers deserialize by name, golden files are in-memory only.
 - Removing `SplitFrom` before the census is clean loses un-materialized split states (configuration error; the census is the gate).
 - A source document plus its carried entries counts against the 64 KiB budget; run `--upgrade-aggregates <source>` early after a split.
 - A snapshot can show a target's default at rev 0 for one response when it interleaves with a prune (FG-031 class); the SDK replaces it.

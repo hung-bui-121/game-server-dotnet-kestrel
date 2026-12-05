@@ -501,7 +501,8 @@ dotnet SampleHost.dll --upgrade-aggregates progress        # bắt buộc có id
   `carrying` = document source còn mang entry `splits` cho target; `unreadable` = envelope hỏng), rồi một dòng nhắc luật thời điểm.
 - Upgrade: mỗi document cũ hơn code hoặc còn entry `splits` một transaction — ghi ở version code, lưu target chưa có document với state
   split, bỏ entry; không receipt, outbox hay analytics. Tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` document mỗi
-  giây (mặc định 100, 1..10000). Xung đột với traffic thật đọc lại, tối đa 3 vòng (`conflict`); player đang bị xoá, hoặc không có
+  giây (mặc định 100, 1..10000); giữ `PageSize / MaxDocumentsPerSecond` ≤ 60 s — một trang giữ Couchbase range scan dừng chừng ấy
+  giây, dừng quá lâu (đo: 330 s) scan hết hạn và lượt dừng exit 1 (PCR platform §17). Xung đột với traffic thật đọc lại, tối đa 3 vòng (`conflict`); player đang bị xoá, hoặc không có
   `profile` khi phải lưu target, bị bỏ qua (`skipped`); document hỏng, upgrader ném hoặc document **mới hơn** code là `unreadable`.
   Dòng: `upgrade progress: scanned 1200; written 40; materialized guide=38; current 1160; unreadable 0; conflict 0; skipped 0`. Id là
   split target → thêm một dòng: target chưa lưu chỉ đến từ source (`--upgrade-aggregates <source>`).

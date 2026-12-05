@@ -336,19 +336,42 @@ Checkpoint 7: commit `docs: aggregate split, write-back, census and bulk upgrade
 
 ## Phase 8 — Release and verify
 
-- [ ] T080 `release-notes-draft.md` final (024 format): shipped names, commits, deviations, test totals, zh-pvp upgrade items re-read against
+- [x] T080 `release-notes-draft.md` final (024 format): shipped names, commits, deviations, test totals, zh-pvp upgrade items re-read against
   the game repository (read-only; record its HEAD; every file:line of spec "zh-pvp upgrade items" checked). Done when: every BC has a row and a
   migration; every checklist item names a game file. Effort S. Depends on T073.
-- [ ] T081 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests;
+  — Done. `release-notes-draft.md` status implemented: shipped names (`AggregateSplit(source, sourceSchemaVersion, initialState,
+  initialSchemaVersion)`, `AggregatePresence`, settings `WriteBackUpgrades` / `Maintenance:PageSize` / `MaxDocumentsPerSecond`, metric
+  labels, host-mode lines and exit codes, completeness rule), Implementation (commits, 8 deviations), Verification, defaults += 4
+  implementation defaults; BC-1..BC-4 rows with migration; zh-pvp items re-read at `deadgate-server` HEAD `ba381cc` (read-only): every
+  file:line checked (ProgressStore `:12` + 10 code-use files listed, ProgressState `:39-48`, GameAggregates `:23-29`, ProgressUpgrades
+  `V3ToV4 :82`, Split.cs touch table `:29-49`, GameWireMapping `:13-35`/`:17`, GameModule `:50`, proto `:15`/`:21`/`:22`, the carry test
+  files), item 1 says no `SplitFrom` after the reset. VERIFY renumbered V-CB10..15 → V-CB13..18 (025 took V-CB10..12) + V-CB19 (range-scan
+  lifetime); tasks.md T082 and risks table follow.
+- [x] T081 `--no-incremental` Release build 0 warnings; full suite in-memory and File; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests;
   `SdkPublicApiTests` unchanged (no SDK change); ConsumerFixture build. Done when: totals recorded here (T001 baseline + new tests, 0 failed,
   same skips; a timing flake re-run alone 3× and recorded as 024 did). Effort S.
-- [ ] T082 Couchbase / gate items (VERIFY table of the draft, V-CB10..V-CB15): run on the gate machine if Couchbase is available, else
+  — Done. `--no-incremental` Release build 0 warnings / 0 errors; in-memory 4 063 / 3 910 passed / 153 skipped / 0 failed and File 4 063 / 3
+  910 / 153 / 0 (T001 3 936 + 127 new, same skips); after the phase 8 Couchbase gate classes (4 tests, skipped without Couchbase) 4 067 / 3
+  910 / 157 / 0 on both stores; `GAMESERVER_SCRIPT_TESTS=1` Architecture.Tests 100 / 100 (99 + `SplitReadPathTests`); `SdkPublicApiTests`
+  green, no SDK change; ConsumerFixture built, Fixture.Tests green. No timing flake in any run (the two known telemetry flakes passed).
+- [x] T082 Couchbase / gate items (VERIFY table of the draft, V-CB13..V-CB19; renumbered from V-CB10..V-CB15, 025 took V-CB10..V-CB12):
+  run on the gate machine if Couchbase is available, else
   "not run" with the reason and the rows go to the round gate list. Done when: each row has a result or the reason. Effort M.
+  — Done (EE 7.6.13 local, shared with the 027 agent's runs). V-CB13 full integration suite 192 / 186 passed / 4 skipped / 2 failed: the
+  V-CB16 test on a JSON member-order assertion (fixed to compare values, rerun alone passed) and
+  `CouchbaseProvisioningTests.A_missing_collection_stops_the_host_…` (serving host does not exit in 120 s after a dropped collection) which
+  fails identically on base `5d39850` (temp worktree) → pre-existing, round gate list. V-CB14..V-CB17 automated as
+  `CouchbaseAggregateEvolutionTests` / `CouchbaseAggregateMaintenanceTests`: passed. V-CB18 burst 3 runs: 5.9/9.1/12.7 ms, one
+  Couchbase-side stall run (KV timeouts after the suite's scope drops), 6.0/9.2/10.7 ms; verify 20/20 → within G9. V-CB19 (opt-in
+  `CouchbaseScanPauseTests`): scan paused 90 s continues, 330 s fails loudly (RangeScanContinue 75 s timeout) → rule `PageSize /
+  MaxDocumentsPerSecond` ≤ 60 s in PCR §17 and environments §6.2.
 - [ ] T083 tech-lead review; fix; re-review until APPROVE. Done when: review sections appended here with every finding fixed or
   owner-deferred. Effort M.
 - [ ] T084 After APPROVE: input for `docs/releases/v0.8.1.md` (round close): fixed FG ids (FG-062, FG-063, FG-030), what is new, BC rows
   `026/BC-1..BC-4`, zh-pvp checklist items, gate rows, defaults row 026, test totals. Done when: the draft's sections are ready to paste and
   the round memory names them. Effort S. Depends on T083.
+  — T083 / T084 open: the tech-lead review runs outside the implementing agent (coordinator); the draft's sections (Fixed, BC table,
+  zh-pvp items, VERIFY, defaults, Verification) are ready to paste once it approves.
 
 ## Dependency summary
 
@@ -380,14 +403,14 @@ T040 → T041 → T042 → T050 → T051, T052, T053; T060 (after T001; parallel
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| The read/commit change alters games without splits (every read and command of every game) | High | Golden read keys + receipts pinned before the change (T002, 024 goldens); split code paths only when `Splits` is non-empty; full suite both stores (T081); Couchbase suite and burst (V-CB10, V-CB15) |
+| The read/commit change alters games without splits (every read and command of every game) | High | Golden read keys + receipts pinned before the change (T002, 024 goldens); split code paths only when `Splits` is non-empty; full suite both stores (T081); Couchbase suite and burst (V-CB13, V-CB18) |
 | A read path forgets the split source and shows the default (silent data "loss" to the client) | High | Guard throws on an absent split target without input (T020); architecture allow-list of serializer callers (T024); end-to-end reader matrix (T025) |
 | A source is rewritten after its upgrader dropped the moved part while a target is absent | High | Carry rule FR-021 in every writer (T031, T032); conservative non-probing writers; a carry that cannot be built fails the write (FR-024); sequence test over all paths (T034) |
 | Source + carried entries exceed 64 KiB → commands on that player fail `AGGREGATE_TOO_LARGE` | Med | Runner materializes touched targets and prunes existing ones (FR-021/FR-023); bulk upgrade clears carries; documented budget note (PCR §5); test T031 (6) |
-| Write-back increases writes and section updates; rolling deploy meets `version_ahead` sooner | Med | Never changes the outcome (T041 (5), (6)); off switch; PCR §6 / 03-deploy deploy rule; burst re-measured (V-CB15) |
+| Write-back increases writes and section updates; rolling deploy meets `version_ahead` sooner | Med | Never changes the outcome (T041 (5), (6)); off switch; PCR §6 / 03-deploy deploy rule; burst re-measured (V-CB18) |
 | Write-back pushes a receipt over its limit or an aggregate over its budget | Med | Dropped, not refused (FR-041), tested (T041) |
 | `SplitFrom` removed before the census is clean → un-materialized split states read as default | Med | Removal rule (FR-067) in PCR and guide; census counts carries; bulk upgrade completes the split; release-notes "Known limitations" |
-| Bulk upgrade races live commands or an account purge | Med | CAS rounds, profile creation anchor + deletion-record skip (FR-064), tests T063, V-CB13 |
+| Bulk upgrade races live commands or an account purge | Med | CAS rounds, profile creation anchor + deletion-record skip (FR-064), tests T063, V-CB16 |
 | 025 scan API differs from the assumed name or is late | Low | Phase 6 isolated; T001 pins the merged API; nothing else depends on it |
 | Snapshot interleaving shows a target's default at rev 0 for one response (FG-031 class) | Low | SDK replaces rev 0 at the next rev; documented PCR §4; no stored data affected |
 | Metric rename breaks a dashboard | Low | BC-1 row; no use found in framework or game (research R7) |

@@ -1012,7 +1012,7 @@ file store khoá/hỏng/sai format/không đọc-ghi được, thiếu collectio
 | Phân loại | `unreadable`: envelope hỏng, upgrader/split ném, hoặc document **mới hơn** code; `skipped`: player đang bị purge, không có `profile` khi phải insert target, hoặc một write-back vượt `HardBytes` (`too_large`, phần còn lại vẫn ghi, entry giữ dữ liệu) |
 | Tốc độ | tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` document bắt đầu mỗi giây (theo `IClock`; sau khi store chậm lịch bắt đầu lại, không dồn) |
 | Exit code | census: 0, 1 cấu hình/id sai, lỗi store hoặc Ctrl+C. Upgrade: 0 khi `unreadable + conflict + skipped = 0`, ngược lại 1; 1 cho cấu hình/id sai, lỗi store, Ctrl+C (chạy lại an toàn) |
-| Giới hạn | Couchbase range scan mỗi vbucket có thời gian sống phía server; upgrade chậm (tốc độ thấp, collection rất lớn) có thể làm pass lỗi giữa chừng → exit 1, chạy lại tiếp tục phần còn cũ (chưa đo, gate V-CB19) |
+| Giới hạn | Mỗi trang upgrade giữ KV range scan dừng tối đa `PageSize / MaxDocumentsPerSecond` giây (mặc định 500 / 100 = 5 s). Đo trên EE 7.6.13 (V-CB19, 120 000 key): scan dừng 90 s chạy tiếp đủ; dừng 330 s thì `RangeScanContinue` hết hạn sau KV timeout 75 s → pass dừng một dòng `stopped, the store failed`, exit 1, chạy lại tiếp tục phần còn cũ (không bao giờ kết thúc sớm im lặng). Giữ `PageSize / MaxDocumentsPerSecond` ≤ 60 s (không kiểm lúc khởi động) |
 
 ### Chạy local (vận hành)
 
