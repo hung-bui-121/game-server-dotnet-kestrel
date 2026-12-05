@@ -221,7 +221,7 @@ internal sealed partial class CommandContext : ICommandContext
     /// <summary>Inserted and reassigned markers share <see cref="CommandDescriptor.MaxClaimMarkers"/> (DAT-04, slice 028 FR-010).</summary>
     private void EnsureMarkerBudget()
     {
-        if (_claims.Count + _reassigned.Count >= _descriptor.MaxClaimMarkers)
+        if (_claims.Count + (_reassigned?.Count ?? 0) >= _descriptor.MaxClaimMarkers)
         {
             throw new InvalidOperationException(
                 $"Command '{_descriptor.Operation}' exceeded MaxClaimMarkers = {_descriptor.MaxClaimMarkers} (DAT-04).");

@@ -299,9 +299,18 @@ public sealed partial class CommandRunner(
 
         var receipt = result.Receipt!;
         metrics.ReceiptWritten(result.ReceiptSize);
-        foreach (var write in result.Writes.Concat(result.CounterpartyWrites))
+        foreach (var write in result.Writes)
         {
             AggregateWritePlanner.Record(metrics, write, AggregateMetricLabels.Command);
+        }
+
+        // Slice 028: a one-player command enumerates nothing more than before (review r1 nit: no Concat iterator per execution).
+        if (result.CounterpartyWrites.Count > 0)
+        {
+            foreach (var write in result.CounterpartyWrites)
+            {
+                AggregateWritePlanner.Record(metrics, write, AggregateMetricLabels.Command);
+            }
         }
 
         foreach (var skipped in result.Skipped)
@@ -407,7 +416,7 @@ public sealed partial class CommandRunner(
 
         // FR-006: the counterparty's changes pass the same rules (no write-back of its unchanged documents).
         var counterpartyWrites = counterparty is null ? [] : AggregateWritePlanner.Changes(counterparty.WriteInput(context, registry.Splits, serializer, now));
-        if (changes.Concat(counterpartyWrites).Any(w => CommitRules.ExceedsHardBytes(w.Before.Descriptor, w.SizeBytes)))
+        if (changes.Any(ExceedsHardBytes) || (counterpartyWrites.Count > 0 && counterpartyWrites.Any(ExceedsHardBytes)))
         {
             throw new CommandRejectedException(CoreErrorCodes.AggregateTooLarge);
         }
@@ -512,6 +521,9 @@ public sealed partial class CommandRunner(
             violation.Details[CommitViolation.LimitDetail],
             CommitRules.OutputLimitSetting(part));
     }
+
+    /// <summary>The planned document exceeds its aggregate's hard size (<c>AGGREGATE_TOO_LARGE</c>).</summary>
+    private static bool ExceedsHardBytes(PlannedWrite write) => CommitRules.ExceedsHardBytes(write.Before.Descriptor, write.SizeBytes);
 
     /// <summary>SEC-14 (<see cref="CommitRules.CheckAudit"/>): a violation is a module bug (INTERNAL, nothing commits).</summary>
     private static void EnsureAudit(GameServer.Commands.CommandDescriptor descriptor, CommandContext context)

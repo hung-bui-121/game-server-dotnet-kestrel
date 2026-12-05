@@ -24,16 +24,17 @@ internal sealed record StagedReassignment(StoredDocument Existing, JsonObject Re
 internal sealed partial class CommandContext
 {
     private readonly CounterpartyView? _counterparty;
-    private readonly Dictionary<string, byte[]> _counterpartyStates = new(StringComparer.Ordinal);
-    private readonly Dictionary<DocumentKey, StagedReassignment> _reassigned = [];
+    // Created on first use (review r1 nit): a one-player command allocates nothing for the counterparty surface.
+    private Dictionary<string, byte[]>? _counterpartyStates;
+    private Dictionary<DocumentKey, StagedReassignment>? _reassigned;
 
     public string? CounterpartyPlayerId => _counterparty?.PlayerId;
 
     /// <summary>The marker replaces staged by <see cref="ReassignClaimAsync"/>, in call order.</summary>
-    public IReadOnlyCollection<StagedReassignment> Reassignments => _reassigned.Values;
+    public IReadOnlyCollection<StagedReassignment> Reassignments => _reassigned is null ? [] : _reassigned.Values;
 
     /// <summary>The claim keys a receipt lists: the inserted markers, then the reassigned ones (the runner and the test kit alike).</summary>
-    public IEnumerable<DocumentKey> ReceiptClaimKeys => _claims.Keys.Concat(_reassigned.Keys);
+    public IEnumerable<DocumentKey> ReceiptClaimKeys => _reassigned is null ? _claims.Keys : _claims.Keys.Concat(_reassigned.Keys);
 
     public TState? GetCounterparty<TState>(string aggregateId)
         where TState : class
@@ -44,7 +45,7 @@ internal sealed partial class CommandContext
             return null;
         }
 
-        var json = _counterpartyStates.TryGetValue(aggregateId, out var changed) ? changed : loaded.StateJson;
+        var json = _counterpartyStates is not null && _counterpartyStates.TryGetValue(aggregateId, out var changed) ? changed : loaded.StateJson;
         return (TState)AggregateDocumentSerializer.DeserializeState(json, loaded.Descriptor);
     }
 
@@ -60,11 +61,16 @@ internal sealed partial class CommandContext
                 "never creates another player's data. Fix: write it only when GetCounterparty returned a state (slice 028 FR-005).");
         }
 
+        _counterpartyStates ??= new Dictionary<string, byte[]>(StringComparer.Ordinal);
         _counterpartyStates[aggregateId] = AggregateDocumentSerializer.SerializeState(state, loaded.Descriptor);
     }
 
     /// <summary>New serialized state of a counterparty aggregate if the handler called <see cref="SetCounterparty{TState}"/>.</summary>
-    public bool TryGetCounterpartyState(string aggregateId, out byte[] json) => _counterpartyStates.TryGetValue(aggregateId, out json!);
+    public bool TryGetCounterpartyState(string aggregateId, out byte[] json)
+    {
+        json = null!;
+        return _counterpartyStates is not null && _counterpartyStates.TryGetValue(aggregateId, out json!);
+    }
 
     public async ValueTask<ClaimReassignment> ReassignClaimAsync(string collection, string claimKey, string expectedOwnerPlayerId, string newOwnerPlayerId)
     {
@@ -94,7 +100,7 @@ internal sealed partial class CommandContext
         replacement["playerId"] = newOwnerPlayerId;
         replacement["receiptId"] = _receiptId;
         replacement["reassignedAtUtc"] = AggregateDocumentSerializer.FormatTime(Now);
-        _reassigned[key] = new StagedReassignment(marker, replacement, expectedOwnerPlayerId, newOwnerPlayerId);
+        (_reassigned ??= [])[key] = new StagedReassignment(marker, replacement, expectedOwnerPlayerId, newOwnerPlayerId);
         return ClaimReassignment.Reassigned;
     }
 
@@ -121,7 +127,7 @@ internal sealed partial class CommandContext
     /// <summary>One claim operation (insert or reassign) per key per command (slice 028 edge case).</summary>
     private void EnsureOneOperation(DocumentKey key)
     {
-        if (_reassigned.ContainsKey(key) || _claims.ContainsKey(key))
+        if ((_reassigned is not null && _reassigned.ContainsKey(key)) || _claims.ContainsKey(key))
         {
             throw new InvalidOperationException(
                 $"Command '{_descriptor.Operation}' used claim '{key}' twice: one claim operation (TryClaimAsync or ReassignClaimAsync) per key per command.");
