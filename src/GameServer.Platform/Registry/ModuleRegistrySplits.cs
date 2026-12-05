@@ -11,6 +11,14 @@ public sealed partial class ModuleRegistry
     /// <summary>The split plan (target → source, source → targets); empty for a game without <c>SplitFrom</c>. Valid after startup validation.</summary>
     internal AggregateSplits Splits => _splits ??= AggregateSplits.Build(_modules.SelectMany(m => m.Descriptor.Aggregates));
 
+    /// <summary>The startup lines of the split declarations alone (FR-003, FR-004), for the kit's split preview (FR-072).</summary>
+    internal IReadOnlyList<string> SplitErrors()
+    {
+        var errors = new List<string>();
+        ValidateSplits(errors);
+        return errors;
+    }
+
     /// <summary>
     /// FR-003, FR-004: one line per problem of a <see cref="PlayerAggregateDescriptor.SplitFrom"/> declaration. Runs after the per-aggregate
     /// rules, on the first registration of each id.

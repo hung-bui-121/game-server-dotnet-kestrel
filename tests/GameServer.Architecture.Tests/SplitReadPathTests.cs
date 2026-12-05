@@ -20,6 +20,7 @@ public sealed partial class SplitReadPathTests
         ["AccountWriter.cs"] = "profile only, never a split target or source (FR-003)",
         ["AccountWriterCreation.cs"] = "the new profile only, never a split target or source (FR-003)",
         ["AccountPurgeWriter.cs"] = "profile only, never a split target or source (FR-003)",
+        ["AggregateEvolutionCheck.cs"] = "the kit's split preview: the source (never a target, no chains) and its targets with an explicit AggregateSplitInput",
     };
 
     [Fact]

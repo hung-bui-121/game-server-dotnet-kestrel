@@ -120,7 +120,10 @@ public sealed partial class CommandContextDouble
         var inner = _inner!;
         var operation = AccountCreation.InitializerOperation(initializer.Registration.Name);
         var violations = new List<string?>();
-        var (writes, sizes) = MeasureWrites((loaded, size) => violations.Add(CommitRules.CheckCreationAggregateSize(operation, loaded.Descriptor, size)));
+        // The account writer's plan: the initializers' changes; it does not probe split targets and writes back nothing (slice 026).
+        var (writes, sizes) = MeasureWrites(
+            AggregateWritePlanner.Changes(WriteInput(probes: false)),
+            (loaded, size) => violations.Add(CommitRules.CheckCreationAggregateSize(operation, loaded.Descriptor, size)));
         violations.Add(CommitRules.CheckAudit(new CommandDescriptor(operation, [], profile: SecurityProfile.Player), view.Outbox));
         int? receiptBytes = null;
         if (writes.Count > 0 || inner.Claims.Count > 0 || inner.Outbox.Count > 0)

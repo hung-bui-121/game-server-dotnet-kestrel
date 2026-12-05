@@ -157,45 +157,50 @@ public sealed class AggregateSplitHttpTests
     }
 
     private static string Result(CommandResponse response) => IdentityWire.SetDisplayNameResult.Parser.ParseFrom(response.Result).DisplayName;
+}
 
-    /// <summary>
-    /// The split fixture (<see cref="SplitProbe"/>) on HTTP: wire mappers for the client-visible aggregates and routes for the target command,
-    /// the read-only command and the query. Wire: <c>IncrementRequest</c> (note = badge or target player id) → <c>SetDisplayNameResult</c>
-    /// (<c>{badges}|{streak best}</c>).
-    /// </summary>
-    private sealed class SplitHttpModule : IGameModule
+/// <summary>
+/// The split fixture (<see cref="SplitProbe"/>) on HTTP: wire mappers for the client-visible aggregates and routes for the target command,
+/// the read-only command and the query. Wire: <c>IncrementRequest</c> (note = badge or target player id) → <c>SetDisplayNameResult</c>
+/// (<c>{badges}|{streak best}</c>).
+/// </summary>
+internal sealed class SplitHttpModule : IGameModule
+{
+    public static readonly RouteDeclaration BadgesRoute = RouteDeclaration.Command(SplitBadgesHandler.Descriptor, "/api/v1/test/split/badges");
+    public static readonly RouteDeclaration BadgesReadRoute = RouteDeclaration.Command(SplitBadgesReadHandler.Descriptor, "/api/v1/test/split/badges_read");
+    public static readonly RouteDeclaration BadgesOfRoute = RouteDeclaration.Query(SplitBadgesQueryHandler.Descriptor, "/api/v1/test/split/badges_of");
+
+    /// <summary>A host with Identity, GM and this module on <paramref name="storeKind"/>; <paramref name="settings"/> run after the login limit.</summary>
+    public static Task<TestHost> StartAsync(TestStoreKind? storeKind = null, Action<Dictionary<string, string?>>? settings = null) =>
+        SampleTestHost.StartAsync(
+            modules: b =>
+            {
+                b.AddModule<IdentityModule>().AddModule<GmModule>().AddModule(new SplitHttpModule());
+                b.DeclareRoutes([BadgesRoute, BadgesReadRoute, BadgesOfRoute]);
+            },
+            settings: s =>
+            {
+                s["Identity:LoginPerLocalIdPerMinute"] = "100";
+                settings?.Invoke(s);
+            },
+            afterUseGameServer: app =>
+            {
+                app.MapPlayerCommand<Wire.IncrementRequest, SplitBadgeRequest, SplitCountResult>(BadgesRoute, r => new SplitBadgeRequest(r.Note), ToWire);
+                app.MapPlayerCommand<Wire.IncrementRequest, SplitEmpty, SplitCountResult>(BadgesReadRoute, _ => new SplitEmpty(), ToWire);
+                app.MapPlayerQuery<Wire.IncrementRequest, SplitTargetQuery, SplitCountResult>(BadgesOfRoute, r => new SplitTargetQuery(r.Note), ToWire);
+            },
+            storeKind: storeKind);
+
+    public ModuleDescriptor Describe() => SplitProbe.Describe();
+
+    public void ConfigureServices(IServiceCollection services, ModuleContext context)
     {
-        public static readonly RouteDeclaration BadgesRoute = RouteDeclaration.Command(SplitBadgesHandler.Descriptor, "/api/v1/test/split/badges");
-        public static readonly RouteDeclaration BadgesReadRoute = RouteDeclaration.Command(SplitBadgesReadHandler.Descriptor, "/api/v1/test/split/badges_read");
-        public static readonly RouteDeclaration BadgesOfRoute = RouteDeclaration.Query(SplitBadgesQueryHandler.Descriptor, "/api/v1/test/split/badges_of");
-
-        public static Task<TestHost> StartAsync(TestStoreKind storeKind) =>
-            SampleTestHost.StartAsync(
-                modules: b =>
-                {
-                    b.AddModule<IdentityModule>().AddModule<GmModule>().AddModule(new SplitHttpModule());
-                    b.DeclareRoutes([BadgesRoute, BadgesReadRoute, BadgesOfRoute]);
-                },
-                settings: s => s["Identity:LoginPerLocalIdPerMinute"] = "100",
-                afterUseGameServer: app =>
-                {
-                    app.MapPlayerCommand<Wire.IncrementRequest, SplitBadgeRequest, SplitCountResult>(BadgesRoute, r => new SplitBadgeRequest(r.Note), ToWire);
-                    app.MapPlayerCommand<Wire.IncrementRequest, SplitEmpty, SplitCountResult>(BadgesReadRoute, _ => new SplitEmpty(), ToWire);
-                    app.MapPlayerQuery<Wire.IncrementRequest, SplitTargetQuery, SplitCountResult>(BadgesOfRoute, r => new SplitTargetQuery(r.Note), ToWire);
-                },
-                storeKind: storeKind);
-
-        public ModuleDescriptor Describe() => SplitProbe.Describe();
-
-        public void ConfigureServices(IServiceCollection services, ModuleContext context)
-        {
-            services.AddAggregateWireMapper<SplitStatsState, Wire.CounterState>(SplitProbe.Stats, s => new Wire.CounterState { Value = s.Xp, Increments = s.Level });
-            services.AddAggregateWireMapper<SplitStreakState, Wire.CounterState>(SplitProbe.Streak, s => new Wire.CounterState { Value = s.Current, Increments = s.Best });
-            services.AddAggregateWireMapper<SplitBadgesState, IdentityWire.SetDisplayNameResult>(
-                SplitProbe.Badges,
-                s => new IdentityWire.SetDisplayNameResult { DisplayName = string.Join(',', s.Items) });
-        }
-
-        private static IdentityWire.SetDisplayNameResult ToWire(SplitCountResult result) => new() { DisplayName = $"{result.Badges}|{result.StreakBest}" };
+        services.AddAggregateWireMapper<SplitStatsState, Wire.CounterState>(SplitProbe.Stats, s => new Wire.CounterState { Value = s.Xp, Increments = s.Level });
+        services.AddAggregateWireMapper<SplitStreakState, Wire.CounterState>(SplitProbe.Streak, s => new Wire.CounterState { Value = s.Current, Increments = s.Best });
+        services.AddAggregateWireMapper<SplitBadgesState, IdentityWire.SetDisplayNameResult>(
+            SplitProbe.Badges,
+            s => new IdentityWire.SetDisplayNameResult { DisplayName = string.Join(',', s.Items) });
     }
+
+    private static IdentityWire.SetDisplayNameResult ToWire(SplitCountResult result) => new() { DisplayName = $"{result.Badges}|{result.StreakBest}" };
 }

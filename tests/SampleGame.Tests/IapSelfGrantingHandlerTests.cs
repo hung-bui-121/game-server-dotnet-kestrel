@@ -253,6 +253,25 @@ public sealed class IapSelfGrantingHandlerTests
     }
 
     [Fact]
+    public async Task The_resolver_context_forwards_presence()
+    {
+        // Slice 026 T033 (FR-051): the resolver's context answers Presence like the purchase's context.
+        AggregatePresence? wallet = null;
+        _probe.Grant = (_, context) =>
+        {
+            wallet = context.Presence(EconomyAggregates.Wallet);
+            return ValueTask.FromResult(IapSelfGrantOutcome.Ok([]));
+        };
+        var command = Valid("p1", SelfGrantProbe.CashPack);
+        var context = Purchase(command);
+
+        (await Handler().HandleAsync(command, context)).IsOk.ShouldBeTrue();
+
+        wallet.ShouldBe(context.Presence(EconomyAggregates.Wallet));
+        wallet.ShouldBe(new AggregatePresence(true, 1, false), "the seeded wallet");
+    }
+
+    [Fact]
     public async Task A_plan_that_differs_from_the_request_scope_is_a_programming_error_before_the_grant()
     {
         // 024 review N4: the scope planned wallet (cash pack); the handler's second Plan call answers wallet + inventory.
