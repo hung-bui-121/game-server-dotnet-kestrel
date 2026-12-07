@@ -6,8 +6,13 @@ Game coordinator session: `deadgate-client-e0` (cross-session messages; it relay
 
 **STATUS 2026-12-06: ROUND CLOSED, released `v0.8.1`.** All four slices merged; round-close bug/perf review + verification review
 fixed; bump `6ad329f`; full suite 4 459 (4 289 / 170 / 0) in-memory = File; Couchbase serial 205 / 200 / 5 / 0; V-CB11 ~115k keys/s;
-V-CB18 burst 6.0/9.1/11.1 and 5.9/9.0/11.0 ms. `main` fast-forwarded, annotated tag `v0.8.1`; last step: push `main` + tag (owner-approved; this machine's git needs the
-owner's Git Credential Manager sign-in), then tell the coordinator the tag.
+V-CB18 burst 6.0/9.1/11.1 and 5.9/9.0/11.0 ms. `main` fast-forwarded, annotated tag `v0.8.1` (tag object `a1198e6` → `785215a`); the owner pushed `main` + tag 2026-12-06
+(agent shells cannot push: Git Credential Manager sign-in). Coordinator told; zh-pvp bump DG-493 is green on v0.8.1 (2193/2193
+tests, `--check-config` 5 flavors, run-local ready).
+After the tag (docs only, tag not moved): `cfb9977` checklist item 028-0 (a game keeping its own take-over must drop its
+`LINK_NOT_CONFLICTED` at the bump — ARC-07 — and alias `LinkTakeOverRules` / `LinkTakeOverDecision`), found by DG-493; plus this
+status commit. **Pending: owner pushes `main`** (`git push origin main`).
+Next round input: the game's further checklist mismatches (coordinator sends item id + file:line), owner answers on the [DEFAULT] list.
 Open for the owner: the [DEFAULT] list in `docs/releases/v0.8.1.md` "Decisions applied" (notably r3 close M2: wallet/inventory
 schemaVersion 2 instead of a deploy-rule-only fix). Follow-ups: Known limitations there (n3/n4, Data Protection startup check, m6).
 
