@@ -25,14 +25,10 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
   `builder.Configuration.ExcludeFromEnvironmentVariableMapping(...)`, before or after `AddGameServer`) before anything reads or
   checks the key: the variable then means only the root key. Aliases given to
   `IapModuleOptions.GoogleServiceAccountJsonKeys(...)` are excluded by `AddModule` itself; a key the host reads on its own is not.
-  **zh-pvp must do this in the bump change itself**: its host reads the Google service account from the root key
-  `IAP_GOOGLE_SERVICEACCOUNTJSONBASE64` in its own reader (`src/ZhPvp.Host/Iap/GoogleServiceAccountJson.cs`, not through the alias
-  API), and that reader's removed-keys check refuses `Iap:Google:ServiceAccountJsonBase64` from every configuration provider.
-  Without the exclusion the framework's provider supplies exactly that key and every host that sets the variable exits 1 at
-  startup. The change is one line: the host's extension that applies the variable (`AddZhPvpGoogleServiceAccountJson`, called from
-  `Program.cs` after `AddGameServer`) excludes its variable name first, before the removed-keys check runs. The game's test that
-  starts the host with the real process variable (`tests/ZhPvp.Tests/Host/GoogleServiceAccountJsonEnvironmentVariableTests.cs`)
-  covers this path; its tests that call the reader on an in-memory configuration are not affected.
+  **zh-pvp needs no change here** (checked on its `develop` after DG-488): its host names `IAP_GOOGLE_SERVICEACCOUNTJSONBASE64`
+  through the alias API (`GoogleServiceAccountJsonKeys(...)` in `ZhPvpModules.cs`), so `AddModule` excludes it. A host that
+  still has its own reader of such a root key, with a check that refuses the hierarchical key, exits 1 at startup until it calls
+  the exclusion before that check.
 - **An image built from the new `templates/container/host.Dockerfile` overrides the old names of two keys.** The template now
   bakes `OBSERVABILITY_LOGGING_DIRECTORY` and `GAMESERVER_ANALYTICS_DIRECTORY` (before: the old double-underscore names of
   `Observability:Logging:Directory` and `GameServer:Analytics:Directory`). A deployment manifest that still sets one of the old
@@ -73,7 +69,7 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
   `ix_receipts_outbox_due` (the outbox sweeper's index, now without dead-lettered receipts) and waits until it is online. It never
   drops the earlier index `ix_receipts_outbox_pending`; while that one exists the run prints
   `provision: index ix_receipts_outbox_pending on receipts unused (…): left in place`. **The new index was verified on one local
-  single-node cluster only** (`CouchbaseOutboxIndexTests`: the planner picks it for the sweeper's query, also while the earlier
+  single-node cluster only, Couchbase Server Enterprise 7.6.13 on Windows** (`CouchbaseOutboxIndexTests`: the planner picks it for the sweeper's query, also while the earlier
   index exists, and dead letters are not fetched); another server version can plan differently, and a sweeper without a
   matching index fails every sweep. So, once per environment after the provision run:
   1. Run EXPLAIN on the sweeper's statement (the exact text of `CouchbaseDocumentStore.PendingOutboxStatement`), with the query
@@ -97,14 +93,23 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
   with the fake verifiers): more than `Iap:VerifyPerPlayerPerMinute` (default 30, per instance) Google verifications of one player
   in a minute are refused before the store is called. The limit is inside `IapVerification.VerifyAsync`, so a game route that
   verifies with that helper and the module's `IStoreReceiptVerifiers` is limited too, on the same budget as `iap.purchase`, with no
-  change in the game (**zh-pvp: `store.iap_purchase` can now answer `RATE_LIMITED` with `retry_after_ms`**; its client must
-  treat it like the framework's route: nothing committed, resend the same request id). The limit is enforced in 30-second windows of half of it (rounded up, at least 1: 15 per 30 s by default), so
+  change in the game (**zh-pvp sells through the framework's `iap.purchase` since DG-488, which can now answer `RATE_LIMITED`
+  with `retry_after_ms`**: nothing committed, the client resends the same request id). The limit is enforced in 30-second windows of half of it (rounded up, at least 1: 15 per 30 s by default), so
   `retry_after_ms` is at most 30 000 and the SDK waits and resends by itself (its `MaxRetryAfter` is 30 s by default). Nothing is
   committed and the SDK keeps the pending entry. Apple purchases are never refused (their verification is a local signature check,
   no store call), so an iOS restore of many purchases is not limited. A client that restores many Google purchases at once should
   send them one after another; raise the key if the game's restore needs more. A game's own test `IStoreReceiptVerifier` that
   does not override `CallsStore` has the default `true` and is rate limited: override it to `false` in test fakes, or raise
-  `Iap:VerifyPerPlayerPerMinute` in the test host.
+  `Iap:VerifyPerPlayerPerMinute` in the test host. **A decorator is a verifier of its own**: one that wraps another verifier (a
+  counting or recording wrapper around the fake one, say) has the default `true` whatever the inner verifier says, and is rate
+  limited without any sign; forward the member (`public bool CallsStore => inner.CallsStore;`).
+- **Forced at bump time: a host's own `IOutboxRelay` implementation must add `TryFinishAsync(receiptKey, receiptId, committedAt,
+  cancellationToken)`** (no default implementation; the build fails with CS0535 until it does). The finish queue calls it with
+  these three values instead of the receipt document. A host that only uses the framework's `OutboxRelay` (zh-pvp) is not
+  affected.
+- **Tests that compare startup lines naming an environment variable must be updated.** Every such line now names the new form,
+  for example `Iap:Google:ServiceAccountEmail is not set. Fix: set the environment variable
+  IAP_GOOGLE_SERVICEACCOUNTEMAIL (IAP-01).` (before: `Iap__Google__ServiceAccountEmail`). The text around the name is unchanged (zh-pvp: two tests of the IAP-01 lines).
 - **Forced at bump time: an IAP resolver that grants a `"ledger": false` resource.** A grant resolver (`UseGrantResolver`) that
   returns such a resource, or a self-granting resolver (`UseSelfGrantingResolver`) that reports one in its granted lines, now
   answers `INTERNAL` on that purchase with nothing committed (the claim stays free), as `iap.json` already refused the same grant
