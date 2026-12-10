@@ -104,6 +104,11 @@ internal sealed class GooglePlayStub : HttpMessageHandler
 
     public ConcurrentQueue<string> Assertions { get; } = new();
 
+    private int _purchaseCalls;
+
+    /// <summary>Calls of the Play Developer API (one per verified purchase token).</summary>
+    public int PurchaseCalls => Volatile.Read(ref _purchaseCalls);
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (request.RequestUri!.Host == "oauth.test")
@@ -114,6 +119,7 @@ internal sealed class GooglePlayStub : HttpMessageHandler
             return Json(new { access_token = "at", expires_in = 3600 });
         }
 
+        Interlocked.Increment(ref _purchaseCalls);
         return Json(new { purchaseState = 0, orderId = "GPA.1", purchaseTimeMillis = "1793500000000" });
     }
 

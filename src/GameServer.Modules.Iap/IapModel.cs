@@ -41,6 +41,13 @@ public interface IStoreReceiptVerifier
 {
     string Store { get; }
 
+    /// <summary>
+    /// True when a verification calls the store's API (an outbound request on the deployment's quota), false when it is a local check.
+    /// <see cref="IapVerification"/> counts only a verifier that calls out against <c>Iap:VerifyPerPlayerPerMinute</c>. Default true: a
+    /// verifier that does not say is counted (a test fake overrides it to false).
+    /// </summary>
+    bool CallsStore => true;
+
     /// <summary>Verifies <paramref name="receiptPayload"/>; throws <see cref="StoreUnavailableException"/> on transient failures.</summary>
     Task<VerifiedPurchase> VerifyAsync(string productId, string receiptPayload, CancellationToken cancellationToken);
 }

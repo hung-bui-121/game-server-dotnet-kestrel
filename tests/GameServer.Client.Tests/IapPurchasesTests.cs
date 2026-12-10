@@ -38,6 +38,7 @@ public sealed class IapPurchasesTests
 
     [Theory]
     [InlineData(ErrorCodes.StoreUnavailable, 503)]
+    [InlineData(ErrorCodes.RateLimited, 429)]
     [InlineData(ErrorCodes.NetworkError, 0)]
     [InlineData(ErrorCodes.Internal, 500)]
     [InlineData(ErrorCodes.CommitUnknownRetry, 503)]

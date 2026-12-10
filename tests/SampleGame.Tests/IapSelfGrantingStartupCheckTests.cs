@@ -3,6 +3,7 @@ using GameServer.Modules.Iap;
 using GameServer.Platform;
 using GameServer.Platform.Persistence;
 using GameServer.Platform.Web.Hosting;
+using GameServer.TestKit;
 using GameServer.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using SampleGame.Adapters;
@@ -168,6 +169,47 @@ public sealed class IapSelfGrantingStartupCheckTests
         var violations = await ViolationsAsync<BrokenSelfGrantingResolver>();
 
         violations.ShouldBe([Unchecked("InvalidOperationException: broken constructor", typeof(BrokenSelfGrantingResolver))]);
+    }
+
+    [Fact]
+    public async Task A_config_error_that_leaves_a_catalog_unbuilt_gets_no_second_line_from_this_check()
+    {
+        // FG-065: the resolver takes ResourceCatalog, which is not built when resources.json has a rule error. The config line is the
+        // whole report; before, creating the resolver threw and this check added "the products could not be checked".
+        using var seeded = new SeededConfig();
+        var configLine = SeededFaults.Apply("resources unknown kind", seeded);
+
+        var ex = await Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await SampleTestHost.StartAsync(modules: Modules(), settings: seeded.Apply, services: s => s.AddSingleton(_probe));
+        });
+
+        ex.Violations.ShouldBe([configLine]);
+        _probe.PlanCalls.ShouldBe(0);
+    }
+
+    [Fact]
+    public void A_config_with_errors_skips_the_check_with_a_warning_and_never_creates_the_resolver()
+    {
+        // FG-065: the resolver here throws in its constructor, so an empty error list also shows it was never created.
+        var config = TestGameConfig.FromJson(new Dictionary<string, string>
+        {
+            [ResourceCatalog.ConfigFile] = """{"resources": [{"id": "gold", "kind": "gems", "maxQuantity": 5, "displayName": "Gold"}]}""",
+        });
+        var report = ConfigDeclarationCheck.Check(config, new EconomyModule());
+        report.Passed.ShouldBeFalse();
+        using var services = new ServiceCollection().AddSingleton(TestGameConfigStatus.From(report)).BuildServiceProvider();
+        var result = new StartupCheckResult();
+
+        new IapSelfGrantingProductsCheck(services, typeof(BrokenSelfGrantingResolver)).Check(result);
+
+        result.Errors.ShouldBeEmpty();
+        result.Warnings.ShouldBe(
+        [
+            $"[module iap] self-granting resolver {typeof(BrokenSelfGrantingResolver).FullName}: the per-product startup check did not run: the game " +
+            "config has errors (reported above), so a catalog the resolver takes may not be built. Fix: correct the config lines above; the " +
+            "check runs on the next start (FG-065).",
+        ]);
     }
 
     [Fact]

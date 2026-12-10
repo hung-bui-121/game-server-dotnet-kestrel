@@ -17,8 +17,9 @@ public interface IIapGrantResolver
     /// <summary>
     /// The grants of <paramref name="request"/>: null keeps <see cref="IapGrantRequest.CatalogGrants"/>; otherwise 1 to
     /// <see cref="IapGrantRequest.MaxGrants"/> grants of known resources, each quantity at least 1 and the quantities of one resource
-    /// adding up to at most its <c>maxQuantity</c> (more could never be delivered). Anything else is a programming error: the purchase
-    /// fails with <c>INTERNAL</c> and nothing commits.
+    /// adding up to at most its <c>maxQuantity</c> (more could never be delivered), none retired and none with <c>"ledger": false</c>
+    /// (a paid grant keeps its ledger record). Anything else is a programming error: the purchase fails with <c>INTERNAL</c> and
+    /// nothing commits.
     /// </summary>
     ValueTask<IReadOnlyList<IapGrant>?> ResolveAsync(IapGrantRequest request, IIapGrantContext context);
 }
@@ -118,8 +119,8 @@ internal static class IapGrantResolution
             // commits, the claim stays free and the client must not acknowledge (the store presents the purchase again).
             throw new InvalidOperationException(
                 $"IAP grant resolver {resolver.GetType().FullName} returned {problem} for '{purchase.Store}:{purchase.ProductId}'. Fix: return " +
-                $"null for the iap.json grants, or 1 to {IapGrantRequest.MaxGrants} grants of resources.json resources whose quantities, added up " +
-                "per resource, are from 1 to its maxQuantity (FR-046).");
+                $"null for the iap.json grants, or 1 to {IapGrantRequest.MaxGrants} grants of resources.json resources (not retired, not " +
+                "\"ledger\": false) whose quantities, added up per resource, are from 1 to its maxQuantity (FR-046).");
         }
 
         return grants;
@@ -153,6 +154,12 @@ internal static class IapGrantResolution
             {
                 // Slice 027 FR-041: a retired resource can never be granted, so the purchase could never be delivered (nor parked).
                 return $"the retired resource '{grant.Resource}'";
+            }
+
+            if (!definition.Ledger)
+            {
+                // A paid grant keeps its ledger record: iap.json refuses such a grant at startup (IapConfigRules), a resolver here.
+                return $"the unledgered resource '{grant.Resource}'";
             }
 
             if (grant.Quantity < 1 || grant.Quantity > definition.MaxQuantity)

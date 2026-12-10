@@ -79,7 +79,7 @@ public sealed class IapAccountBindingTests
         });
 
         ex.Violations.Where(v => v.StartsWith("[module iap] ", StringComparison.Ordinal)).ShouldBe(
-            ["[module iap] Iap:AccountBinding is not a known mode. Fix: set Iap__AccountBinding to Off (default) or IfPresent (slice 023)."]);
+            ["[module iap] Iap:AccountBinding is not a known mode. Fix: set IAP_ACCOUNTBINDING to Off (default) or IfPresent (slice 023)."]);
     }
 
     [Fact]

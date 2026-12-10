@@ -15,7 +15,8 @@ namespace GameServer.Modules.Iap;
 /// (DAT-09 at the first purchase): plans come from <c>EconomyAggregates.TouchesFor</c> and a kit test per product. Every <c>iap.json</c>
 /// key that <c>Products</c> does not list is planned too: <c>Plan</c> wins at run time, so a non-null plan there is the same "also in
 /// iap.json" line (024 review S1). A <c>Plan</c> that throws is a line on that product and the others are still checked (review N1).
-/// Never throws; skipped with a warning when the game config is not loaded (provision mode, or a config failure already reported).
+/// Never throws; skipped with a warning when the game config is not loaded (provision mode, or a config failure already reported),
+/// and when it loaded with errors (FG-065): a catalog the resolver takes may not be built, and the config line is already in the report.
 /// </summary>
 internal sealed class IapSelfGrantingProductsCheck(IServiceProvider services, Type resolverType) : IStartupCheck
 {
@@ -33,6 +34,17 @@ internal sealed class IapSelfGrantingProductsCheck(IServiceProvider services, Ty
             result.Warnings.Add(
                 $"[module iap] self-granting resolver {resolverType.FullName}: the per-product startup check did not run: the game config is " +
                 $"{status.State} (provision mode does not load it; a config failure is reported above). Fix: none in provision mode (FG-057).");
+            return;
+        }
+
+        if (!status.DeclarationsPassed)
+        {
+            // FG-065: the resolver is not created. Its constructor may take a declared catalog that was not built, and that would
+            // add a second line (pointing at the resolver) for a config error that already has its own.
+            result.Warnings.Add(
+                $"[module iap] self-granting resolver {resolverType.FullName}: the per-product startup check did not run: the game config " +
+                "has errors (reported above), so a catalog the resolver takes may not be built. Fix: correct the config lines above; the " +
+                "check runs on the next start (FG-065).");
             return;
         }
 

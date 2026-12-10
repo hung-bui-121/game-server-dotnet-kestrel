@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GameServer.Platform;
+using GameServer.Platform.Diagnostics;
 using GameServer.Time;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -15,12 +16,17 @@ namespace GameServer.Modules.Iap;
 /// <c>purchases.products.get(packageName, productId, token)</c>; valid when <c>purchaseState = 0</c>. Test purchases
 /// (<c>purchaseType = 0</c>) are refused in Production. External reference = purchase token; <c>orderId</c> kept in the ledger.
 /// The service account is the one <see cref="GoogleOptions"/> resolves to (key file JSON, key file path, or email + PEM; slice 023).
+/// The purchase token is a path segment of the request URL: the request carries <see cref="OutboundHttpTelemetry.RedactedUrl"/> for
+/// traces and the named client is registered without HttpClient logging (<see cref="IapModule"/>), so the token reaches no log or span.
 /// </summary>
 public sealed class GooglePlayReceiptVerifier : IStoreReceiptVerifier, IDisposable
 {
     public const string StoreName = "google";
     public const string HttpClientName = "iap-google";
     private const string Scope = "https://www.googleapis.com/auth/androidpublisher";
+
+    /// <summary>Stands for the purchase token in the URL that traces record.</summary>
+    private const string RedactedToken = "REDACTED";
 
     /// <summary>9999-12-31T23:59:59.999Z, the last instant DateTimeOffset can hold.</summary>
     private const long MaxUnixMilliseconds = 253_402_300_799_999;
@@ -80,9 +86,10 @@ public sealed class GooglePlayReceiptVerifier : IStoreReceiptVerifier, IDisposab
 
         var token = await GetAccessTokenAsync(cancellationToken);
         var client = _httpClients.CreateClient(HttpClientName);
-        var uri = $"{_options.ApiBaseUri.TrimEnd('/')}/androidpublisher/v3/applications/{Uri.EscapeDataString(_options.PackageName)}" +
-                  $"/purchases/products/{Uri.EscapeDataString(productId)}/tokens/{Uri.EscapeDataString(receiptPayload)}";
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        var tokens = $"{_options.ApiBaseUri.TrimEnd('/')}/androidpublisher/v3/applications/{Uri.EscapeDataString(_options.PackageName)}" +
+                     $"/purchases/products/{Uri.EscapeDataString(productId)}/tokens/";
+        using var request = new HttpRequestMessage(HttpMethod.Get, tokens + Uri.EscapeDataString(receiptPayload));
+        request.Options.Set(OutboundHttpTelemetry.RedactedUrl, tokens + RedactedToken);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         HttpResponseMessage response;

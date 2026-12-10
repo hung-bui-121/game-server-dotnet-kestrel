@@ -23,6 +23,9 @@ public sealed class FakeStoreReceiptVerifier : IStoreReceiptVerifier
 
     public string Store { get; }
 
+    /// <summary>False: the fake reads the payload only, so there is no quota to protect (and tests fire many purchases).</summary>
+    public bool CallsStore => false;
+
     public Task<VerifiedPurchase> VerifyAsync(string productId, string receiptPayload, CancellationToken cancellationToken)
     {
         if (receiptPayload == UnavailablePayload)

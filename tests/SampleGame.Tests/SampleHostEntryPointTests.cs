@@ -55,7 +55,7 @@ public sealed class SampleHostEntryPointTests
         start.Environment.Remove("DOTNET_ENVIRONMENT");
 
         // The Local flavor file turns the console sink on (slice 013); this test reads stdout for one marker only.
-        start.Environment["Observability__Logging__Console__Enabled"] = "false";
+        start.Environment["OBSERVABILITY_LOGGING_CONSOLE_ENABLED"] = "false";
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start.");
         var output = process.StandardOutput.ReadToEndAsync();

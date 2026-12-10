@@ -1,3 +1,4 @@
+using GameServer.Platform.Config;
 using Microsoft.Extensions.Configuration;
 
 namespace GameServer.Modules.Iap;
@@ -40,9 +41,6 @@ internal sealed class GoogleServiceAccountSource
 
     /// <summary>Every key of the JSON way, aliases first.</summary>
     public IReadOnlyList<string> JsonKeys => [.. _aliases, JsonKey];
-
-    /// <summary>The configuration key as an environment variable: <c>:</c> → <c>__</c> (a root key is its own spelling).</summary>
-    public static string EnvironmentVariable(string key) => key.Replace(":", "__", StringComparison.Ordinal);
 
     /// <summary>Resolves the service account of <paramref name="google"/>; the same options instance gets the same answer.</summary>
     public GoogleServiceAccountResolution Resolve(GoogleOptions google)
@@ -93,7 +91,7 @@ internal sealed class GoogleServiceAccountSource
             AddIf(set, email, EmailKey);
             AddIf(set, privateKey, PrivateKeyKey);
             return Fail(
-                $"the Google service account is set more than one way: {string.Join(", ", set.Select(EnvironmentVariable))}. Fix: keep exactly " +
+                $"the Google service account is set more than one way: {string.Join(", ", set.Select(EnvironmentVariableNames.ForKey))}. Fix: keep exactly " +
                 "one of them (IAP-01).");
         }
 
@@ -105,7 +103,7 @@ internal sealed class GoogleServiceAccountSource
                 ? new GoogleServiceAccountResolution(account, null)
                 : Fail(
                     $"{key} is not a usable service account key file: {GoogleServiceAccountKeyFile.Describe(problem)}. Fix: set " +
-                    $"{EnvironmentVariable(key)} to the JSON key file Google Cloud issued for the service account (the text or its base64) " +
+                    $"{EnvironmentVariableNames.ForKey(key)} to the JSON key file Google Cloud issued for the service account (the text or its base64) " +
                     "through the secret provider (OPS-08).");
         }
 
@@ -123,7 +121,7 @@ internal sealed class GoogleServiceAccountSource
         if (!email || !privateKey)
         {
             var missing = email ? PrivateKeyKey : EmailKey;
-            return Fail($"{missing} is not set. Fix: set the environment variable {EnvironmentVariable(missing)} (IAP-01).");
+            return Fail($"{missing} is not set. Fix: set the environment variable {EnvironmentVariableNames.ForKey(missing)} (IAP-01).");
         }
 
         return GoogleServiceAccountKeyFile.IsRsaPrivateKey(google.ServiceAccountPrivateKeyPem)
@@ -136,9 +134,9 @@ internal sealed class GoogleServiceAccountSource
     /// <summary>FR-033: one line naming every way the deployment can use, the JSON keys first (aliases before the default key).</summary>
     private string NotSet() =>
         "the Google service account is not set. Fix: set exactly one of these environment variables: " +
-        $"{string.Join(" or ", JsonKeys.Select(EnvironmentVariable))} (the JSON key file of the service account, or its base64), " +
-        $"{EnvironmentVariable(JsonFileKey)} (the path of that file), or the pair {EnvironmentVariable(EmailKey)} and " +
-        $"{EnvironmentVariable(PrivateKeyKey)} (IAP-01).";
+        $"{string.Join(" or ", JsonKeys.Select(EnvironmentVariableNames.ForKey))} (the JSON key file of the service account, or its base64), " +
+        $"{EnvironmentVariableNames.ForKey(JsonFileKey)} (the path of that file), or the pair {EnvironmentVariableNames.ForKey(EmailKey)} and " +
+        $"{EnvironmentVariableNames.ForKey(PrivateKeyKey)} (IAP-01).";
 
     private static GoogleServiceAccountResolution Fail(string problem) => new(null, problem);
 

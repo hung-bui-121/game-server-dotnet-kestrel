@@ -6,6 +6,7 @@ using GameServer.Modules.Economy;
 using GameServer.Modules.Iap;
 using GameServer.Modules.Identity;
 using GameServer.Platform;
+using GameServer.Platform.Config;
 using GameServer.Platform.Web.Hosting;
 using GameServer.Tests.Shared;
 using Microsoft.Extensions.Configuration;
@@ -34,8 +35,8 @@ public sealed class GoogleServiceAccountTests
     /// <summary>The "not set" line of a host without aliases (FR-033).</summary>
     internal const string NotSet =
         Prefix + "the Google service account is not set. Fix: set exactly one of these environment variables: " +
-        "Iap__Google__ServiceAccountJson (the JSON key file of the service account, or its base64), Iap__Google__ServiceAccountJsonFile " +
-        "(the path of that file), or the pair Iap__Google__ServiceAccountEmail and Iap__Google__ServiceAccountPrivateKeyPem (IAP-01).";
+        "IAP_GOOGLE_SERVICEACCOUNTJSON (the JSON key file of the service account, or its base64), IAP_GOOGLE_SERVICEACCOUNTJSONFILE " +
+        "(the path of that file), or the pair IAP_GOOGLE_SERVICEACCOUNTEMAIL and IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM (IAP-01).";
 
     public static TheoryData<string> Ways => ["json", "base64", "base64url", "file", "pair"];
 
@@ -115,9 +116,9 @@ public sealed class GoogleServiceAccountTests
         Problem(new GoogleServiceAccountSource(null, []), new GoogleOptions()).ShouldBe(NotSet);
         Problem(new GoogleServiceAccountSource(configuration, ["IAP_A", "Secrets:Google:KeyFile"]), new GoogleOptions()).ShouldBe(
             Prefix + "the Google service account is not set. Fix: set exactly one of these environment variables: IAP_A or " +
-            "Secrets__Google__KeyFile or Iap__Google__ServiceAccountJson (the JSON key file of the service account, or its base64), " +
-            "Iap__Google__ServiceAccountJsonFile (the path of that file), or the pair Iap__Google__ServiceAccountEmail and " +
-            "Iap__Google__ServiceAccountPrivateKeyPem (IAP-01).");
+            "SECRETS_GOOGLE_KEYFILE or IAP_GOOGLE_SERVICEACCOUNTJSON (the JSON key file of the service account, or its base64), " +
+            "IAP_GOOGLE_SERVICEACCOUNTJSONFILE (the path of that file), or the pair IAP_GOOGLE_SERVICEACCOUNTEMAIL and " +
+            "IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM (IAP-01).");
     }
 
     [Fact]
@@ -129,11 +130,11 @@ public sealed class GoogleServiceAccountTests
 
         Problem(source, new GoogleOptions { ServiceAccountJson = key.Json(), ServiceAccountEmail = key.Email }).ShouldBe(
             Prefix + "the Google service account is set more than one way: IAP_GOOGLE_SERVICEACCOUNTJSONBASE64, " +
-            "Iap__Google__ServiceAccountJson, Iap__Google__ServiceAccountEmail. Fix: keep exactly one of them (IAP-01).");
+            "IAP_GOOGLE_SERVICEACCOUNTJSON, IAP_GOOGLE_SERVICEACCOUNTEMAIL. Fix: keep exactly one of them (IAP-01).");
         Problem(new GoogleServiceAccountSource(null, []), new GoogleOptions { ServiceAccountJsonFile = "/run/secrets/sa.json", ServiceAccountPrivateKeyPem = "x" })
             .ShouldBe(
-                Prefix + "the Google service account is set more than one way: Iap__Google__ServiceAccountJsonFile, " +
-                "Iap__Google__ServiceAccountPrivateKeyPem. Fix: keep exactly one of them (IAP-01).");
+                Prefix + "the Google service account is set more than one way: IAP_GOOGLE_SERVICEACCOUNTJSONFILE, " +
+                "IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM. Fix: keep exactly one of them (IAP-01).");
     }
 
     [Fact]
@@ -146,7 +147,7 @@ public sealed class GoogleServiceAccountTests
 
         Problem(plain, new GoogleOptions { ServiceAccountJson = key.Json(j => j["type"] = "authorized_user") }).ShouldBe(
             Prefix + "Iap:Google:ServiceAccountJson is not a usable service account key file: its \"type\" is not \"service_account\". Fix: " +
-            "set Iap__Google__ServiceAccountJson to the JSON key file Google Cloud issued for the service account (the text or its base64) " +
+            "set IAP_GOOGLE_SERVICEACCOUNTJSON to the JSON key file Google Cloud issued for the service account (the text or its base64) " +
             "through the secret provider (OPS-08).");
         Problem(new GoogleServiceAccountSource(configuration, [Alias]), new GoogleOptions()).ShouldBe(
             Prefix + "IAP_GOOGLE_SERVICEACCOUNTJSONBASE64 is not a usable service account key file: the value is neither JSON nor base64. " +
@@ -160,7 +161,7 @@ public sealed class GoogleServiceAccountTests
                            "JSON key file Google Cloud issued for the service account at that path (OPS-08).");
         Problem(plain, new GoogleOptions { ServiceAccountEmail = key.Email }).ShouldBe(
             Prefix + "Iap:Google:ServiceAccountPrivateKeyPem is not set. Fix: set the environment variable " +
-            "Iap__Google__ServiceAccountPrivateKeyPem (IAP-01).");
+            "IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM (IAP-01).");
     }
 
     [Fact]
@@ -224,7 +225,7 @@ public sealed class GoogleServiceAccountTests
             s[JsonFileKey] = key.WriteFile(key.Json());
         })).ShouldBe(
         [
-            Prefix + "the Google service account is set more than one way: Iap__Google__ServiceAccountJson, Iap__Google__ServiceAccountJsonFile. " +
+            Prefix + "the Google service account is set more than one way: IAP_GOOGLE_SERVICEACCOUNTJSON, IAP_GOOGLE_SERVICEACCOUNTJSONFILE. " +
             "Fix: keep exactly one of them (IAP-01).",
         ]);
     }
@@ -258,7 +259,7 @@ public sealed class GoogleServiceAccountTests
         var lines = ex.Violations.Where(v => v.Contains($"'{fileKey}'", StringComparison.Ordinal)).ToArray();
         lines.ShouldHaveSingleItem().ShouldBe(
             $"[deployment] secret '{fileKey}' is present in appsettings.Staging.json. Fix: remove it from the file and provide it through an " +
-            $"environment variable ({fileKey.Replace(":", "__", StringComparison.Ordinal)}) or a secret provider; never commit secrets (OPS-08).");
+            $"environment variable ({EnvironmentVariableNames.ForKey(fileKey)}) or a secret provider; never commit secrets (OPS-08).");
         ex.Violations.ShouldNotContain(v => v.StartsWith(Prefix, StringComparison.Ordinal), "the key file itself is valid");
     }
 

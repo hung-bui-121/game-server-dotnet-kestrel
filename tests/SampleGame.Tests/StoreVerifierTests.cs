@@ -314,7 +314,7 @@ public sealed class StoreVerifierTests
 
         ex.Message.ShouldBe(
             "Google Play verifier: Iap:Google:ServiceAccountJson is not a usable service account key file: its \"type\" is not " +
-            "\"service_account\". Fix: set Iap__Google__ServiceAccountJson to the JSON key file Google Cloud issued for the service " +
+            "\"service_account\". Fix: set IAP_GOOGLE_SERVICEACCOUNTJSON to the JSON key file Google Cloud issued for the service " +
             "account (the text or its base64) through the secret provider (OPS-08).");
         ex.Message.ShouldNotContain(key.Email);
     }

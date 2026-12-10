@@ -150,7 +150,8 @@ public sealed class IapModuleOptions
     /// Extra configuration keys holding the Google service account key file (its JSON text or base64), read in order before
     /// <c>Iap:Google:ServiceAccountJson</c>. A root key such as <c>IAP_GOOGLE_SERVICEACCOUNTJSONBASE64</c> is its own environment
     /// variable. Setting any of them is "the JSON way"; setting two keys of any way fails the start (FR-031). Each alias also gets the
-    /// OPS-08 file check outside Development/Test (FR-036).
+    /// OPS-08 file check outside Development/Test (FR-036). <c>AddModule</c> excludes every alias from the environment-variable mapping
+    /// (<c>ExcludeFromEnvironmentVariableMapping</c>), so an alias never also sets the <c>Iap:Google:*</c> key its name spells.
     /// </summary>
     /// <exception cref="ArgumentException">A key is empty, repeated, or one of the module's own <c>Iap:Google</c> keys.</exception>
     public IapModuleOptions GoogleServiceAccountJsonKeys(params string[] configurationKeys)

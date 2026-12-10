@@ -191,6 +191,43 @@ public sealed class IapSelfGrantingHttpTests
     }
 
     [Fact]
+    public async Task A_self_granting_resolver_reporting_an_unledgered_resource_answers_INTERNAL_and_frees_the_claim()
+    {
+        // gold_earned has "ledger": false in the sample resources.json: a paid grant keeps its ledger record, so the framework refuses
+        // the reported line; a label that is no catalog resource stays allowed.
+        var resources = new SelfGrantResources();
+        var probe = new SelfGrantProbe
+        {
+            Grant = (request, context) =>
+            {
+                EconomyOperations.Grant(context, resources.Catalog!, "gold_earned", 50, request.Ledger).ShouldBeNull();
+                return ValueTask.FromResult(IapSelfGrantOutcome.Ok([new IapGrant(resources.Reported, 50)]));
+            },
+        };
+        await using var host = await StartProbeAsync(TestStoreKind.InMemory, probe, sampleHostConfig: true);
+        resources.Catalog = host.Services.GetRequiredService<ResourceCatalog>();
+        var (player, _) = await host.NewPlayerAsync();
+
+        var broken = await player.PostAsync(
+            IapModule.PurchaseRoute, new IapWire.IapPurchaseRequest { Store = "google", ProductId = SelfGrantProbe.CashPack, ReceiptPayload = "valid:unl-1" });
+
+        broken.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        (await broken.ReadErrorAsync()).Code.ShouldBe("INTERNAL");
+        host.LogEntries.ShouldContain(e => (e.Message + " " + e.Exception).Contains(
+            $"IAP self-granting resolver {typeof(ProbeSelfGrantingResolver).FullName} returned the unledgered resource 'gold_earned' for 'google:cash_pack'",
+            StringComparison.Ordinal));
+        host.Store.Peek(new DocumentKey(EconomyOperations.ClaimCollection, "extref::iap_google::unl-1")).ShouldBeNull("the claim stays free");
+        (await IapStateAsync(player)).PurchaseCounts.ShouldNotContainKey("google:" + SelfGrantProbe.CashPack);
+        Payments(host, player).ShouldBeEmpty();
+
+        resources.Reported = "season_pass_label";
+        var labelled = await player.IapAsync("google", SelfGrantProbe.CashPack, "valid:unl-1");
+
+        labelled.Code.ShouldBe("OK", "a reported line that names no catalog resource is a label and stays allowed");
+        Granted(labelled).ShouldBe([("season_pass_label", 50L)]);
+    }
+
+    [Fact]
     public async Task A_resolver_whose_plan_vanishes_in_the_handler_is_internal_not_product_not_configured()
     {
         // 024 review r2 on the runner: the request's scope plans a product iap.json does not know, the handler's second call answers null.
@@ -237,14 +274,30 @@ public sealed class IapSelfGrantingHttpTests
         Payments(host, player).Count.ShouldBe(2);
     }
 
+    /// <summary>The host's catalog and the resource the probe's grant reports (set after the host started).</summary>
+    private sealed class SelfGrantResources
+    {
+        public ResourceCatalog? Catalog { get; set; }
+
+        public string Reported { get; set; } = "gold_earned";
+    }
+
     private static Task<TestHost> StartAsync(TestStoreKind store) => GameHttp.StartSampleHostAsync(storeKind: store);
 
     /// <summary>The test config with <see cref="ProbeSelfGrantingResolver"/> (cash pack, item pack) instead of the sample's stage packs.</summary>
-    private static Task<TestHost> StartProbeAsync(TestStoreKind store, SelfGrantProbe probe) =>
+    private static Task<TestHost> StartProbeAsync(TestStoreKind store, SelfGrantProbe probe, bool sampleHostConfig = false) =>
         SampleTestHost.StartAsync(
             modules: GoogleServiceAccountTests.Game(o => o.UseSelfGrantingResolver<ProbeSelfGrantingResolver>(
                 mayTouch: [EconomyAggregates.Wallet, EconomyAggregates.Inventory],
                 mayRead: [SampleGameAggregates.Progression])),
+            settings: s =>
+            {
+                // The committed SampleHost config: its resources.json has the unledgered gold_earned.
+                if (sampleHostConfig)
+                {
+                    s[SeededConfig.ConfigPathKey] = StorageFootprint.SampleHostConfigPath();
+                }
+            },
             services: s => s.AddSingleton(probe),
             storeKind: store);
 

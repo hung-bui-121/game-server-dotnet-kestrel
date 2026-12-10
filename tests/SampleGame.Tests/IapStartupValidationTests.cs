@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using GameServer.Platform;
+using GameServer.Platform.Config;
 using GameServer.Tests.Shared;
 using Shouldly;
 
@@ -84,6 +85,18 @@ public sealed class IapStartupValidationTests
         errors.ShouldHaveSingleItem().ShouldStartWith($"{Prefix}Iap:UseFakeVerifier is true in 'Production'.");
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1001")]
+    public async Task An_out_of_range_VerifyPerPlayerPerMinute_fails_the_start(string value)
+    {
+        // Checked with the fake verifiers too (Development): the key is wrong whatever verifier serves today.
+        var errors = await IapErrorsAsync("Development", s => s["Iap:VerifyPerPlayerPerMinute"] = value);
+
+        errors.ShouldHaveSingleItem().ShouldBe(
+            $"{Prefix}Iap:VerifyPerPlayerPerMinute must be 1..1000. Fix: set IAP_VERIFYPERPLAYERPERMINUTE in that range (default 30).");
+    }
+
     [Fact]
     public async Task Unreadable_key_material_is_named_without_its_value()
     {
@@ -128,5 +141,5 @@ public sealed class IapStartupValidationTests
     ];
 
     private static string NotSetLine(string key) =>
-        $"{Prefix}{key} is not set. Fix: set the environment variable {key.Replace(":", "__", StringComparison.Ordinal)} (IAP-01).";
+        $"{Prefix}{key} is not set. Fix: set the environment variable {EnvironmentVariableNames.ForKey(key)} (IAP-01).";
 }

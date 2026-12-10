@@ -44,6 +44,23 @@ public sealed class IapOptions
     public int StoreTimeoutSeconds { get; set; } = 10;
 
     /// <summary>
+    /// Receipt verifications one player may start per minute through <see cref="IapVerification"/>: <c>POST /api/v1/iap/purchase</c> and
+    /// every game route that verifies with it, on one budget (<see cref="MinVerifyPerPlayerPerMinute"/> to
+    /// <see cref="MaxVerifyPerPlayerPerMinute"/>): above it the route answers <c>RATE_LIMITED</c> (429, <c>retry_after_ms</c>) before
+    /// the store is called and before any transaction, so one player cannot spend the deployment's store API quota. Enforced in
+    /// 30-second windows of half the limit (rounded up, at least 1), so <c>retry_after_ms</c> never exceeds 30 000. Counted per instance
+    /// (budget = limit × instances) and only for a store whose verification calls out (Google; not Apple's local check, not the fake
+    /// verifiers); a request id whose purchase already committed is not counted.
+    /// </summary>
+    public int VerifyPerPlayerPerMinute { get; set; } = 30;
+
+    /// <summary>Lowest <see cref="VerifyPerPlayerPerMinute"/>.</summary>
+    internal const int MinVerifyPerPlayerPerMinute = 1;
+
+    /// <summary>Highest <see cref="VerifyPerPlayerPerMinute"/>.</summary>
+    internal const int MaxVerifyPerPlayerPerMinute = 1000;
+
+    /// <summary>
     /// <c>Off</c> (default) or <c>IfPresent</c> (slice 023 FR-053, <see cref="IapAccountBinding"/>; case ignored): refuse a purchase whose
     /// store account token belongs to another player (<see cref="IapAccountToken"/>). The game must set the token when it starts the
     /// purchase for the check to apply. Text, not the enum, so any other value is one startup line instead of a binder exception.

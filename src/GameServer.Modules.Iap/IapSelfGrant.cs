@@ -69,6 +69,18 @@ internal static class IapSelfGrant
                 $"return at most {IapGrantRequest.MaxGrants} granted lines, each with a non-empty resource and a quantity of at least 1");
         }
 
+        // A reported line may be a label of the game; one that names a catalog resource says the purchase granted it, and a paid
+        // grant keeps its ledger record (iap.json refuses the same grant at startup, IapConfigRules).
+        if (granted.FirstOrDefault(line => resources.Find(line.Resource) is { Ledger: false }) is { } unledgered)
+        {
+            throw Bug(
+                resolver,
+                purchase,
+                $"the unledgered resource '{unledgered.Resource}'",
+                "sell only resources that keep their ledger record: remove \"ledger\": false from the resource in resources.json, or do not " +
+                "report it as granted by a purchase");
+        }
+
         context.Set(IapAggregates.Iap, state with { PurchaseCounts = IapPurchaseHandler.Incremented(state.PurchaseCounts, countKey) });
 
         // After every outbox entry of the resolver: the payment record's entry index is deterministic as long as the resolver is (CMD-04).

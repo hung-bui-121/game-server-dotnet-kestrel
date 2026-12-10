@@ -51,6 +51,7 @@ Mọi code `iap.purchase` có thể trả (slice 023 FR-010). Cột "Acknowledge
 | `QUANTITY_LIMIT_EXCEEDED` (11003) | 200 | không | **chỉ** khi quà không vừa **và** đã có `IapState.MaxParked` = 20 entry parked (log Error + `iap_parking_full_total`), hoặc quà **không bao giờ** vừa: tổng một resource > `maxQuantity` kể cả từ số dư 0 (review r1 M1; log Error + `iap_purchase_never_fits_total`, không park) | không (store đưa lại hoặc hoàn tiền) |
 | mã từ chối của resolver tự cấp (slice 024 FR-026; ví dụ `QUANTITY_LIMIT_EXCEEDED`) | 200 | **không**: claim, state, outbox rollback; không receipt, không park | `GrantAsync` trả `IapSelfGrantOutcome.Reject(code)` (thường: quà vượt cap); log Warning + `iap_self_grant_rejected_total{code}` | **không** (`ShouldAcknowledge` = false); store đưa lại purchase, cấp khi có chỗ — nhưng Google tự hoàn tiền sau 3 ngày không acknowledge: game hiện lời nhắc "dọn chỗ" ngay khi resolver từ chối (review 024 S2) |
 | `STORE_UNAVAILABLE` (12002) | 503, retryable | không (ném trước runner, slice 022) | store không trả lời / lỗi tạm thời | không; gửi lại cùng request id |
+| `RATE_LIMITED` (7) của route purchase và của route game gọi `IapVerification.VerifyAsync` | 429, retryable, `retry_after_ms` = phần còn lại của cửa sổ 30 giây (tối đa 30 000) | không (ném trước khi gọi store và trước runner) | người chơi đã bắt đầu hơn nửa `Iap:VerifyPerPlayerPerMinute` (30; 1..1000) lần verify Google trong một cửa sổ 30 giây trên instance này; chỉ với verifier có gọi store (mục "Verifier") | không; gửi lại cùng request id sau `retry_after_ms` (pending command giữ nguyên entry) |
 | core: `BAD_REQUEST` (thiếu field, store lạ), `RATE_LIMITED`, `MAINTENANCE`, `INTERNAL`, `COMMIT_UNKNOWN_RETRY`, `REQUEST_TIMEOUT`, … | PCR platform | consumer guide §9 | | không; kết quả chưa biết → gửi lại pending command cùng id trước |
 
 Sự thật về store (ngoài framework, **[VERIFY] V30**, đối chiếu tài liệu Google Play Billing / StoreKit trước khi phát hành):
@@ -66,6 +67,41 @@ app; App Store không có acknowledge và không tự hoàn tiền: `finish()` c
 | Apple JWS | Staging/Production | ES256, chuỗi `x5c` tới `Iap:Apple:RootCertificateBase64` (Apple Root CA G3), OID Apple, `bundleId`, `productId`, `environment` (Production chỉ nhận Production), không `revocationDate` — [VERIFY] V21 |
 | Google Play | Staging/Production | service account JWT → token (cache), `purchases.products.get`, `purchaseState = 0`, test purchase bị từ chối ở Production — [VERIFY] V20; timeout `Iap:StoreTimeoutSeconds` = 10 s |
 
+**Giới hạn verify theo người chơi (`Iap:VerifyPerPlayerPerMinute`, mặc định 30, cho phép 1..1000).** Mỗi lần verify là một lời gọi
+ra store, tính vào quota API của deployment. `IapVerification.VerifyAsync` đếm theo player id của request hiện tại **trước** khi
+gọi verifier — nên route `POST /api/v1/iap/purchase` **và mọi route của game** verify bằng helper này (với `IStoreReceiptVerifiers`
+của module) dùng chung một ngân sách cho mỗi người chơi:
+vượt giới hạn → `RATE_LIMITED` (429, `retry_after_ms`), store không được gọi, không có transaction, không commit gì. Giới hạn của
+một phút được áp dụng theo **cửa sổ cố định 30 giây với nửa giới hạn** (làm tròn lên, tối thiểu 1; mặc định 15 mỗi 30 giây;
+`FixedWindowCounter`, `IapVerifyLimiter.PerWindow`), để `retry_after_ms` **không bao giờ vượt 30 000** — `MaxRetryAfter` mặc định
+của Unity SDK đã phát hành là 30 s, lớn hơn thì SDK ném lỗi thay vì chờ. Giới hạn lẻ vì vậy phục vụ nhiều hơn giá trị của nó một
+lần mỗi phút. **Chỉ đếm store mà verify có gọi ra ngoài** (`IStoreReceiptVerifier.CallsStore`, mặc định true: Google). Apple verify
+bằng chữ ký tại chỗ (`CallsStore = false`) nên restore nhiều purchase trên iOS không bao giờ bị từ chối; verifier fake
+(Development/Test — không có quota để bảo vệ) cũng `false`. Đếm **theo instance**: ngân sách thật = giới hạn × số instance.
+Request id mà purchase **đã commit** không bị đếm (replay chạy trước `toDomainAsync`); bản trùng gửi khi lần đầu còn đang chạy
+chưa là replay nên **bị đếm** và verify. Request `BAD_REQUEST` (thiếu field, store lạ) không bị đếm: helper kiểm request trước,
+rồi mới đếm, rồi mới gọi store. `retry_after_ms` luôn nằm trong 1 000..30 000, kể cả khi đồng hồ bị lùi (phần còn lại của cửa sổ
+khi đó dài hơn cửa sổ nên bị chặn ở 30 000).
+
+**Route mua riêng của game cũng bị giới hạn, không cần sửa game.** Giới hạn nằm trong `IapVerification.VerifyAsync` (không còn
+ở riêng route purchase): helper không nhận player id, nên module lấy người chơi đã xác thực của request hiện tại qua
+`IHttpContextAccessor` (module IAP tự đăng ký). Hệ quả cho game có route riêng (zh-pvp: `store.iap_purchase`): route đó **có thể
+trả 429 `RATE_LIMITED`** kèm `retry_after_ms` ở nơi verifier thật phục vụ; client xử lý như route của framework (chưa commit gì,
+gửi lại cùng request id). Request id đã commit vẫn không bị đếm vì `MapPlayerCommand` với `toDomainAsync` replay trước khi gọi
+mapper. Không bị đếm: lời gọi helper ngoài request của người chơi (không có `HttpContext`, hoặc actor là GM), và route của game
+dùng một `IStoreReceiptVerifiers` do game tự viết thay cho của module (route purchase của framework thì vẫn đếm trong trường hợp
+đó). **Verifier test của game**: một `IStoreReceiptVerifier` do game tự viết mà không override `CallsStore` thì nhận mặc định
+`true` và **bị giới hạn** — override thành `false` trong fake của test, hoặc nâng `Iap:VerifyPerPlayerPerMinute` ở host test.
+
+**Giới hạn theo người chơi không chặn tổng quota**: nhiều
+tài khoản guest (mỗi tài khoản một ngân sách) cùng gọi thì tổng lời gọi store không bị key này chặn. Chặn duy nhất còn lại là
+giới hạn login theo IP của identity, và nó chỉ từ chối login **thất bại** (`Identity:FailedLoginPerIpPerMinute`; lượng login theo
+IP `Identity:LoginPerIpWarnPerMinute` chỉ tăng metric cảnh báo, không chặn) — nếu đó là rủi ro: theo dõi quota ở phía store và
+giới hạn tạo tài khoản ở ingress. SDK: `RATE_LIMITED` là "chắc chắn chưa commit"
+và retryable — SDK gửi lại cùng request id sau `retry_after_ms` (luôn ≤ `MaxRetryAfter` mặc định 30 s; game hạ `MaxRetryAfter`
+xuống thấp hơn thì SDK ném lỗi); entry pending được giữ và `IapPurchases.ShouldAcknowledge(exception)` = false, nên purchase
+không bị mất.
+
 **Lựa chọn verifier là public (slice 023 — FG-044, FR-020..FR-025).**
 
 | Phần | Project | Ý nghĩa |
@@ -75,7 +111,7 @@ app; App Store không có acknowledge và không tự hoàn tiền: `finish()` c
 | `IapOptions.UsesFakeVerifier(bool? useFakeVerifier, GameServerOptions gameServer)` (slice 024 FR-057) | adapter (`IapOptions`, static) | cùng luật cho code host chạy **trước** khi options được bind (giá trị thô của `Iap:UseFakeVerifier`); phương thức instance gọi nó |
 | `IapOptions.AllowsFakeVerifier(GameServerOptions)` | adapter | = `AllowsDevelopmentTools` (Development/Test); **không** mở rộng bởi `GameServer:Staging:AllowCheatModule` (slice 021): Staging luôn dùng store thật, `Iap:UseFakeVerifier=true` ở Staging làm start fail (test `StoreVerifierChoiceTests`) |
 | `FakeStoreReceiptVerifier` | adapter | constructor **internal** (BC-4); hằng payload vẫn public. Chỉ module tạo, chỉ ở Development/Test |
-| `IapVerification.VerifyAsync(verifiers, store, productId, receiptPayload, ct)` | business | `BAD_REQUEST` (product id rỗng / > 128, payload rỗng, store lạ) và `StoreUnavailableException` → `STORE_UNAVAILABLE` 503 với `retry_after_ms` = `IapVerification.StoreRetryAfterMs` (2000), y như route purchase (route gọi chính hàm này) |
+| `IapVerification.VerifyAsync(verifiers, store, productId, receiptPayload, ct)` | business | `BAD_REQUEST` (product id rỗng / > 128, payload rỗng, store lạ) và `StoreUnavailableException` → `STORE_UNAVAILABLE` 503 với `retry_after_ms` = `IapVerification.StoreRetryAfterMs` (2000), y như route purchase (route gọi chính hàm này); `RATE_LIMITED` 429 theo `Iap:VerifyPerPlayerPerMinute` cho verifier có `CallsStore` (đoạn "Giới hạn verify theo người chơi") |
 
 **Route game tự verify** (ví dụ `tests/SampleGame.Tests/StoreVerifierChoiceTests.cs`, `VerifyProbeModule`): gọi helper **chỉ trong
 `toDomainAsync`** của `MapPlayerCommand` — trước runner — để `STORE_UNAVAILABLE` vẫn nghĩa là "không commit gì" (slice 022):
@@ -99,10 +135,11 @@ ném `STORE_UNAVAILABLE` trong `src/` là `IapVerification` (grep, slice 023 T02
 | Điều kiện | Lỗi |
 | --- | --- |
 | ngoài Development/Test và `Iap:UseFakeVerifier=true` | `[module iap] Iap:UseFakeVerifier is true in '<env>'. …` |
-| dùng verifier thật (mặc định ngoài Development/Test, hoặc `Iap:UseFakeVerifier=false`) và thiếu `Iap:Google:PackageName`, `Iap:Apple:BundleId` hoặc `Iap:Apple:RootCertificateBase64` | một lỗi mỗi key: `[module iap] <key> is not set. Fix: set the environment variable <Key__Name> (IAP-01).` |
-| dùng verifier thật và **không cách nào** đặt service account Google (slice 023) | **một** lỗi nêu mọi cách, alias của host trước, mỗi key bằng tên biến môi trường: `[module iap] the Google service account is not set. Fix: set exactly one of these environment variables: <alias…> or Iap__Google__ServiceAccountJson (the JSON key file of the service account, or its base64), Iap__Google__ServiceAccountJsonFile (the path of that file), or the pair Iap__Google__ServiceAccountEmail and Iap__Google__ServiceAccountPrivateKeyPem (IAP-01).` |
+| `Iap:VerifyPerPlayerPerMinute` ngoài 1..1000 (kiểm cả khi verifier fake phục vụ) | `[module iap] Iap:VerifyPerPlayerPerMinute must be 1..1000. Fix: set IAP_VERIFYPERPLAYERPERMINUTE in that range (default 30).` |
+| dùng verifier thật (mặc định ngoài Development/Test, hoặc `Iap:UseFakeVerifier=false`) và thiếu `Iap:Google:PackageName`, `Iap:Apple:BundleId` hoặc `Iap:Apple:RootCertificateBase64` | một lỗi mỗi key: `[module iap] <key> is not set. Fix: set the environment variable <KEY_NAME> (IAP-01).` |
+| dùng verifier thật và **không cách nào** đặt service account Google (slice 023) | **một** lỗi nêu mọi cách, alias của host trước, mỗi key bằng tên biến môi trường: `[module iap] the Google service account is not set. Fix: set exactly one of these environment variables: <alias…> or IAP_GOOGLE_SERVICEACCOUNTJSON (the JSON key file of the service account, or its base64), IAP_GOOGLE_SERVICEACCOUNTJSONFILE (the path of that file), or the pair IAP_GOOGLE_SERVICEACCOUNTEMAIL and IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM (IAP-01).` |
 | đặt **hơn một** cách (kể cả alias + `Iap:Google:ServiceAccountJson`, hay JSON + một nửa cặp) | `[module iap] the Google service account is set more than one way: <các biến đã đặt>. Fix: keep exactly one of them (IAP-01).` |
-| chỉ đặt một nửa cặp email + PEM | `[module iap] <key còn thiếu> is not set. Fix: set the environment variable <Key__Name> (IAP-01).` |
+| chỉ đặt một nửa cặp email + PEM | `[module iap] <key còn thiếu> is not set. Fix: set the environment variable <KEY_NAME> (IAP-01).` |
 | JSON (hay alias) không dùng được | `[module iap] <key> is not a usable service account key file: <lý do>. Fix: …` — lý do: `the value is neither JSON nor base64`, `the content is not a JSON object`, `its "type" is not "service_account"`, `its "client_email" / "private_key" is missing, empty or not a string`, `its "private_key" is not a PEM RSA private key` |
 | file không đọc được hoặc không dùng được | `[module iap] Iap:Google:ServiceAccountJsonFile ('<path>') is not a usable service account key file: the file cannot be read. …` (hoặc một lý do ở dòng trên) |
 | PEM của cặp không import được bằng `RSA.ImportFromPem` hoặc không ký được (ví dụ public key) | `[module iap] Iap:Google:ServiceAccountPrivateKeyPem is not a PEM RSA private key. …` |
@@ -112,7 +149,7 @@ ném `STORE_UNAVAILABLE` trong `src/` là `IapVerification` (grep, slice 023 T02
 
 | Cách | Key | Giá trị |
 | --- | --- | --- |
-| JSON | `Iap:Google:ServiceAccountJson` (biến `Iap__Google__ServiceAccountJson`), hoặc alias của host | nội dung file key Google Cloud cấp, hoặc base64 / base64url của nó (bỏ qua khoảng trắng và xuống dòng, padding tuỳ ý, chấp nhận UTF-8 BOM) |
+| JSON | `Iap:Google:ServiceAccountJson` (biến `IAP_GOOGLE_SERVICEACCOUNTJSON`), hoặc alias của host | nội dung file key Google Cloud cấp, hoặc base64 / base64url của nó (bỏ qua khoảng trắng và xuống dòng, padding tuỳ ý, chấp nhận UTF-8 BOM) |
 | File | `Iap:Google:ServiceAccountJsonFile` | đường dẫn file key (secret mount), đọc **một lần** khi khởi động; nội dung như cách JSON |
 | Cặp | `Iap:Google:ServiceAccountEmail` + `Iap:Google:ServiceAccountPrivateKeyPem` | như trước |
 
@@ -122,7 +159,9 @@ private key ký được. Chỉ dùng `client_email` (thành `iss` của asserti
 
 **Alias (code, không phải cấu hình):** `new IapModule(o => o.GoogleServiceAccountJsonKeys("IAP_GOOGLE_SERVICEACCOUNTJSONBASE64"))`
 — các key thêm cho cách JSON, đọc theo thứ tự trước `Iap:Google:ServiceAccountJson`; key gốc với một dấu `_` là tên biến môi
-trường của chính nó. Alias rỗng, trùng (không phân biệt hoa thường) hoặc trùng một key `Iap:Google` của module →
+trường của chính nó, và `AddModule` loại nó khỏi ánh xạ biến môi trường của framework
+(`ExcludeFromEnvironmentVariableMapping`), nên alias có tên trùng dạng biến của một key `Iap:Google:*`
+(`IAP_GOOGLE_SERVICEACCOUNTJSON`) vẫn chỉ là **một** cách đặt, không thành "set more than one way". Alias rỗng, trùng (không phân biệt hoa thường) hoặc trùng một key `Iap:Google` của module →
 `ArgumentException`. Constructor không tham số vẫn còn.
 
 **OPS-08:** `Iap:Google:ServiceAccountJson` nằm trong `GameServer:SecretKeys` mặc định; ngoài ra `IapSecretSourcesCheck` (startup
@@ -155,6 +194,10 @@ Hợp đồng record, file và dedupe: PCR platform mục 18 và `docs/guides/an
 - `transactionID` (`IapAnalytics.TransactionId`): `apple:{transactionId}`; `google:{orderId}`; Google không có `orderId` →
   `google:h:{32 hex}` = 32 hex đầu của SHA-256(UTF-8(purchase token)). **Không bao giờ là purchase token** (LOG-05); SHA-256 thường
   (token entropy cao, ổn định qua instance/môi trường, không secret, không xoay vòng).
+- **Purchase token của Google không vào log hay trace (sau `v0.8.1`).** Token là một đoạn đường dẫn của URL
+  `purchases.products.get`. HttpClient `iap-google` đăng ký không có logging của HttpClient (`RemoveAllLoggers()`; handler mặc định
+  ghi URL request ở mức Information), và request mang `OutboundHttpTelemetry.RedactedUrl` nên span HttpClient của `AddObservability`
+  ghi `url.full = …/tokens/REDACTED`. Game tự gọi API có secret trong URL làm theo cùng hai bước.
 - Field theo store: `isTest` (Google `purchaseType = 0`; Apple `environment ≠ Production` = Sandbox/Xcode/LocalTesting; verifier giả
   luôn `true`), `purchaseCategory` (Google `purchaseType` 0/1/2 → `test`/`promo`/`rewarded`; không có = purchase thường),
   `storePurchaseTimeUtc` (Google `purchaseTimeMillis` — int64 dạng chuỗi; Apple `purchaseDate` — ms; thiếu/không parse được → bỏ).
@@ -323,7 +366,7 @@ thiểu **trước** khi server có slice 023 phục vụ (release notes 023, ch
   đọc trước khi tăng: lần mua đầu = 0. **Purchase trước slice 023 không được đếm**: bonus lần đầu sẽ được cấp thêm một lần cho người
   đã mua trước khi nâng cấp (ghi trong release notes).
 - **Output sai (FR-046):** danh sách rỗng, hơn `IapGrantRequest.MaxGrants` = 32 grant (review r1 m3), phần tử null, resource không
-  có trong `resources.json`, resource retired (slice 027 FR-041: vấn đề `the retired resource '{id}'`), quantity < 1, hoặc tổng quantity của một resource > `maxQuantity` (review r1 M1: không bao giờ giao được) →
+  có trong `resources.json`, resource retired (slice 027 FR-041: vấn đề `the retired resource '{id}'`), resource `"ledger": false` (vấn đề `the unledgered resource '{id}'`: hàng trả tiền giữ ledger, như luật `iap.json`), quantity < 1, hoặc tổng quantity của một resource > `maxQuantity` (review r1 M1: không bao giờ giao được) →
   `InvalidOperationException` `IAP grant resolver <FullName> returned <vấn đề> for '<store>:<productId>'. Fix: …` → runner trả
   `INTERNAL` (500) và log exception; không commit gì, claim còn trống: sửa xong, lần store đưa lại purchase thì được cấp. Client
   không acknowledge `INTERNAL`.
@@ -428,7 +471,10 @@ của resolver. Dòng Warning của reporter nói cùng điều đó ("the store
 Resource retired (slice 027 FR-044, không đổi code): `EconomyOperations.Grant` / `GrantUpTo` trong `GrantAsync` trả
 `RESOURCE_RETIRED`; resolver có thể `Reject` với mã đó (hoặc không bán sản phẩm nữa: bỏ nó khỏi `Products`). Hàng trả tiền giữ
 ledger (027 review r1 m2): luật `iap.json` từ chối grant resource `"ledger": false`, nhưng không đọc được code của resolver — resolver chỉ
-cấp resource có ledger cho thứ người chơi trả tiền. Grant resource ẩn của resolver không có trong `granted` của result (M2).
+cấp resource có ledger cho thứ người chơi trả tiền. Framework kiểm phần nó thấy được: một dòng `granted` mà resolver báo, có tên là
+resource của `resources.json` với `"ledger": false`, là lỗi lập trình → `IAP self-granting resolver <FullName> returned the unledgered
+resource '{id}' for '<store>:<productId>'. Fix: …` → `INTERNAL`, không commit gì, claim còn trống. Dòng `granted` không phải resource
+của catalog (nhãn của game) vẫn được phép; counter `"ledger": false` mà resolver tự cộng nhưng **không** báo trong `granted` không bị kiểm. Grant resource ẩn của resolver không có trong `granted` của result (M2).
 `IIapReporter.SelfGrantRejected(playerId, store, productId, transactionId, code)` (thân mặc định rỗng); `IapReporter` log Warning
 `iap purchase refused by the self-granting resolver: player …, product {store}:{productId}, transactionID …, answered {code} with
 nothing committed (…)` (không token) và đếm `iap_self_grant_rejected_total{code}` (meter `GameServer.Iap`). Báo mỗi attempt (như 023
@@ -451,7 +497,11 @@ review r1 m6).
 `Products` hay constructor của resolver ném → **một** dòng `[module iap] self-granting resolver {FullName}: the products could
 not be checked: {Exception}: {message}. Fix: Products, Plan and the resolver's constructor read config only and must not throw
 (FG-057).` Config chưa load (provision, hay lỗi config đã báo) → warning `… the per-product startup check did not run: the game config
-is {State} …`. `--check-config` không chạy check này. Sản phẩm `Products` không liệt kê vẫn được runner kiểm lúc mua (FR-051).
+is {State} …`. Config load được nhưng có lỗi (`GameConfigStatus.DeclarationsPassed` false: dòng luật, file bắt buộc hay catalog)
+→ check không tạo resolver, chỉ warning `… the per-product startup check did not run: the game config has errors (reported above),
+so a catalog the resolver takes may not be built. Fix: correct the config lines above; the check runs on the next start (FG-065).`
+(trước đó: resolver nhận catalog không dựng được ném trong constructor và thêm dòng "could not be checked" cho một lỗi config đã
+có dòng riêng); các dòng sản phẩm xuất hiện ở lần start sau khi sửa config. `--check-config` không chạy check này. Sản phẩm `Products` không liệt kê vẫn được runner kiểm lúc mua (FR-051).
 Check hỏi `Plan` hai lần mỗi sản phẩm (dòng "no plan", rồi qua chính code scope của request) và một lần mỗi key `iap.json` chưa liệt
 kê; `Plan` thuần, chỉ lúc khởi động.
 

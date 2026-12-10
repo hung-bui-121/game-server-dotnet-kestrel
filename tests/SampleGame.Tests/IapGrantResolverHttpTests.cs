@@ -70,6 +70,29 @@ public sealed class IapGrantResolverHttpTests
     }
 
     [Fact]
+    public async Task A_grant_resolver_returning_an_unledgered_resource_answers_INTERNAL_and_commits_nothing()
+    {
+        // gold_earned has "ledger": false in the sample resources.json: iap.json may not grant it (IapConfigRules), nor may a resolver,
+        // because a paid grant keeps its ledger record.
+        var probe = new ResolverProbe { Answer = [new IapGrant("gem", 100), new IapGrant("gold_earned", 50)] };
+        await using var host = await StartAsync(probe, sampleHostConfig: true);
+        var (player, _) = await host.NewPlayerAsync();
+
+        var broken = await player.PostAsync(
+            IapModule.PurchaseRoute, new IapWire.IapPurchaseRequest { Store = "google", ProductId = StageGrantResolver.Product, ReceiptPayload = "valid:unledgered" });
+
+        broken.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        (await broken.ReadErrorAsync()).Code.ShouldBe("INTERNAL");
+        host.LogEntries.ShouldContain(e => (e.Message + " " + e.Exception).Contains(
+            $"IAP grant resolver {typeof(StageGrantResolver).FullName} returned the unledgered resource 'gold_earned'", StringComparison.Ordinal));
+        (await player.WalletAsync()).Balances.GetValueOrDefault("gem").ShouldBe(0);
+        host.LedgerSum(player.PlayerId, "gem").ShouldBe(0);
+
+        probe.Answer = null;
+        (await player.IapAsync("google", StageGrantResolver.Product, "valid:unledgered")).Code.ShouldBe("OK", "the claim stayed free");
+    }
+
+    [Fact]
     public async Task An_unknown_read_aggregate_fails_the_start_with_the_registry_line()
     {
         var ex = await Should.ThrowAsync<GameServerStartupException>(async () =>
@@ -83,9 +106,20 @@ public sealed class IapGrantResolverHttpTests
             "[module iap] command 'iap.purchase' references unknown aggregate 'chapter'. Fix: register the aggregate or fix Touches/Reads.");
     }
 
-    private static Task<TestHost> StartAsync(ResolverProbe probe, TestStoreKind? store = null) =>
+    /// <summary>
+    /// The test config, or with <paramref name="sampleHostConfig"/> the committed SampleHost config (its <c>resources.json</c> has the
+    /// unledgered <c>gold_earned</c>).
+    /// </summary>
+    private static Task<TestHost> StartAsync(ResolverProbe probe, TestStoreKind? store = null, bool sampleHostConfig = false) =>
         SampleTestHost.StartAsync(
             modules: GoogleServiceAccountTests.Game(o => o.UseGrantResolver<StageGrantResolver>([SampleGameAggregates.Progression])),
+            settings: s =>
+            {
+                if (sampleHostConfig)
+                {
+                    s[SeededConfig.ConfigPathKey] = StorageFootprint.SampleHostConfigPath();
+                }
+            },
             services: s => s.AddSingleton(probe),
             storeKind: store);
 

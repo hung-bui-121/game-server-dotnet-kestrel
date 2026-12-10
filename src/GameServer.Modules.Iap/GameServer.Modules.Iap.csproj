@@ -3,4 +3,8 @@
     <ProjectReference Include="..\GameServer.Core\GameServer.Core.csproj" />
     <ProjectReference Include="..\GameServer.Modules.Economy\GameServer.Modules.Economy.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- IStoreCallGate: the module's registry and limiter (adapters) implement it for IapVerification.VerifyAsync. -->
+    <InternalsVisibleTo Include="GameServer.Modules.Iap.Adapters" />
+  </ItemGroup>
 </Project>

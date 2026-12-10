@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using GameServer.Platform;
+using GameServer.Platform.Config;
 using Microsoft.Extensions.Options;
 
 namespace GameServer.Modules.Iap;
@@ -24,7 +25,14 @@ internal sealed class IapOptionsValidator(GameServerOptions gameServer, GoogleSe
         if (IapOptions.ParseAccountBinding(options.AccountBinding) is null)
         {
             errors.Add(
-                $"{Prefix}Iap:AccountBinding is not a known mode. Fix: set Iap__AccountBinding to Off (default) or IfPresent (slice 023).");
+                $"{Prefix}Iap:AccountBinding is not a known mode. Fix: set IAP_ACCOUNTBINDING to Off (default) or IfPresent (slice 023).");
+        }
+
+        if (options.VerifyPerPlayerPerMinute is < IapOptions.MinVerifyPerPlayerPerMinute or > IapOptions.MaxVerifyPerPlayerPerMinute)
+        {
+            errors.Add(
+                $"{Prefix}Iap:VerifyPerPlayerPerMinute must be {IapOptions.MinVerifyPerPlayerPerMinute}..{IapOptions.MaxVerifyPerPlayerPerMinute}. " +
+                $"Fix: set {EnvironmentVariableNames.ForKey("Iap:VerifyPerPlayerPerMinute")} in that range (default 30).");
         }
 
         if (options.UsesFakeVerifier(gameServer))
@@ -68,7 +76,7 @@ internal sealed class IapOptionsValidator(GameServerOptions gameServer, GoogleSe
             return true;
         }
 
-        errors.Add($"{Prefix}{key} is not set. Fix: set the environment variable {key.Replace(":", "__", StringComparison.Ordinal)} (IAP-01).");
+        errors.Add($"{Prefix}{key} is not set. Fix: set the environment variable {EnvironmentVariableNames.ForKey(key)} (IAP-01).");
         return false;
     }
 

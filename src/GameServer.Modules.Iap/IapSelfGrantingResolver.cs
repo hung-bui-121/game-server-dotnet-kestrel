@@ -68,7 +68,11 @@ public readonly record struct IapSelfGrantOutcome
     /// <summary>True for <see cref="Ok"/>; false for <see cref="Reject"/> and for <c>default</c> (a programming error, <c>INTERNAL</c>).</summary>
     public bool IsOk { get; }
 
-    /// <summary>What the purchase granted, as the client shows it (<c>IapPurchaseResult.granted</c>); empty for a rejection.</summary>
+    /// <summary>
+    /// What the purchase granted, as the client shows it (<c>IapPurchaseResult.granted</c>); empty for a rejection. A line may be a
+    /// label of the game; a line that names a <c>resources.json</c> resource with <c>"ledger": false</c> is a programming error
+    /// (<c>INTERNAL</c>, nothing commits): a paid grant keeps its ledger record.
+    /// </summary>
     public IReadOnlyList<IapGrant> Granted { get; }
 
     /// <summary>The rejection code; null for <see cref="Ok"/>.</summary>

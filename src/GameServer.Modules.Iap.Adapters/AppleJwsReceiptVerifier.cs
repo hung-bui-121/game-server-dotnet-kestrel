@@ -43,6 +43,9 @@ public sealed class AppleJwsReceiptVerifier : IStoreReceiptVerifier
 
     public string Store => StoreName;
 
+    /// <summary>False: the signature and the certificate chain are checked locally, Apple is never called.</summary>
+    public bool CallsStore => false;
+
     public Task<VerifiedPurchase> VerifyAsync(string productId, string receiptPayload, CancellationToken cancellationToken)
     {
         try
