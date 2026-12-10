@@ -269,7 +269,9 @@ chuyển ngay trong S; mọi reader từ đó chỉ đọc T (target có documen
 ## 7. Outbox (semantic — JOB-02, OPS-05)
 
 Entry `{entryId = <receiptId>:<index>, kind, payload}` trong receipt. Relay inline sau commit (best effort) +
-sweeper mỗi 30 s ±20 % cho receipt pending cũ hơn 10 s (partial index `ix_receipts_outbox_pending`). Consumer
+sweeper mỗi 30 s ±20 % cho receipt pending cũ hơn 10 s (partial index `ix_receipts_outbox_due`: `receipts(committedAtUtc) WHERE
+outboxPending = true AND IFMISSINGORNULL(outboxDeadLetter, false) = false` — đúng các predicate của câu query sweeper,
+`CouchbaseDocumentStore.PendingOutboxStatement`; dead letter **không** nằm trong index, xem mục 25). Consumer
 idempotent theo `entryId`; projection mặc định Insert-if-absent `<kind>::<entryId>`. Các entry của một receipt được giao
 đồng thời và không theo thứ tự (gate G9); một consumer có thể bị gọi đồng thời, kể cả cho cùng một entry (relay inline +
 sweeper). Relay thất bại → backoff
@@ -277,6 +279,44 @@ sweeper). Relay thất bại → backoff
 đợi, metric `outbox_dead_letter_total` (cần vận hành xử lý). Kind không có consumer tính là thất bại. Slice 019: **mọi** receipt
 (kể cả không có entry) commit với `outboxPending = true`; relay giao hết thì một mutation CAS bỏ `outbox` + các field relay và
 đặt expiry của receipt; dead letter giữ outbox và không có expiry (mục 25).
+
+**Hoàn tất receipt không có entry sau khi trả lời (sau `v0.8.1`).** Receipt **có** entry vẫn được relay inline trước khi command
+trả lời. Receipt **không** có entry (không có gì client phải chờ) đi qua `ReceiptFinisher` (`GameServer.Platform.Outbox`): command
+trả lời ngay, một hàng đợi có giới hạn của instance (4 worker) bỏ các field relay và đặt expiry sau đó.
+`GameServer:Outbox:FinishQueueCapacity` = sức chứa hàng đợi; không đặt = 2048 trên Couchbase, 0 trên InMemory và File; `0` = hoàn
+tất trước khi trả lời (hành vi `v0.8.1`, cũng là công tắc rollback, không cần deploy code). Hàng đợi không phải cam kết: receipt gặp
+hàng đầy, hoặc còn trong hàng khi instance dừng (dừng êm cho worker 2 s) hay chết, vẫn `outboxPending = true` trong store và sweeper
+hoàn tất sau `MinAgeSeconds`; mỗi receipt bị bỏ khỏi hàng tính một lần ở `outbox_finish_queue_dropped_total{reason}` (`full` |
+`stopping`). Vì vậy **không** ghép `GameServer:Outbox:SweeperEnabled=false` với hàng đợi khác 0 ngoài test: receipt bị bỏ sẽ không
+bao giờ có expiry; host có cấu hình đó vẫn khởi động với **một cảnh báo** (`OutboxSettings.UnsweptFinishQueueWarning`, in cùng các
+cảnh báo khởi động của host khi phục vụ). Hàng đợi chỉ giữ key, receipt id và thời điểm commit của mỗi receipt
+(`IOutboxRelay.TryFinishAsync`), không giữ document receipt. Replay và lookup không đổi (receipt đã commit trước khi trả lời); chỉ công cụ hay test đọc thẳng document receipt
+ngay sau response mới thấy nó còn pending.
+
+**Sweeper (sau `v0.8.1`).** Một lượt quét lấy tiếp batch kế khi batch vừa rồi đầy **và** relay được ít nhất một receipt, trong
+`GameServer:Outbox:SweepBudgetSeconds` (mặc định 20 s, thời gian thật): backlog không còn rút một batch mỗi chu kỳ; store hay
+consumer đang lỗi (batch không relay được gì) thì dừng lượt, không quay vòng. Receipt pending **không đọc được** (document hỏng,
+`committedAtUtc` không parse) không còn chặn các receipt sau nó: tính như một lần relay thất bại (attempt + backoff, dead letter ở
+`MaxRelayAttempts`), `outbox_unreadable_receipts_total` + 1 mỗi lượt gặp, một dòng Error chỉ có key và kiểu exception (không có nội
+dung document). Không ghi được thất bại vào store (không có commit time, hoặc store ném) thì instance nhớ key, bỏ qua nó ở các lượt
+sau và xin thêm bấy nhiêu dòng. Relay hay giao entry bị huỷ do shutdown **không** tính là thất bại: không attempt, không
+`outbox_relay_inline_failures_total`, không dòng log; sweeper giao lại.
+
+| Setting (`GameServer:Outbox:*`) | Mặc định | Khoảng | Ý nghĩa |
+| --- | --- | --- | --- |
+| `GameServer:Outbox:InlineRelayEnabled` | `true` | bool | relay ngay sau commit |
+| `GameServer:Outbox:SweeperEnabled` | `true` | bool | sweeper của instance |
+| `GameServer:Outbox:SweepIntervalSeconds` | 30 | 1..3600 | chu kỳ sweeper (±20 %) |
+| `GameServer:Outbox:MinAgeSeconds` | 10 | 0..3600 | receipt trẻ hơn để cho relay inline / hàng đợi hoàn tất |
+| `GameServer:Outbox:BatchSize` | 100 | 1..1000 | receipt mỗi query của sweeper |
+| `GameServer:Outbox:SweepBudgetSeconds` | 20 | 1..600 | thời gian tối đa một lượt quét lấy tiếp batch |
+| `GameServer:Outbox:MaxRelayAttempts` | 10 | 1..100 | số lần thất bại trước dead letter |
+| `GameServer:Outbox:RetryDelaySeconds` | 30 | 1..3600 | backoff đầu, gấp đôi mỗi lần |
+| `GameServer:Outbox:MaxRetryDelaySeconds` | 3600 | `RetryDelaySeconds`..86400 | trần backoff |
+| `GameServer:Outbox:FinishQueueCapacity` | không đặt (2048 Couchbase, 0 InMemory/File) | 0..65536 | hàng đợi hoàn tất receipt không entry; 0 = trước khi trả lời |
+
+Mọi giá trị được kiểm lúc khởi động và trong `--check-config` (sau `v0.8.1`; trước đó giá trị sai chỉ lộ lúc chạy): mỗi key ngoài
+khoảng một dòng `[deployment] GameServer:Outbox:{Key} is {v}; allowed {min}..{max} (OPS-05).`
 
 ## 8. Error-code catalog — core (semantic — API-05, API-11)
 
@@ -311,6 +351,15 @@ Slice 016: `COMMAND_OUTPUT_TOO_LARGE` là từ chối nghiệp vụ (`details` `
 `AGGREGATE_VERSION_AHEAD` (`retry_after_ms = 1000`) và `AGGREGATE_UNREADABLE` có `details` `aggregate` (mục 4, 6).
 `CommandResponse.details` (field 11) và `details` của response GM command mang `details` của mọi từ chối HTTP 200, kể cả mã của
 module (BC-11).
+
+`REQUEST_TIMEOUT` có hai nguồn (sau `v0.8.1`): timeout của request (mục 1), và **một lần đọc store thất bại tạm thời** ngoài
+transaction ghi — Couchbase key-value timeout, temporary failure, hoặc request bị SDK huỷ (`TransientStoreException`,
+`GameServer.Platform.Persistence`) khi đọc section, snapshot, xác thực hay trong một query. Trả 503, retryable,
+`retry_after_ms = 1000`, một dòng Warning (`Store read failed ({ExceptionType}); the answer is REQUEST_TIMEOUT, retry after 1000 ms.`
+hoặc `Query {Operation} of actor {ActorId} could not read the store …`); trước đó là 500 `INTERNAL` + Error. Request do chính
+caller huỷ (client bỏ đi, hết timeout) không tính là lỗi tạm thời. Đường commit không đổi: `COMMIT_UNKNOWN_RETRY` /
+`CONCURRENT_UPDATE` (mục 2, 3). Test: `StoreFaultInjector.TransientReads = true` làm mọi lần đọc của store local ném exception đó
+(transaction thất bại trước lần thử đầu, không stage gì).
 
 Dải: core 0–999; module khai `ErrorCodeSet(rangeStart, rangeEnd)`; trùng tên/số/chồng dải → startup fail.
 
@@ -504,8 +553,11 @@ category, event id, result code cố định hoặc setting dưới đây là br
   Cộng enrichment sẵn có khi dùng `AddObservability()`: `GameId`, `EnvironmentId`, `InstanceId`, `SourceContext`. Với command
   route đã tới runner, event và `command_results_total{code}` cùng một code (FR-083); request bị từ chối trước runner có event,
   không có metric.
-- **Level**: Information khi `Status` < 400 (kể cả business code ở HTTP 200 — reject là gameplay bình thường), Warning cho 4xx
-  và abort, Error cho 5xx. Lọc theo deployment bằng `Observability:Logging:LevelOverrides:GameServer.Requests` (`Warning` = chỉ
+- **Level**: Information khi `Status` < 400 (kể cả business code ở HTTP 200 — reject là gameplay bình thường), Warning cho 4xx,
+  abort và **503** (mọi 503 của framework đều retryable: `REQUEST_TIMEOUT`, `MAINTENANCE`, `COMMIT_UNKNOWN_RETRY`,
+  `AGGREGATE_VERSION_AHEAD`, `STORE_UNAVAILABLE`, `PROVIDER_UNAVAILABLE`), Error cho mọi 5xx còn lại. Alert theo level Error của
+  request event vì thế không còn thấy 503; theo dõi 503 bằng metric theo code (`http_errors_total{code}`,
+  `command_results_total{code}`), không đổi. Lọc theo deployment bằng `Observability:Logging:LevelOverrides:GameServer.Requests` (`Warning` = chỉ
   4xx/5xx/abort, `Fatal` = coi như tắt).
 - **Quyền riêng tư (LOG-05)**: không body, query string, giá trị header, cookie, token, password, guest secret, provider token,
   CSRF token, purchase token hay địa chỉ IP; middleware không đọc body request/response. Player id và staff id là id nội bộ
@@ -570,7 +622,9 @@ report `[request-log] …`, exit 1. Dung lượng khi bật: ~300–400 B/event 
 nâng `Observability:Logging:FileSizeLimitBytes`/`RetainedFileCountLimit` hoặc ship log trước khi bật ở Staging/Production.
 
 **Metrics/traces:** OpenTelemetry; sources/meters `GameServer.*` + ASP.NET Core (hosting, Kestrel, rate limiting) + HttpClient
-+ runtime. OTLP khi `Observability:Otlp:Endpoint` có giá trị (`Protocol` `grpc` | `http/protobuf`; với HTTP, đường dẫn
++ runtime. Span HttpClient ghi `url.full` của request; request mà URL mang secret đặt option
+`OutboundHttpTelemetry.RedactedUrl` (`GameServer.Platform.Diagnostics`) và span ghi URL đó thay cho URL thật (sau `v0.8.1`: Google
+purchase token, PCR iap). Metric HttpClient không có nhãn đường dẫn. OTLP khi `Observability:Otlp:Endpoint` có giá trị (`Protocol` `grpc` | `http/protobuf`; với HTTP, đường dẫn
 `/v1/traces`, `/v1/metrics` được nối vào endpoint gốc); Prometheus qua collector. Cấu hình sai (level, URI, protocol) → startup fail.
 Metric bổ sung slice 005: `command_results_total{operation, code, replayed}`, `http_errors_total{code}`, `log_*`. Slice 015:
 gauge `config_version_info{version}` giữ tên, label và giá trị version **server**; gauge mới `client_config_version_info{version}`
@@ -600,7 +654,7 @@ CDN + load balancer cần `ForwardLimit` = số hop tin cậy (để 1 thì IP c
 
 **Secret (OPS-08):** ngoài Development/Test, các khoá `GameServer:SecretKeys` (mặc định `Identity:GuestPepper`,
 `Couchbase:Password`, `Iap:Google:ServiceAccountPrivateKeyPem`; danh sách hiện tại: mục 17) không được có giá trị trong **bất kỳ** file cấu hình nào (kể cả
-khi biến môi trường ghi đè) → startup fail; dùng biến môi trường (`Identity__GuestPepper`) hoặc secret provider.
+khi biến môi trường ghi đè) → startup fail; dùng biến môi trường (`IDENTITY_GUESTPEPPER`) hoặc secret provider.
 
 ## 15. Gate: bảo trì và phiên bản client tối thiểu (slice 008 — GATE-01, GATE-02, PERF-08)
 
@@ -628,7 +682,7 @@ correlation/nonce của OIDC.
 
 | Mục | Giá trị |
 | --- | --- |
-| Mã hoá at rest | AES-256-GCM bằng `DataProtection:MasterKey` (base64 32 byte, secret provider); phần tử lưu `masterKeyId`, `nonce`, `tag`; `DataProtection:PreviousMasterKeys` giữ khoá cũ còn giải mã được. Thiếu/sai ngoài Dev/Test → startup fail; Dev/Test không có khoá → lưu không mã hoá (log Warning) |
+| Mã hoá at rest | AES-256-GCM bằng `DataProtection:MasterKey` (base64 32 byte, secret provider); phần tử lưu `masterKeyId`, `nonce`, `tag`; `DataProtection:PreviousMasterKeys` giữ khoá cũ còn giải mã được; id so **không phân biệt hoa thường** (`DATAPROTECTION_PREVIOUSMASTERKEYS_K1` phục vụ key ghi dưới id `k1`), `MasterKeyId` chỉ khác một id cũ ở hoa thường → startup fail. Thiếu/sai ngoài Dev/Test → startup fail; Dev/Test không có khoá → lưu không mã hoá (log Warning) |
 | Khoá dẫn xuất | `DataProtectionSettings.DerivePurposeKeys(purpose, …)`: HKDF-SHA256 (info = purpose) từ master key hiện tại (khoá ký) và mọi `PreviousMasterKeys` theo thứ tự id (khoá kiểm tra); Dev/Test không có master key → từ chuỗi development cố định. Dùng cho MAC của session token player (PCR identity, slice 019 review r2 M1): rotation master key → giữ khoá cũ trong `PreviousMasterKeys` ≥ `Identity:SessionAbsoluteDays` |
 | Không sync-over-async | `IXmlRepository` đọc snapshot trong RAM; `KeyRingService` tải trước khi nhận request (`StartingAsync`), làm mới mỗi `RefreshMinutes` (5) |
 | Tạo key | Request không bao giờ tạo key. Key đầu tiên khi khởi động (instance khởi động cùng lúc: chỉ key ghi trước được giữ); key kế tiếp tạo trước `ActivationLeadHours` (48 h) khi key hiện tại hết hạn (`KeyLifetimeDays` 90). Rotate theo yêu cầu (`POST /gm/v1/ops/dataprotection/rotate`) kích hoạt sau `RotationDelaySeconds` (900; ≥ 2 × refresh + 5 phút ngoài Dev/Test) |
@@ -685,7 +739,7 @@ leaseUntilUtc, nextRunAtUtc, acquiredAtUtc, renewedAtUtc, lastRun{startedAtUtc, 
 | Fencing | lease chỉ giới hạn ai **bắt đầu**; tiến độ được rào ở nơi lưu (purge record, mục dưới): instance tạm dừng (GC/VM) quá lease bị từ chối khi ghi — đã kiểm trên Couchbase thật (`CouchbaseLeaseAndPurgeTests`). Gặp token lớn hơn ở record, job đọc lại document lease (`LeaseStore.IsHeldAsync`): lease đã sang token khác → `LeaseLost` (dừng, không nhả); lease vẫn mang token của run → document lease đã bị xoá/tạo lại (token bắt đầu lại từ 1): bỏ qua player đó + LogError, run tiếp tục (review T054) |
 | **Runbook: không bao giờ xoá `leases::*`** | token tạo lại bắt đầu từ 1 trong khi purge record giữ token lớn hơn → các player đó bị bỏ qua mãi (LogError "Purge of player … skipped … never delete leases::*", metric `account_purges_total{result=fenced_out}`). Khắc phục: đặt `fencingToken` của `leases::identity.account-purge` (KV, CAS) lớn hơn token lớn nhất trong `account_deletions` |
 | Thời gian | từ `IClock`; chỉ chờ poll/renew dùng giờ thật. `LeaseJobRunner.RunOnceAsync(job, ct)` cho test/vận hành |
-| Khai báo | tên `^[a-z][a-z0-9._-]{1,63}$`, trùng giữa module, type không phải `ILeaseJob`, interval ngoài 10..86400 → startup fail; `GameServer:Jobs:Settings:{job}` với tên không có job nào đăng ký → startup fail (review T054) |
+| Khai báo | tên `^[a-z][a-z0-9._-]{1,63}$`, trùng giữa module, type không phải `ILeaseJob`, interval ngoài 10..86400 → startup fail; `GameServer:Jobs:Settings:{job}` với tên không có job nào đăng ký → startup fail (review T054). Tên job trong `Settings` được so **không phân biệt hoa thường** (biến môi trường chỉ viết được tên viết hoa: `GAMESERVER_JOBS_SETTINGS_SWEEP_ENABLED` là job `sweep`); hai job chỉ khác nhau ở hoa thường → startup fail |
 | Metrics | `job_runs_total{job,result}` (chỉ run đã giữ lease), `job_run_duration_seconds{job}`, `job_lease_acquisitions_total{job}`, `job_lease_losses_total{job}`; activity `job {name}` |
 
 | Cấu hình (vận hành) | Mặc định | Giới hạn |
@@ -838,6 +892,15 @@ change với pipeline và script.
 Flavor = tên môi trường của host (`ASPNETCORE_ENVIRONMENT`/`DOTNET_ENVIRONMENT`), nạp `appsettings.{Flavor}.json` trên file chung;
 biến môi trường rồi dòng lệnh ghi đè. Nguồn duy nhất của bảng: `StandardFlavors` (`GameServer.Platform`).
 
+Tên biến môi trường (semantic với vận hành): key cấu hình viết HOA, `:` → một `_` (`EnvironmentVariableNames`, `GameServer.Platform.Config`).
+Thứ tự: file chung < file flavor < biến tên cũ kiểu .NET (hai dấu gạch dưới; vẫn đọc, mỗi biến một cảnh báo khởi động chỉ nêu tên) <
+biến tên mới (`UppercaseEnvironmentVariablesSource`, `AddGameServer` chèn ngay sau nguồn biến môi trường của .NET) < dòng lệnh.
+Biến là key gốc do host tự đọc (`MY_SECRET_JSON`) được loại khỏi ánh xạ bằng `ExcludeFromEnvironmentVariableMapping(...)`
+(`GameServerBuilder` hoặc configuration builder; có hiệu lực cả sau khi đã nạp); module khai key gốc của mình qua
+`IRootConfigurationKeysModule` và `AddModule` tự loại trừ (IAP: mọi alias của `GoogleServiceAccountJsonKeys`). Đặt cả tên cũ lẫn
+tên mới: cảnh báo ghi biến tên cũ bị bỏ qua.
+Giới hạn và service links của Kubernetes: guide §2.1.
+
 | Flavor | `GameServer:DeploymentEnvironment` | `GameServer:EnvironmentId` | `GameServer:Store` | Công cụ dev |
 | --- | --- | --- | --- | --- |
 | `Local` | Development | `local` | `File` | bật |
@@ -972,7 +1035,7 @@ Binding: `IConfiguration.GetSettings<T>(section)` (`GameServer.Platform.Web.Host
   chạy và pass trên một cluster TLS có CA riêng (`COUCHBASE_TLS_CONNSTR` + `COUCHBASE_CA_PATH`) trước khi live dùng `couchbases://`.
 - **Nén:** trước slice 011 `Compression=true` không nén gì (thuật toán mặc định của SDK là null); nay body KV ≥ 32 byte được nén
   Snappy — cả bộ Couchbase chạy với nén bật. Vận hành: theo dõi CPU của data service và latency KV (p95/p99 của command) trên
-  beta trước khi lên live; rollback không cần deploy code: `Couchbase:Compression=false` (biến `Couchbase__Compression=false`)
+  beta trước khi lên live; rollback không cần deploy code: `Couchbase:Compression=false` (biến `COUCHBASE_COMPRESSION=false`)
   rồi restart instance.
 - **Key cũ** của `database_settings.json` (`Couchbase:ServerIp`, `Couchbase:OperationTimeOut`, `Couchbase:CompressThreshold`,
   `Couchbase:MoxiPort`, `Couchbase:BucketType`, `Couchbase:DbCache`, `dbbase:*`, `dbcache`) → Warning nêu key thay thế, không bao giờ
@@ -1038,7 +1101,7 @@ file store khoá/hỏng/sai format/không đọc-ghi được, thiếu collectio
 | Output census | `census {id}: {n} documents; schemaVersion {v}={count}[, …]; carrying {target}={count}[, …]; unreadable {k}` (`none` khi rỗng; `unreadable` = envelope hỏng, vẫn tính trong n), rồi một dòng nhắc luật thời điểm (mục 6) |
 | Output upgrade | `upgrade {id}: scanned {n}; written {w}; materialized {target}={m}[, …]; rewritten {target}={r}[, …]; current {c}; unreadable {u}; conflict {k}; skipped {s}` (`rewritten`: target đã lưu ở version cũ được ghi lại trong transaction của source — r3 close review n1; tính vào "lượt đã ghi"); id là split target → thêm một dòng: target chưa lưu chỉ đến từ source, chạy `--upgrade-aggregates <source>`. Dòng cuối: `upgrade: complete: …` chỉ khi lượt không ghi gì và sạch; ngược lại `upgrade: not complete: …` (chạy lại) |
 | Phân loại | `unreadable`: envelope hỏng, upgrader/split ném, hoặc document **mới hơn** code; `skipped`: player đang bị purge, không có `profile` khi phải insert target, hoặc một write-back bị bỏ: vượt `HardBytes` (`too_large`, phần còn lại vẫn ghi, entry giữ dữ liệu) hoặc carry không dựng được / entry của target không còn khai báo (`split_failed`, không ghi document đó) |
-| Tốc độ | upgrade: tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` (100) document bắt đầu mỗi giây; census: tối đa `MaxCensusDocumentsPerSecond` (1000) document đọc mỗi giây, mỗi trang chờ tới lượt trước khi đọc (review r1 m6). Theo `IClock`; sau khi store chậm lịch bắt đầu lại, không dồn |
+| Tốc độ | upgrade: tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` (100) document bắt đầu **ghi** mỗi giây; census **và upgrade (sau `v0.8.1`)**: tối đa `MaxCensusDocumentsPerSecond` (1000) document **đọc** mỗi giây, mỗi trang chờ tới lượt trước khi đọc (review r1 m6). Trước đó upgrade đọc không giới hạn, nên lượt xác nhận (không ghi gì) quét cả collection nhanh hết mức store trả lời. Hai pacer riêng (đọc, ghi), không dùng chung. Theo `IClock`; sau khi store chậm lịch bắt đầu lại, không dồn |
 | Exit code (`HostExitCodes`, review r1 m2) | 0 xong (census; upgrade: lượt không ghi gì và sạch); 1 cấu hình/id sai; 3 `UpgradeIncomplete`: lượt upgrade đã ghi document, chạy lại (vòng `until exit 0` tiếp tục); 4 `UpgradeDocumentsFailed`: lượt không ghi gì nhưng còn document `unreadable`/`conflict`/`skipped`, sửa nguyên nhân hoặc chờ rồi chạy lại; 5 `MaintenanceStoreFailed`: store lỗi giữa lượt (dòng `stopped, the store failed: …`); 6 `MaintenanceInterrupted`: Ctrl+C hoặc SIGTERM (Kubernetes Job) giữa hai document, dòng `interrupted (Ctrl+C or SIGTERM)`. Mọi lượt chạy lại an toàn (idempotent) |
 | Giới hạn | Mỗi trang giữ KV range scan dừng `PageSize / rate` giây (mặc định upgrade 500 / 100 = 5 s, census 500 / 1000 = 0,5 s). Đo trên EE 7.6.13 (V-CB19, 120 000 key): scan dừng 90 s chạy tiếp đủ; dừng 330 s thì `RangeScanContinue` hết hạn sau KV timeout 75 s → pass dừng một dòng `stopped, the store failed`, exit 5, chạy lại tiếp tục phần còn cũ (không bao giờ kết thúc sớm im lặng). **Kiểm lúc khởi động** (review r1 m1): `PageSize / MaxDocumentsPerSecond` và `PageSize / MaxCensusDocumentsPerSecond` ≤ 30 s (một nửa 60 s, phần còn lại cho latency và vòng xung đột); vượt → một dòng `[deployment] GameServer:Aggregates:Maintenance: PageSize … / … keeps the key scan paused … s per page; allowed at most 30 s … Fix: …` |
 
@@ -1048,7 +1111,7 @@ file store khoá/hỏng/sai format/không đọc-ghi được, thiếu collectio
 | --- | --- |
 | Cổng mặc định | `http://localhost:5080` (`Urls` trong `appsettings.Local.json`, launch profile, client Unity mẫu, `smoke-build.ps1`) |
 | Thứ tự URL | `--urls` > `Urls` của file flavor > `ASPNETCORE_URLS` (biến tiền tố host là nguồn thấp nhất: `applicationUrl` của launch profile **không** đổi được cổng) |
-| Launch profile | `local` (mặc định; flavor Local) và `dev-couchbase` (flavor Dev, mật khẩu từ biến môi trường user `Couchbase__Password`); `dotnet run --launch-profile` dùng thư mục project làm working directory |
+| Launch profile | `local` (mặc định; flavor Local) và `dev-couchbase` (flavor Dev, mật khẩu từ biến môi trường user `COUCHBASE_PASSWORD`); `dotnet run --launch-profile` dùng thư mục project làm working directory |
 | `tools/local/run-local.ps1` / `.sh` | `-Port`/`--port` (5080), `-Reset`/`--reset` (`--FileStore:ResetOnStart=true`), `-Lan`/`--lan` (`0.0.0.0`, cảnh báo đỏ + địa chỉ LAN); build Debug mỗi lần, `dotnet run --no-build --project <host> --launch-profile local` từ thư mục host, readiness `http://127.0.0.1:<port>/health/ready` ≤ 60 s |
 | Exit code script | 0 dừng bằng Ctrl+C sau khi host dừng êm; 2 tham số sai; 3 thiếu SDK của `global.json`; 4 cổng bận; 5 build lỗi; 6 host thoát trước khi sẵn sàng; 7 quá 60 s (in 20 dòng log cuối, dừng host); khác = exit code của host sau khi sẵn sàng. Không đường nào để lại host chạy |
 | `start-hosts.ps1` | đặt `ASPNETCORE_ENVIRONMENT=Dev` cho mỗi host (khôi phục sau); tham số và cổng 5080+ giữ nguyên |
@@ -1060,10 +1123,10 @@ macOS/Linux, IDE, điện thoại thật qua `-Lan`, Unity E2E trên 5080.
 
 | Mục | Thay đổi | Cách chuyển |
 | --- | --- | --- |
-| `Couchbase:ConnectionString` | bỏ mặc định `couchbase://localhost` | đặt trong file flavor hoặc `Couchbase__ConnectionString` |
+| `Couchbase:ConnectionString` | bỏ mặc định `couchbase://localhost` | đặt trong file flavor hoặc `COUCHBASE_CONNECTIONSTRING` |
 | Host `Program.cs` | trong `try … catch (GameServerStartupException)`: `GameServerCommandLine.Parse(args)` (ném khi switch viết sai) → `WebApplication.CreateBuilder(commandLine.HostArgs)` → … (section store đọc bằng `GetSettings<T>`) → `Build()`; sau đó `return await app.RunGameServerAsync(mode);` thay cho `UseGameServer()` + `Run()` | theo `samples/SampleHost/Program.cs`; `--provision` chỉ có khi dùng `RunGameServerAsync` |
-| `Couchbase:Password` ở Development/Test | trước: không bắt buộc; nay thiếu → lỗi khởi động | đặt `Couchbase__Password` (biến môi trường user cho profile `dev-couchbase`) |
-| Khoá IAP | trước: chỉ lỗi ở lần xác minh receipt đầu tiên; nay kiểm khi khởi động (PCR iap) | đặt đủ `Iap__*` (kể cả `Iap__Apple__RootCertificateBase64`) cho beta/uat/live |
+| `Couchbase:Password` ở Development/Test | trước: không bắt buộc; nay thiếu → lỗi khởi động | đặt `COUCHBASE_PASSWORD` (biến môi trường user cho profile `dev-couchbase`) |
+| Khoá IAP | trước: chỉ lỗi ở lần xác minh receipt đầu tiên; nay kiểm khi khởi động (PCR iap) | đặt đủ `IAP_*` (kể cả `IAP_APPLE_ROOTCERTIFICATEBASE64`) cho beta/uat/live |
 | `GameServer:SecretKeys` | thêm `Identity:Providers:PlayGames:ClientSecret` | chuyển giá trị đó khỏi file cấu hình ngoài Development/Test |
 | Thông báo store chỉ-dev | `in-memory store is configured` → `[deployment] the <InMemory/File> store is configured in '<env>'. …` | ai so khớp text cũ phải sửa |
 | `TestHost` | `GameServer:EnvironmentId` mặc định `dev` → `test` (id chuẩn `dev` + Staging/Production/Test giờ là lỗi) | test cần `dev` phải đặt cả Development |
@@ -1190,7 +1253,7 @@ xuất hiện (lọc theo `schemaVersion`).
   `RetainLocalDays` dọn file cũ của **mọi** instance của game trong thư mục (file của pod cũ được pod còn lại dọn). StatefulSet
   (tên pod ổn định) hoặc `Observability:InstanceId` rõ ràng vẫn nên dùng để số file không tăng theo số lần restart. `Directory` mặc định `analytics` nằm trong filesystem của container (mất
   khi container bị thay): mount volume bền và trỏ `GameServer:Analytics:Directory` vào đó lúc deploy (ví dụ
-  `GameServer__Analytics__Directory=/var/lib/gameserver/analytics`); flavor mẫu không đặt đường dẫn tuyệt đối.
+  `GAMESERVER_ANALYTICS_DIRECTORY=/var/lib/gameserver/analytics`); flavor mẫu không đặt đường dẫn tuyệt đối.
 - Ghi file là I/O đồng bộ dưới một lock, không theo cancellation: đĩa treo (I/O stall) chặn dispatcher và **ngân sách drain
   lúc dừng không giới hạn được** trường hợp này (process chờ tới khi orchestrator kill). Payment vẫn an toàn (receipt chờ
   sweeper); login còn trong hàng đợi mất.
@@ -1838,7 +1901,7 @@ và nhận cùng mã.
 | `GameServer:Aggregates:WriteBackUpgrades` | `true` | bool | write-back khi chạm (mục 6) |
 | `GameServer:Aggregates:Maintenance:PageSize` | 500 | 1..5000 | key mỗi `GetManyAsync` của census và upgrade |
 | `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` | 100 | 1..10000 | document upgrade bắt đầu mỗi giây (traffic thật dùng chung store); `PageSize / giá trị` ≤ 30 s |
-| `GameServer:Aggregates:Maintenance:MaxCensusDocumentsPerSecond` | 1000 | 1..10000 | document census đọc mỗi giây (review r1 m6); `PageSize / giá trị` ≤ 30 s |
+| `GameServer:Aggregates:Maintenance:MaxCensusDocumentsPerSecond` | 1000 | 1..10000 | document census và upgrade (sau `v0.8.1`) đọc mỗi giây (review r1 m6); `PageSize / giá trị` ≤ 30 s |
 
 ### Ví dụ: bao nhiêu ledger entry vừa một receipt (đo, slice 016 T072)
 
@@ -2224,7 +2287,7 @@ PCR identity; route GM: PCR gm. Số đo trước/sau: `specs/019-storage-footpr
 | Receipt `v0.7.0` | đọc được (cả hai dạng result, có/không outbox, có `gameId`/`environmentId`/`committedAt`). Receipt cũ còn pending được relay rồi nhận dạng mới + expiry; entry kind `ledger` cũ đi qua consumer tương thích (PCR economy). Receipt cũ **đã relay** (`outboxPending = false`) không bao giờ được chạm lại → ở lại mãi; release note có câu N1QL tuỳ chọn đặt expiry cho chúng |
 | Purge | viết lại receipt trong transaction làm mất expiry → purge gọi `IOutboxRelay.TryRefinishAsync` đặt lại (mục 16) |
 | GM | `gm.player_receipts`, `gm.receipt` chỉ thấy receipt trong `ReceiptRetentionHours` gần nhất (mô tả route trong GM OpenAPI); `gm.receipt` trả JSON như lưu kèm `receiptId` |
-| Index | `ix_receipts_outbox_pending` (sweeper) và `ix_receipts_player` (GM) không đổi |
+| Index | `ix_receipts_player` (GM) không đổi. Sweeper: `ix_receipts_outbox_due` (`CouchbaseProvisioner.OutboxDueIndex`) thay `ix_receipts_outbox_pending` (`WHERE outboxPending = true`) của các bản trước. Lý do: dead letter giữ `outboxPending` và không có expiry, lại là các dòng cũ nhất của scan `ORDER BY committedAtUtc`, nên với index cũ **mỗi** sweep của **mỗi** instance fetch từng dead letter rồi mới lọc bỏ (chi phí ở query service; sweeper không bao giờ thấy chúng). Index mới không chứa dead letter. Tên mới vì provisioner là `CREATE INDEX … IF NOT EXISTS` theo tên (không đổi được định nghĩa của index có sẵn). **Nâng cấp:** chạy `--provision` (tạo index mới, chờ `online`; index cũ còn tồn tại được báo `unused … left in place`, `CouchbaseSchema.RetiredIndexes`); provisioner **không bao giờ** xoá index cũ. **Index mới mới chỉ được kiểm trên một cluster local một node** (test `CouchbaseOutboxIndexTests`, chỉ chạy khi có cluster: planner chọn nó kể cả khi index cũ còn tồn tại, dead letter không bị fetch): phiên bản server khác có thể lập plan khác, và sweeper không có index khớp thì mọi sweep lỗi. Vì vậy người vận hành chạy `EXPLAIN` của `CouchbaseDocumentStore.PendingOutboxStatement` (nguyên văn và tham số ở guide `environments-and-local-run.md` §5.5) và **chỉ** `DROP INDEX ix_receipts_outbox_pending ON <bucket>.g_<gameId>.receipts` khi plan ghi `ix_receipts_outbox_due`; plan ghi index cũ hoặc primary scan → giữ cả hai và báo lại (sweeper chạy như trước: câu query không đổi, đúng với index nào cũng được, chỉ không có lợi ích). Re-drive (đặt `outboxDeadLetter = false`) đưa receipt trở lại index mới |
 
 ### Envelope aggregate (semantic — FR-020..FR-022)
 
@@ -2310,8 +2373,10 @@ không ghi (SC-001, test bằng store decorator đếm). Không N1QL, không sca
 
 ### Khai báo (semantic với code module — `GameServer.Queries`, Core)
 
-- `QueryDescriptor(operation, reads, target = QueryTarget.Self, profile = SecurityProfile.Player)`; `Reads` 1..8
-  (`QueryDescriptor.MaxReads`) aggregate id khác nhau. `Query.Define<TReq, TRes>(descriptor).HandledBy<THandler>()` trong
+- `QueryDescriptor(operation, reads, target = QueryTarget.Self, profile = SecurityProfile.Player, maxOtherPlayers = 20)`; `Reads` 1..8
+  (`QueryDescriptor.MaxReads`) aggregate id khác nhau. `maxOtherPlayers` (sau `v0.8.1`; mặc định
+  `QueryDescriptor.DefaultMaxOtherPlayers` = 20, cho phép 1..`QueryDescriptor.MaxOtherPlayersLimit` = 100): số người chơi **khác**
+  phân biệt mà một request của query `AnyPlayer` được đọc hoặc hỏi trạng thái; query `Self` không dùng. `Query.Define<TReq, TRes>(descriptor).HandledBy<THandler>()` trong
   `ModuleDescriptor.Queries`.
 - `IQueryHandler<TReq, TRes>.HandleAsync(IQueryContext, TReq, CancellationToken) → ValueTask<QueryOutcome<TRes>>`
   (`QueryOutcome<T>.Ok(result)` / `Reject(code, details?)`); handler tạo mỗi lần gọi bằng `ActivatorUtilities`, như command.
@@ -2328,6 +2393,7 @@ không ghi (SC-001, test bằng store decorator đếm). Không N1QL, không sca
 [module {m}] query '{op}' is already registered by module '{n}'. …
 [module {m}] query '{op}' uses profile {P}. Fix: queries are Player only; GM reads use the GM API (FR-001).
 [module {m}] query '{op}' reads {n} aggregates. Fix: declare 1..8 distinct aggregates in Reads (FR-001).
+[module {m}] query '{op}' may read {n} other players per request. Fix: set maxOtherPlayers on the QueryDescriptor to 1..100.
 [module {m}] query '{op}' reads unknown aggregate '{id}'. Fix: register the aggregate or fix Reads.
 [module {m}] query '{op}' may read any player but declares server-only aggregate '{id}'. Fix: read only client-visible aggregates of other players, or use QueryTarget.Self (FR-021).
 [module {m}] query '{op}' handler {H} takes {Type} '{param}'[, which reaches {Forbidden} through its constructor | , whose type argument reaches {Forbidden} | , whose element type reaches {Forbidden}]: a query reads only through IQueryContext (declared reads, target rule, hidden members, no writes). Fix: read through the context; inject only services that never reach the store (review r1 M2).
@@ -2364,6 +2430,11 @@ route không phải query, hay `MapPlayerCommand` với route query, ném `Argum
    kiểm được) trên aggregate mà một query `AnyPlayer` đọc.
 3. Trạng thái người chơi khác (`IPlayerStatusSource`, FR-023) được hỏi trước khi đọc: id sai dạng (ngoài 1..64 ký tự
    `[A-Za-z0-9_-]`) là `Unavailable` không cần tra; `Unavailable` thì `ReadAsync` trả status, không dữ liệu. Caller luôn `Active`.
+   **Giới hạn người chơi khác (sau `v0.8.1`):** một request đọc hoặc hỏi trạng thái tối đa `MaxOtherPlayers` người chơi khác phân
+   biệt (đếm trước khi tra; caller và id sai dạng không tính; cùng một người hỏi lại không tính thêm). Người thứ
+   `MaxOtherPlayers + 1` → 400 `BAD_REQUEST`, không tra người đó, một dòng Warning
+   `Query {Operation} of actor {ActorId} refused: Query '{op}' asked for more than {n} other players in one request. Fix: raise maxOtherPlayers on the QueryDescriptor (at most 100) or send fewer player ids.`
+   Lần đọc store thất bại tạm thời trong query → 503 `REQUEST_TIMEOUT` (mục 8).
 4. Đọc hỏng (FG-029): lỗi có kiểu `AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD` với `details.aggregate`, handler bắt được;
    không bắt thì client nhận mã đó.
 5. Kết quả: OK → `QueryResponse { code = "OK", result, server_time_utc_ms }`; mã HTTP 200 → `QueryResponse { code, details }`;
@@ -2588,6 +2659,17 @@ Ví dụ dùng: `identity.take_over_link` (PCR identity "Chuyển liên kết").
 `OtherOwner`, `AlreadyNewOwner` (claim đã của `newOwner`; slice 028 thêm giá trị thứ tư so với FR-010 để handler phân biệt "đã là của
 caller" với "player thứ ba"). Cùng luật collection như `ClaimAsync`, hai owner ∈ {actor, counterparty} và khác nhau, tính vào
 `MaxClaimMarkers`. Ngoài command không có reassign: `ClaimStore` vẫn insert-only **[DEFAULT]**.
+
+**Document thiếu của counterparty (review r2 C1).** Handler có thể quyết định dựa trên việc một document của counterparty **không
+tồn tại** (take-over mapping mồ côi: holder không có profile). Command không bao giờ tạo document của player khác nên không ghi được
+document thiếu đó, và không store nào kiểm lại lần đọc lúc commit. Vì vậy mọi commit **có chuyển claim** đọc lại, **sau khi stage
+replace của marker**, các key của counterparty mà bundle read thấy thiếu; nay có document → `StaleReadException` → runner chạy lại
+command trên dữ liệu mới (tối đa 3 round, sau đó `CONCURRENT_UPDATE`). Bảo đảm: với writer tạo document thiếu **và ghi marker đó
+trong cùng transaction** (tạo tài khoản: ghi lại anchor mapping + insert profile), hai bên được tuần tự hoá — store local: commit
+nguyên tử và kiểm version của marker đã đọc; Couchbase: ghi đã stage chặn transaction khác, replace kiểm CAS, đọc trong transaction
+trả nội dung của attempt đã commit trước khi unstage (chưa chạy trên cluster). Thứ tự "stage rồi mới đọc lại" là bắt buộc: với
+`UseGetMulti` replace lấy CAS lúc stage chứ không phải lúc đọc claim. Không bảo đảm với writer tạo document mà không ghi marker.
+Chi phí: thêm một lần đọc chỉ khi counterparty có document thiếu; commit không chuyển claim và take-over thường không đọc thêm.
 
 ### Outbox theo entry (semantic với data team — FR-013..FR-015)
 

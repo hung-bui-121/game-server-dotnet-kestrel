@@ -85,7 +85,7 @@ dotnet test --solution GameServer.slnx -c Release # unit + HTTP + arch; integrat
 ```
 
 Log ghi ở `samples/SampleHost/logs/` (compact JSON); health: `/health/live`, `/health/ready`. Gửi trace/metrics tới
-collector: đặt `Observability__Otlp__Endpoint=http://localhost:4317`.
+collector: đặt `OBSERVABILITY_OTLP_ENDPOINT=http://localhost:4317`.
 
 Analytics (slice 012): host mẫu ghi một file JSONL cho mỗi instance, loại event (`login`, `payment`) và ngày UTC — flavor
 `Local` ghi vào `samples/SampleHost/analytics/` (git bỏ qua). Field, thời gian, dedupe và truy vấn mẫu cho data team:
@@ -95,7 +95,7 @@ deploy: `docs/guides/environments-and-local-run.md` mục 7.
 ## Môi trường thật: Couchbase, nhiều instance
 
 Flavor `Dev` chạy SampleHost trên Couchbase local (bucket `gameserver-dev`, mật khẩu trong biến môi trường user
-`Couchbase__Password`): `dotnet run --project samples/SampleHost --launch-profile dev-couchbase`, hoặc nhiều instance
+`COUCHBASE_PASSWORD`): `dotnet run --project samples/SampleHost --launch-profile dev-couchbase`, hoặc nhiều instance
 `./tools/local/start-hosts.ps1 -Count 2` (cổng 5080, 5081). Chuẩn bị Couchbase, tải và drill sự cố:
 `docs/guides/local-real-env-testing.md`.
 

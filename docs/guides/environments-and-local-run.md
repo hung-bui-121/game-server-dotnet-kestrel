@@ -64,7 +64,7 @@ appsettings.json  <  appsettings.{Flavor}.json  <  biến môi trường  <  dò
   `Iap:Google:ServiceAccountPrivateKeyPem`. Không đặt cách nào → **một** lỗi nêu mọi cách (alias trước); đặt hơn một → một lỗi
   nêu các key đã đặt; giá trị hỏng → một lỗi nêu key (và đường dẫn) cùng loại lỗi. Private key phải là RSA ký được. Thông báo
   nêu key, không bao giờ nêu giá trị. Chế độ `--provision` không kiểm IAP (trừ kiểm OPS-08 file chứa JSON).
-- Giá trị sai kiểu (ví dụ `Couchbase__KvTimeoutMs=abc`) → lỗi `[configuration] Failed to convert configuration value … at
+- Giá trị sai kiểu (ví dụ `COUCHBASE_KVTIMEOUTMS=abc`) → lỗi `[configuration] Failed to convert configuration value … at
   '<key>' …` trong cùng báo cáo, thoát 1 (không còn exception không xử lý).
 
 **Beta và uat không có công cụ dev**: không xác thực thử nghiệm, không seed staff, không GM OpenAPI, không verifier IAP giả,
@@ -72,7 +72,7 @@ không pepper/master key dev, không store InMemory/File (chặt hơn OPS-09, v�
 thật). Cheat bị framework chặn ở beta/uat/live dù host lỡ đăng ký module cheat (slice 013), **trừ** khi vận hành bật công tắc
 Staging (slice 021, FG-039):
 
-- `GameServer:Staging:AllowCheatModule` = `true` (biến môi trường `GameServer__Staging__AllowCheatModule=true`) ở beta hoặc uat:
+- `GameServer:Staging:AllowCheatModule` = `true` (biến môi trường `GAMESERVER_STAGING_ALLOWCHEATMODULE=true`) ở beta hoặc uat:
   host đăng ký module cheat (điều kiện `AllowsDevProfile`), **mọi player** của deployment đó gọi được command cheat bằng bearer
   của mình (không cần GM). Khởi động ghi một Warning `[security] Dev-profile commands are enabled in Staging by
   GameServer:Staging:AllowCheatModule …`; mỗi command cheat đã commit ghi record analytics `dev_command` (audit).
@@ -88,32 +88,97 @@ mở ra Internet.
 ## 2. Biến môi trường bắt buộc theo flavor
 
 Secret luôn đến từ biến môi trường (hoặc secret provider), không bao giờ từ file commit (OPS-08). Tên biến = key cấu hình
-với `:` thay bằng `__`.
+viết HOA toàn bộ với `:` thay bằng `_` (mục 2.1).
 
 | Flavor | Bắt buộc từ môi trường |
 | --- | --- |
 | local | không có |
-| dev | `Couchbase__Password` (đặt một lần làm biến môi trường **user**) |
-| beta, uat | `Couchbase__ConnectionString`, `Couchbase__Username`, `Couchbase__Password`, `DataProtection__MasterKey`, `Gm__Oidc__Authority`, `Gm__Oidc__ClientId`, `Gm__Oidc__ClientSecret`, `Identity__GuestPepper`, khoá IAP (`Iap__Google__PackageName`, service account Google theo **một** cách: `Iap__Google__ServiceAccountJson` (file key hoặc base64, hay alias của host), `Iap__Google__ServiceAccountJsonFile` (đường dẫn), hoặc cặp `Iap__Google__ServiceAccountEmail` + `Iap__Google__ServiceAccountPrivateKeyPem`; `Iap__Apple__BundleId`, `Iap__Apple__RootCertificateBase64`), khoá provider khi bật (`Identity__Providers__PlayGames__ClientId`, `Identity__Providers__PlayGames__ClientSecret`) |
-| live | như beta/uat; `Couchbase__ConnectionString` phải là `couchbases://…` (thêm `Couchbase__TrustCertificatePath` khi dùng CA riêng) |
-| lần chạy provisioning (mọi flavor Couchbase) | chỉ `Couchbase__ConnectionString`, `Couchbase__Username`, `Couchbase__Password` của identity quản trị (mục 5.5) |
+| dev | `COUCHBASE_PASSWORD` (đặt một lần làm biến môi trường **user**) |
+| beta, uat | `COUCHBASE_CONNECTIONSTRING`, `COUCHBASE_USERNAME`, `COUCHBASE_PASSWORD`, `DATAPROTECTION_MASTERKEY`, `GM_OIDC_AUTHORITY`, `GM_OIDC_CLIENTID`, `GM_OIDC_CLIENTSECRET`, `IDENTITY_GUESTPEPPER`, khoá IAP (`IAP_GOOGLE_PACKAGENAME`, service account Google theo **một** cách: `IAP_GOOGLE_SERVICEACCOUNTJSON` (file key hoặc base64, hay alias của host), `IAP_GOOGLE_SERVICEACCOUNTJSONFILE` (đường dẫn), hoặc cặp `IAP_GOOGLE_SERVICEACCOUNTEMAIL` + `IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM`; `IAP_APPLE_BUNDLEID`, `IAP_APPLE_ROOTCERTIFICATEBASE64`), khoá provider khi bật (`IDENTITY_PROVIDERS_PLAYGAMES_CLIENTID`, `IDENTITY_PROVIDERS_PLAYGAMES_CLIENTSECRET`) |
+| live | như beta/uat; `COUCHBASE_CONNECTIONSTRING` phải là `couchbases://…` (thêm `COUCHBASE_TRUSTCERTIFICATEPATH` khi dùng CA riêng) |
+| lần chạy provisioning (mọi flavor Couchbase) | chỉ `COUCHBASE_CONNECTIONSTRING`, `COUCHBASE_USERNAME`, `COUCHBASE_PASSWORD` của identity quản trị (mục 5.5) |
 
 Secret mặc định (`GameServer:SecretKeys`, không được có giá trị trong file nào ngoài Development/Test):
 
 | Key cấu hình | Biến môi trường |
 | --- | --- |
-| `Identity:GuestPepper` | `Identity__GuestPepper` |
-| `Couchbase:Password` | `Couchbase__Password` |
-| `Iap:Google:ServiceAccountPrivateKeyPem` | `Iap__Google__ServiceAccountPrivateKeyPem` |
-| `Iap:Google:ServiceAccountJson` | `Iap__Google__ServiceAccountJson` (mới ở slice 023; alias của host được module IAP tự kiểm như vậy) |
-| `DataProtection:MasterKey` | `DataProtection__MasterKey` |
-| `Gm:Oidc:ClientSecret` | `Gm__Oidc__ClientSecret` |
-| `Identity:Providers:PlayGames:ClientSecret` | `Identity__Providers__PlayGames__ClientSecret` (mới ở slice 011) |
+| `Identity:GuestPepper` | `IDENTITY_GUESTPEPPER` |
+| `Couchbase:Password` | `COUCHBASE_PASSWORD` |
+| `Iap:Google:ServiceAccountPrivateKeyPem` | `IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM` |
+| `Iap:Google:ServiceAccountJson` | `IAP_GOOGLE_SERVICEACCOUNTJSON` (mới ở slice 023; alias của host được module IAP tự kiểm như vậy) |
+| `DataProtection:MasterKey` | `DATAPROTECTION_MASTERKEY` |
+| `Gm:Oidc:ClientSecret` | `GM_OIDC_CLIENTSECRET` |
+| `Identity:Providers:PlayGames:ClientSecret` | `IDENTITY_PROVIDERS_PLAYGAMES_CLIENTSECRET` (mới ở slice 011) |
 
 Thiếu khoá IAP trong bảng → host không khởi động (mục 1). Thông báo lỗi của `CouchbaseSettingsCheck` và của IAP nêu sẵn tên
-biến (`Couchbase__Password`, `Iap__Google__PackageName`, …); lỗi của module khác (SSO GM, pepper) nêu key cấu hình — dùng bảng
+biến (`COUCHBASE_PASSWORD`, `IAP_GOOGLE_PACKAGENAME`, …); lỗi của module khác (SSO GM, pepper) nêu key cấu hình — dùng bảng
 trên để đổi sang tên biến. Test repository kiểm mọi `samples/SampleHost/appsettings*.json` không chứa secret
 nào ở trên, kể cả file local/dev.
+
+### 2.1 Quy tắc đặt tên biến môi trường
+
+Mọi biến môi trường framework đọc, ghi trong tài liệu hay in ra đều **viết HOA toàn bộ, chỉ dùng một dấu gạch dưới** giữa các
+phần — không bao giờ hai dấu gạch dưới liền nhau.
+
+- **Ánh xạ**: lấy key cấu hình, thay mỗi `:` bằng `_`, viết hoa. `Couchbase:KvTimeoutMs` → `COUCHBASE_KVTIMEOUTMS`;
+  phần tử thứ 0 của mảng `GameServer:RequestLog:ExcludedPaths` → `GAMESERVER_REQUESTLOG_EXCLUDEDPATHS_0`. Các từ trong cùng một phần
+  của key **không** tách ra (`KvTimeoutMs` → `KVTIMEOUTMS`, không phải `KV_TIMEOUT_MS`). Key cấu hình không phân biệt hoa
+  thường nên tên viết hoa vẫn bind đúng property.
+- **Biến nào được đọc**: mọi biến có tên dạng `CHỮ_HOA_VÀ_SỐ` nối bằng một `_` (ít nhất hai phần, bắt đầu bằng chữ cái; không
+  `_` ở đầu, ở cuối, không `__`) đều thành key cấu hình với `_` → `:` — giống provider biến môi trường của .NET đọc mọi biến.
+  Biến không ứng với key nào (`DOTNET_ROOT`, `GAMESERVER_PERF`, …) bị binder bỏ qua. `ASPNETCORE_ENVIRONMENT`,
+  `ASPNETCORE_URLS`, `ASPNETCORE_HTTP_PORTS` là biến của ASP.NET Core, giữ nguyên.
+- **Thứ tự ưu tiên** (sau thắng trước): `appsettings.json` < `appsettings.{Flavor}.json` < biến tên cũ (hai dấu gạch dưới) <
+  biến tên mới (viết hoa) < dòng lệnh (`--Couchbase:KvTimeoutMs=3000`). `AddGameServer` chèn nguồn tên mới ngay sau nguồn
+  biến môi trường của .NET, trước khi bind bất kỳ option nào; host tự đọc cấu hình **trước** `AddGameServer` thì gọi
+  `builder.Configuration.AddUppercaseEnvironmentVariables()` trước.
+- **Tên cũ vẫn chạy**: dạng .NET cũ — các phần nối bằng hai dấu gạch dưới, hoa thường tuỳ ý — vẫn được đọc. Mỗi biến như vậy host in
+  **một cảnh báo** lúc khởi động (log `GameServer.Startup` khi phục vụ; dòng `warning: …` trên stderr với `--check-config`,
+  `--provision`, `--aggregate-census`, `--upgrade-aggregates`) nêu tên cũ và tên mới cần đổi; khi đặt cả hai, **tên mới thắng**.
+  Cảnh báo chỉ nêu tên, không bao giờ in giá trị. Đổi tên dần theo nhịp của bạn; hết cảnh báo là đã đổi xong.
+- **Giới hạn**: tên mới không ghi được phần của key **tự nó chứa `_`** hoặc ký tự khác chữ và số: category log
+  `GameServer.Requests` trong `Observability:Logging:LevelOverrides`, tên job có `.` hoặc `-` trong `GameServer:Jobs:Settings`
+  (job dựng sẵn duy nhất, `identity.account-purge`, vì thế vẫn **không** có tên mới), id có ký tự như vậy trong
+  `DataProtection:PreviousMasterKeys`. Id và tên job chỉ gồm chữ và số thì ghi được: khoá của hai từ điển này được so **không
+  phân biệt hoa thường** (`DATAPROTECTION_PREVIOUSMASTERKEYS_K1` là id `k1`, `GAMESERVER_JOBS_SETTINGS_SWEEP_ENABLED` là job
+  `sweep`); vì vậy `DataProtection:MasterKeyId` chỉ khác một id cũ ở hoa thường, hoặc hai job chỉ khác nhau ở hoa thường, làm
+  host exit 1 lúc khởi động. Từ điển riêng của game mà phân biệt hoa thường thì tên viết hoa tạo khoá viết hoa. Các key không
+  ghi được đặt bằng dòng lệnh (`--Section:Key=value`) hoặc file cấu hình (secret: file mount từ secret store, ngoài repo).
+- **Linux phân biệt hoa thường tên biến**: `COUCHBASE_PASSWORD` và `Couchbase_Password` là hai biến khác nhau, chỉ tên viết hoa
+  được đọc.
+- **Đặt cả tên cũ lẫn tên mới của cùng một key**: tên mới thắng, biến tên cũ **bị bỏ qua**. Cảnh báo của biến đó nói rõ
+  (`… uses the old name form (double underscore) and is IGNORED: <TÊN_MỚI> is set too and wins`), thêm
+  `and the two variables hold different values` khi hai giá trị khác nhau (so sánh, không in giá trị). Hay gặp khi image đã đặt
+  sẵn tên mới còn manifest vẫn đặt tên cũ (xem `container.md`, hai biến thư mục log và analytics).
+- **Key gốc đọc bằng tên dạng biến môi trường** (rủi ro chung): host nào tự đọc một key **gốc** có tên VIẾT_HOA nối bằng một `_`
+  — ví dụ `configuration["MY_SECRET_JSON"]`, đặt bằng biến `MY_SECRET_JSON` — thì từ bản này biến đó **cũng** thành key phân cấp
+  `My:Secret:Json` (do `UppercaseEnvironmentVariablesProvider` của framework cấp). Thường vô hại (không option nào bind key đó),
+  nhưng sai khi key phân cấp ấy có nghĩa khác: trùng một option thật, hoặc host có bước kiểm "key này không được đặt từ nguồn nào"
+  hỏi từng provider (`configuration.Providers`, `TryGet`). Cách loại trừ, một dòng, gọi trước hay sau `AddGameServer` đều được và có
+  hiệu lực ngay (provider nạp lại), miễn là trước khi có gì đọc hay kiểm key phân cấp:
+
+  ```csharp
+  var gameServer = builder.AddGameServer();
+  gameServer.ExcludeFromEnvironmentVariableMapping("MY_SECRET_JSON");
+  // hoặc: builder.Configuration.ExcludeFromEnvironmentVariableMapping("MY_SECRET_JSON");
+  ```
+
+  Biến bị loại trừ chỉ còn là key gốc cùng tên (provider biến môi trường của .NET vẫn cấp), không sinh key phân cấp nào; tên so
+  không phân biệt hoa thường. Alias khai qua `IapModuleOptions.GoogleServiceAccountJsonKeys(...)` được `AddModule` tự loại trừ
+  (module khai key gốc của mình qua `IRootConfigurationKeysModule`), nên alias kiểu `IAP_GOOGLE_SERVICEACCOUNTJSON` không đồng thời
+  đặt `Iap:Google:ServiceAccountJson` ("set more than one way"). Các key trong `GameServer:SecretKeys` **không** được tự loại trừ.
+  Bước kiểm theo từng provider của host có thể nhận ra provider của framework qua kiểu public
+  `UppercaseEnvironmentVariablesProvider`.
+
+**Kubernetes — service links**: với mỗi Service trong namespace, Kubernetes tự chèn vào pod các biến `<SERVICE>_SERVICE_HOST`,
+`<SERVICE>_SERVICE_PORT`, `<SERVICE>_PORT`, `<SERVICE>_PORT_<N>_TCP…` (tên Service viết hoa, `-` → `_`). Service tên
+`couchbase` sinh `COUCHBASE_PORT=tcp://…`, `COUCHBASE_SERVICE_HOST=…`, tức các key `Port` và `Service:Host` dưới section `Couchbase`.
+Đã rà mọi option của framework (`GameServer`, `Couchbase`, `FileStore`, `Observability`, `Identity`, `Gm`, `Iap`,
+`DataProtection`): **không** option nào có property tên `Port` hay `Service`, nên các biến này không đè lên key thật nào của
+framework và bị bỏ qua. Va chạm chỉ có thể xảy ra với option riêng của game có property `Port`/`Service` ngay dưới một section
+trùng tên Service, hoặc khi tên Service trùng đường dẫn tới một section kiểu từ điển (ví dụ Service tên
+`dataprotection-previousmasterkeys`). Khuyến nghị đặt `enableServiceLinks: false` trong pod spec của game server (host không
+dùng các biến này; tìm Service qua DNS) để loại hẳn khả năng đó.
 
 ## 3. Chạy local
 
@@ -233,7 +298,7 @@ cho kiểm tra riêng (ví dụ 8 = submodule chưa init) rồi gọi script c�
 | Profile | Flavor | URL | Ghi chú |
 | --- | --- | --- | --- |
 | `local` (mặc định, profile đầu tiên) | `Local` | `http://localhost:5080` | IDE vẫn mở `/gm/v1/ui` (trang GM tĩnh, chỉ có ở Development/Test); cùng thư mục dữ liệu với script |
-| `dev-couchbase` | `Dev` | `http://localhost:5080` | Couchbase local, bucket `gameserver-dev`; mật khẩu từ biến môi trường user `Couchbase__Password` (profile không chứa mật khẩu) |
+| `dev-couchbase` | `Dev` | `http://localhost:5080` | Couchbase local, bucket `gameserver-dev`; mật khẩu từ biến môi trường user `COUCHBASE_PASSWORD` (profile không chứa mật khẩu) |
 
 ```powershell
 dotnet run --project samples/SampleHost                                  # profile local
@@ -250,7 +315,7 @@ profile **không** đổi được cổng — profile và file local giữ cùng
 ### 3.3 Nhiều instance trên Couchbase ("môi trường thật")
 
 `tools/local/start-hosts.ps1 -Count 2` chạy instance trên `5080`, `5081`, … với flavor `Dev` (script đặt
-`ASPNETCORE_ENVIRONMENT=Dev` rồi khôi phục giá trị cũ; các biến `GameServer__Store`, `Couchbase__*` và `--urls` của script vẫn
+`ASPNETCORE_ENVIRONMENT=Dev` rồi khôi phục giá trị cũ; các biến `GAMESERVER_STORE`, `COUCHBASE_*` và `--urls` của script vẫn
 ghi đè file dev). Chi tiết, tải và drill: `docs/guides/local-real-env-testing.md`.
 
 ### 3.4 Client Unity
@@ -327,7 +392,7 @@ nêu store, môi trường và cách sửa; thư mục không bị tạo hay kho
 | --- | --- | --- |
 | `Couchbase:ConnectionString` | — (bắt buộc; **không còn** mặc định `couchbase://localhost`) | `couchbase://h1[,h2…][?params]` hoặc `couchbases://…` (TLS), ít nhất một host; danh sách seed phân tách bằng dấu phẩy |
 | `Couchbase:Username` | — (bắt buộc) | identity của deployment |
-| `Couchbase:Password` | — | bắt buộc ở **mọi** môi trường, kể cả Development (flavor `Dev` đọc biến môi trường user); chỉ từ môi trường (`Couchbase__Password`) |
+| `Couchbase:Password` | — | bắt buộc ở **mọi** môi trường, kể cả Development (flavor `Dev` đọc biến môi trường user); chỉ từ môi trường (`COUCHBASE_PASSWORD`) |
 | `Couchbase:BucketName` | — (bắt buộc) | một bucket cho mỗi môi trường (DAT-01) |
 | `Couchbase:KvTimeoutMs` | 2500 | 100 .. 1000 × min(`GameServer:Limits:PlayerTimeoutSeconds`, `GameServer:Limits:GmTimeoutSeconds`) = 10 000 mặc định. Timeout commit durable vẫn là `GameServer:Transactions:KvDurableTimeoutSeconds` |
 | `Couchbase:QueryTimeoutMs` | 20000 (SDK: 75 000) | 100 .. 1000 × `GameServer:Limits:GmTimeoutSeconds` = 30 000 mặc định. Player API không query; query phục vụ trang GM và job |
@@ -398,8 +463,8 @@ trị, trước khi deploy:
 
 ```bash
 ASPNETCORE_ENVIRONMENT=Live \
-Couchbase__ConnectionString=couchbases://cb1.live,cb2.live Couchbase__Username=gs-provisioner \
-Couchbase__Password="$PROVISIONER_PASSWORD" \
+COUCHBASE_CONNECTIONSTRING=couchbases://cb1.live,cb2.live COUCHBASE_USERNAME=gs-provisioner \
+COUCHBASE_PASSWORD="$PROVISIONER_PASSWORD" \
 dotnet SampleHost.dll --provision
 ```
 
@@ -422,6 +487,27 @@ dotnet run --project samples/SampleHost --launch-profile dev-couchbase -- --prov
   còn thiếu. Index trùng tên nhưng khác định nghĩa vẫn báo `present` (không phát hiện lệch định nghĩa).
 - Cluster manager bận (HTTP 503, gặp khi nhiều scope được provision cùng lúc): mỗi lệnh quản trị — liệt kê scope, tạo scope, tạo
   collection — thử lại tối đa 8 lần, chờ 0,5 s rồi gấp đôi, tối đa 5 s (~22 s). Lỗi khác không thử lại.
+- **Index outbox của sweeper đổi tên (bản sau `v0.8.1`)**: `--provision` tạo `ix_receipts_outbox_due` (không chứa receipt
+  dead-letter) và **không xoá** `ix_receipts_outbox_pending` của các bản trước; khi index cũ còn tồn tại, lần chạy in
+  `provision: index ix_receipts_outbox_pending on receipts unused (…): left in place`. **Index mới mới chỉ được kiểm trên một cluster local
+  một node** (`CouchbaseOutboxIndexTests`: planner chọn nó cho câu query của sweeper, kể cả khi index cũ còn tồn tại, và dead
+  letter không bị fetch); phiên bản server khác có thể lập plan khác, và sweeper không có index khớp thì mọi lần sweep đều lỗi. Vì vậy, một lần cho mỗi môi trường, sau khi `--provision` báo index mới `online`:
+  1. Chạy EXPLAIN câu lệnh của sweeper (đúng nguyên văn `CouchbaseDocumentStore.PendingOutboxStatement`) với query context
+     `<bucket>`.`g_<gameId>` và ba tham số tên: `$before`, `$now` (chuỗi thời gian, ví dụ `"2026-12-08T00:00:00.000Z"`) và
+     `$limit` (số nguyên, `100`):
+     ```
+     EXPLAIN SELECT META(r).id AS id, r AS doc FROM receipts AS r WHERE r.outboxPending = true AND r.committedAtUtc < $before AND IFMISSINGORNULL(r.outboxDeadLetter, false) = false AND (r.outboxNextAttemptAtUtc IS MISSING OR r.outboxNextAttemptAtUtc IS NULL OR r.outboxNextAttemptAtUtc <= $now) ORDER BY r.committedAtUtc LIMIT $limit
+     ```
+  2. **Chỉ khi** index scan của plan ghi `ix_receipts_outbox_due`: xoá index cũ bằng tay
+     ``DROP INDEX `ix_receipts_outbox_pending` ON `<bucket>`.`g_<gameId>`.`receipts`;``.
+  3. Plan ghi `ix_receipts_outbox_pending` hoặc primary scan: **giữ cả hai index** và báo plan cho người giữ framework (kèm plan
+     của cùng câu lệnh với `FROM receipts AS r USE INDEX (ix_receipts_outbox_due)`). Sweeper khi đó chạy như trước khi nâng cấp
+     (đúng, nhưng mỗi sweep fetch từng dead letter). Nếu index cũ **không tồn tại** (scope được provision lần đầu bằng bản này)
+     thì không có gì để giữ: tạo nó bằng tay đúng như định nghĩa của `v0.8.1`, rồi chạy lại bước 1 và kiểm plan ghi tên nó:
+     ``CREATE INDEX `ix_receipts_outbox_pending` ON `<bucket>`.`g_<gameId>`.`receipts`(committedAtUtc) WHERE outboxPending = true;``.
+
+  Scope mới tạo không có index cũ: vẫn chạy bước 1 trước khi tin sweeper, vì ở đó không có index cũ làm đường lui cho tới khi
+  bước 3 tạo nó.
 - Index ở trạng thái `error` (build lỗi) → exit 2 ngay, gợi ý `DROP INDEX` rồi chạy lại (provisioner không sửa index có sẵn). Chờ
   index `online` bị giới hạn bởi `Couchbase:ProvisioningTimeoutSeconds` (cả khi provision lúc khởi động ở Development).
 
@@ -433,7 +519,7 @@ dotnet run --project samples/SampleHost --launch-profile dev-couchbase -- --prov
 
 Thời gian: build index của một scope mới khi cluster đang tải có thể vượt 600 s mặc định (đo dưới tải của cả bộ test: 23–88 s mỗi
 index; `gameserver-dev` thiếu 12 mục: 98 s). Gặp exit 2 vì timeout thì **chạy lại** (an toàn, tiếp tục), hoặc tăng
-`Couchbase__ProvisioningTimeoutSeconds` (tối đa 7200).
+`COUCHBASE_PROVISIONINGTIMEOUTSECONDS` (tối đa 7200).
 
 **Kiểm schema khi khởi động** (`Couchbase:ProvisionOnStartup` = false, mặc định ngoài Development): trước khi nghe cổng, host đọc thử
 mọi collection bắt buộc bằng identity runtime (chỉ cần quyền đọc KV). Thiếu collection → thoát 1 trước khi nghe cổng:
@@ -445,6 +531,38 @@ mọi collection bắt buộc bằng identity runtime (chỉ cần quyền đọ
 
 `<host>` được in đúng nguyên văn (thay bằng lệnh chạy host của bạn). Index không được kiểm khi khởi động (cần quyền catalog);
 báo cáo provisioning là nguồn đúng. Flavor `Dev` (Development) vẫn tự provision khi khởi động theo mặc định.
+
+### 5.6 Outbox: key cấu hình (mọi flavor)
+
+| Key | Mặc định | Khoảng | Ý nghĩa |
+| --- | --- | --- | --- |
+| `GameServer:Outbox:InlineRelayEnabled` | `true` | bool | relay receipt ngay sau commit |
+| `GameServer:Outbox:SweeperEnabled` | `true` | bool | sweeper của instance (test host của kit đặt `false`) |
+| `GameServer:Outbox:SweepIntervalSeconds` | 30 | 1..3600 | chu kỳ sweeper |
+| `GameServer:Outbox:MinAgeSeconds` | 10 | 0..3600 | sweeper bỏ qua receipt trẻ hơn |
+| `GameServer:Outbox:BatchSize` | 100 | 1..1000 | receipt mỗi lần sweeper hỏi store |
+| `GameServer:Outbox:SweepBudgetSeconds` | 20 | 1..600 | một lượt quét lấy tiếp batch trong thời gian này, khi batch vừa rồi đầy và relay được ít nhất một receipt |
+| `GameServer:Outbox:MaxRelayAttempts` | 10 | 1..100 | số lần thất bại trước dead letter |
+| `GameServer:Outbox:RetryDelaySeconds` | 30 | 1..3600 | backoff đầu (gấp đôi mỗi lần) |
+| `GameServer:Outbox:MaxRetryDelaySeconds` | 3600 | `RetryDelaySeconds`..86400 | trần backoff |
+| `GameServer:Outbox:FinishQueueCapacity` | không đặt: 2048 trên Couchbase, 0 trên InMemory/File | 0..65536 | hàng đợi hoàn tất receipt không có entry outbox sau khi command trả lời; `0` = hoàn tất trước khi trả lời |
+
+- **Kiểm lúc khởi động** (và trong `--check-config`): giá trị ngoài khoảng → host không khởi động, mỗi key một dòng
+  `[deployment] GameServer:Outbox:<Key> is <v>; allowed <min>..<max> (OPS-05).` Trước đây giá trị sai chỉ lộ lúc chạy.
+- **Hàng đợi hoàn tất** (`ReceiptFinisher`): command mà receipt không có entry outbox được trả lời trước, expiry của receipt được
+  đặt sau đó bởi hàng đợi của instance; receipt có entry vẫn relay trước khi trả lời. Receipt gặp hàng đầy, hoặc còn trong hàng khi
+  instance dừng, vẫn pending và sweeper hoàn tất sau `MinAgeSeconds`. Rollback không cần deploy code:
+  `GAMESERVER_OUTBOX_FINISHQUEUECAPACITY=0` (hành vi `v0.8.1`).
+- **Không** đặt `GAMESERVER_OUTBOX_SWEEPERENABLED=false` cùng hàng đợi khác 0 trên môi trường thật: receipt bị hàng đợi bỏ sẽ không
+  bao giờ được hoàn tất (không expiry, nằm lại trong `receipts`). Host vẫn khởi động nhưng in **một cảnh báo** lúc phục vụ
+  (`[outbox] GameServer:Outbox:SweeperEnabled=false with a finish queue of <n> receipts …`, log `GameServer.Startup`); sửa bằng
+  bật sweeper hoặc `GAMESERVER_OUTBOX_FINISHQUEUECAPACITY=0`.
+- **Metric cần theo dõi**: `outbox_finish_queue_dropped_total{reason}` (`full`: hàng đầy kéo dài → tăng sức chứa hoặc xem latency
+  store; `stopping`: bình thường khi deploy), `outbox_unreadable_receipts_total` > 0 (receipt pending không đọc được: dòng Error nêu
+  key; sửa hoặc xoá document — nó tự dead-letter sau `MaxRelayAttempts`), `outbox_dead_letter_total` > 0.
+- **Lần đọc store thất bại tạm thời** (Couchbase timeout, temporary failure, request bị SDK huỷ) trả 503 `REQUEST_TIMEOUT`
+  (retryable, `retry_after_ms` 1000) với một dòng Warning thay vì 500 `INTERNAL`: cảnh báo theo tỉ lệ `REQUEST_TIMEOUT` trong
+  `http_errors_total{code}`, không chỉ theo `INTERNAL`.
 
 ## 6. Exit code của host
 
@@ -505,8 +623,11 @@ dotnet SampleHost.dll --upgrade-aggregates progress        # bắt buộc có id
   `carrying` = document source còn mang entry `splits` cho target; `unreadable` = envelope hỏng), rồi một dòng nhắc luật thời điểm.
   Tối đa `GameServer:Aggregates:Maintenance:MaxCensusDocumentsPerSecond` document đọc mỗi giây (mặc định 1000, 1..10000; mỗi trang chờ
   tới lượt rồi mới đọc — traffic thật dùng chung store, review r1 m6).
+- Upgrade **đọc** theo cùng giới hạn đó (`MaxCensusDocumentsPerSecond`; sau `v0.8.1`): trước đây chỉ lượt ghi bị giới hạn, nên lượt
+  xác nhận (không ghi gì) đọc cả collection nhanh hết mức store trả lời. Lượt xác nhận trên N document mất ít nhất
+  N / `MaxCensusDocumentsPerSecond` giây (1 triệu document, mặc định: khoảng 17 phút).
 - Upgrade: mỗi document cũ hơn code hoặc còn entry `splits` một transaction — ghi ở version code, lưu target chưa có document với state
-  split, bỏ entry; không receipt, outbox hay analytics. Tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` document mỗi
+  split, bỏ entry; không receipt, outbox hay analytics. Tối đa `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond` document **ghi** mỗi
   giây (mặc định 100, 1..10000). Một trang giữ Couchbase range scan dừng `PageSize / rate` giây, dừng quá lâu (đo: 330 s) scan hết hạn
   và lượt dừng exit 5 (PCR platform §17); host kiểm lúc khởi động `PageSize / MaxDocumentsPerSecond` và
   `PageSize / MaxCensusDocumentsPerSecond` ≤ 30 s, vượt → một dòng `[deployment] … Fix: …` (review r1 m1). Xung đột với traffic thật đọc lại, tối đa 3 vòng (`conflict`); player đang bị xoá, hoặc không có
@@ -545,7 +666,7 @@ hướng dẫn cho data team: `docs/guides/analytics.md`.
 Key còn lại (mặc định thường đủ): `GameServer:Analytics:QueueCapacity` (10 000), `GameServer:Analytics:DeliveryTimeoutMs`
 (500), `GameServer:Analytics:ResumeTrackerCapacity` (200 000), `GameServer:Analytics:LowDiskBytes` (1 GiB),
 `GameServer:Analytics:ErrorWindowSeconds` (300), `GameServer:Analytics:RetainLocalDays` (không đặt = server không xoá file; đặt = xoá file cũ của mọi instance của game trong thư mục, slice 025; bỏ qua với một Error khi thư mục có marker `.{gameId}.{environmentId}.deployment` của deployment khác).
-Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secret.
+Biến môi trường: `GAMESERVER_ANALYTICS_<KEY>` (tên key viết hoa). Không key nào là secret.
 
 ### 7.2 Checklist deploy
 
@@ -563,7 +684,7 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
   theo chính sách LOG-03. Chỉ volume local/block: lock một-writer không đáng tin trên NFS/SMB. Shipper coi file của ngày UTC
   trước là hoàn chỉnh, có thể tail file hôm nay, phải bỏ qua dòng không parse được. `Directory` mặc định (`analytics`, tương
   đối) nằm **trong filesystem của container** và mất khi container bị thay: mount volume bền rồi trỏ thư mục vào đó lúc deploy,
-  ví dụ `GameServer__Analytics__Directory=/var/lib/gameserver/analytics` + `volumeMounts.mountPath: /var/lib/gameserver/analytics`.
+  ví dụ `GAMESERVER_ANALYTICS_DIRECTORY=/var/lib/gameserver/analytics` + `volumeMounts.mountPath: /var/lib/gameserver/analytics`.
   Flavor mẫu cố ý không đặt đường dẫn tuyệt đối (giống thư mục log `Observability:Logging:Directory`): đường mount thuộc
   manifest deploy.
 - **Instance id**: hai process dùng chung thư mục phải có `Observability:InstanceId` khác nhau (mặc định `HOSTNAME` → tên máy);
@@ -606,6 +727,11 @@ Biến môi trường: `GameServer__Analytics__<Key>`. Không key nào là secre
     AND ANY e IN r.outbox SATISFIES e.kind IN ["analytics", "ledger"] END;
   ```
 
+  Câu `UPDATE` này là cơ chế re-drive cho **mọi** dead letter của outbox, không riêng analytics (framework không có chế độ re-drive
+  riêng): với dead letter của kind khác (consumer của game), đổi danh sách kind trong dòng `ANY … END`, hoặc bỏ dòng đó để re-drive
+  tất cả sau khi đã sửa nguyên nhân. Đặt `outboxDeadLetter = false` đưa receipt trở lại index `ix_receipts_outbox_due` của sweeper
+  (dead letter không nằm trong index đó, mục 5.5).
+
   `ledger`: entry của receipt `v0.7.0` (projection ledger cũ). Dead letter `v0.7.0` chỉ có entry `ledger` (collection `ledger`
   lỗi lúc đó) cũng được re-drive: từ slice 019 consumer tương thích `LegacyLedgerOutboxConsumer` giao chúng thành event
   analytics `ledger` (PCR economy).
@@ -640,7 +766,7 @@ tính, level, outcome feature cho middleware của game): `docs/pcr/platform.md`
 Key khác:
 
 - `GameServer:RequestLog:ExcludedPaths` — mảng path không ghi, ngoài hai health probe (prefix theo segment, không phân biệt hoa
-  thường; tối đa 50 mục, mỗi mục bắt đầu bằng `/`, ≤ 200 ký tự, không `?`). Biến môi trường: `GameServer__RequestLog__ExcludedPaths__0`.
+  thường; tối đa 50 mục, mỗi mục bắt đầu bằng `/`, ≤ 200 ký tự, không `?`). Biến môi trường: `GAMESERVER_REQUESTLOG_EXCLUDEDPATHS_0`.
 - `Observability:Logging:LevelOverrides:GameServer.Requests` — level theo deployment: `Warning` = chỉ 4xx/5xx/abort (request
   thành công và business reject ở HTTP 200 là Information), `Fatal` = coi như tắt.
 - `Observability:Logging:Console:MinimumLevel` (`Information`) và `Observability:Logging:Console:BufferSize` (1 000): console có

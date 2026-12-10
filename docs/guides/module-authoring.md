@@ -126,6 +126,10 @@ public sealed class CardHandler : IQueryHandler<CardQuery, CardResult>
 Luật: tên query chung không gian tên với command (`mything.card` không được trùng command nào); `Reads` 1..8 aggregate đã
 đăng ký; `QueryTarget.Self` (mặc định) chỉ đọc caller (kể cả aggregate server-only), `AnyPlayer` đọc người khác nhưng mọi
 aggregate trong `Reads` phải client-visible (sai → startup fail). Đọc ngoài `Reads` hay đọc người khác với `Self` → `INTERNAL`.
+Một request của query `AnyPlayer` đọc (hoặc hỏi trạng thái) tối đa `maxOtherPlayers` người chơi khác phân biệt — mặc định 20, khai
+trên descriptor tới 100: `new("mything.board", reads: [...], target: QueryTarget.AnyPlayer, maxOtherPlayers: 50)`; vượt → client
+nhận `BAD_REQUEST` (caller và id sai dạng không tính; ngoài 1..100 → startup fail). Lần đọc store hết giờ trả `REQUEST_TIMEOUT`
+(503, retryable): đừng bắt trong handler.
 Người chơi không tồn tại, id sai dạng, đang chờ xoá hay đã purge đều là `Unavailable` (một giá trị, không lộ có tồn tại hay
 không): trả mã của game. **Không bao giờ** trả `SESSION_REPLACED`/`ACCOUNT_DELETED`/`ACCOUNT_SUSPENDED`/`SWITCH_ACCOUNT`
 (SDK xoá phiên hay khoá tài khoản của caller) hay `MAINTENANCE`/`UPDATE_REQUIRED` (sự kiện toàn app), kể cả từ `toDomain`, và không

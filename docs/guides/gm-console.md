@@ -88,11 +88,11 @@ Hai key `Gm:Cors:AllowedOrigins` và `Gm:Console:BaseUrl` **đi cùng nhau**: c�
 | `Local`, `Dev` | `["http://localhost:5173"]` | `http://localhost:5173/` |
 | `Beta`, `Uat`, `Live` | không đặt (chưa có domain console) | không đặt |
 
-Ví dụ một môi trường có console (biến môi trường, `:` thành `__`):
+Ví dụ một môi trường có console (biến môi trường: key viết HOA, `:` thành `_`):
 
 ```text
-Gm__Cors__AllowedOrigins__0=https://gm.beta.example.com
-Gm__Console__BaseUrl=https://gm.beta.example.com/
+GM_CORS_ALLOWEDORIGINS_0=https://gm.beta.example.com
+GM_CONSOLE_BASEURL=https://gm.beta.example.com/
 ```
 
 Dòng lỗi khi khởi động (nguyên văn trong `GmOptionsValidator` / `GmCorsValidation`):

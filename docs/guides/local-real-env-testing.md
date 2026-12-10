@@ -19,7 +19,7 @@ setting Couchbase, quyền RBAC và lệnh `--provision`: `docs/guides/environme
    `gameserver-it` (integration test, mỗi lần chạy tạo scope riêng rồi xoá) và `gameserver-dev` (SampleHost).
 3. Mật khẩu Administrator đặt trong biến môi trường **user** `COUCHBASE_PW` — không ghi vào appsettings hay script
    (OPS-08; ngoài Development/Test host từ chối khởi động nếu secret nằm trong file cấu hình). Flavor `Dev` (launch profile
-   `dev-couchbase`) đọc mật khẩu từ biến môi trường user `Couchbase__Password`.
+   `dev-couchbase`) đọc mật khẩu từ biến môi trường user `COUCHBASE_PASSWORD`.
 4. Schema của `gameserver-dev`: flavor `Dev` tự tạo khi khởi động (Development provision theo mặc định). Muốn tạo trước, hoặc
    bổ sung phần còn thiếu sau khi đổi phiên bản (in từng mục rồi thoát 0/1/2, chạy lại an toàn):
    `dotnet run --project samples/SampleHost --launch-profile dev-couchbase -- --provision`.
@@ -61,11 +61,11 @@ chạy khi không có lần test nào đang chạy (scope của lần chạy đa
 
 - Thư mục analytics (`GameServer:Analytics:Directory`) phải nằm trên SSD: ledger, `dev_command` và payment được ghi xuống đĩa
   (fsync) trước khi command trả lời. Trên HDD mỗi lần fsync tốn 20–300 ms (gate G9 v0.8.0). Repo nằm trên HDD thì đặt
-  `$env:GameServer__Analytics__Directory="$env:TEMP\gameserver-local-analytics"` trước khi chạy script.
+  `$env:GAMESERVER_ANALYTICS_DIRECTORY="$env:TEMP\gameserver-local-analytics"` trước khi chạy script.
 - Mở PowerShell mới sau khi đổi `COUCHBASE_PW` ở scope user (script đọc biến của process trước, rồi mới tới user).
 
 - Mỗi host chạy flavor `Dev` (script đặt `ASPNETCORE_ENVIRONMENT=Dev` rồi khôi phục giá trị cũ khi xong); các biến
-  `GameServer__Store`, `Couchbase__*` và `--urls` của script vẫn ghi đè `appsettings.Dev.json`.
+  `GAMESERVER_STORE`, `COUCHBASE_*` và `--urls` của script vẫn ghi đè `appsettings.Dev.json`.
 - Host chạy từ bản copy trong `%TEMP%\gameserver-local\app` nên vẫn build/test được khi host đang chạy; PID và
   stdout/stderr cũng ở thư mục đó. Log ứng dụng: `samples/SampleHost/logs/sample-{a|b}-yyyyMMdd.log`.
 - `-Otlp http://localhost:4317` gửi trace/metrics tới collector (vd. Jaeger v2 bản Windows, nhận OTLP ở 4317).

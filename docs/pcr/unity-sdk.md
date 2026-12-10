@@ -291,6 +291,18 @@ và config của consumer fixture trong mọi build framework, nên gói và cli
   lưu tới route đã lưu (command đã commit trả `Replayed` với receipt gốc), ném `InvalidOperationException` cho entry không
   resendable hoặc không còn trong store; `DiscardPendingCommand(id)` bỏ một entry (id lạ bị bỏ qua). SDK **không bao giờ** tự gửi
   lại.
+- **Lần gửi lại bị từ chối (FG-067; 022 review r2 C1, BC-5 — có chủ ý):** entry tồn tại vì một lời gọi trước chưa rõ kết quả, nên
+  `ResendPendingAsync` (và `SendCommandAsync` với id còn trong store) bắt đầu với "lời gọi trước có thể đã commit". Câu trả lời của
+  lần gửi lại: (1) **command response HTTP 200 với mã bất kỳ** — kể cả mã từ chối nghiệp vụ của game khai báo HTTP 200 — **xoá**
+  entry như lần gửi đầu (`CommandResult.Committed` false, `EarlierAttemptMayHaveCommitted` true); (2) error envelope có
+  `retry=new_request` **xoá** entry; (3) mọi error envelope khác, kể cả không retryable (`FORBIDDEN`, `BAD_REQUEST`,
+  `UPDATE_REQUIRED`, mã module khai báo HTTP khác 200, …) **giữ** entry. Lý do của (3): phần lớn các mã đó được trả trước khi
+  server tra receipt (xác thực, cổng, đọc body, quyền của actor), nên không chứng minh lời gọi trước chưa commit; envelope không
+  cho SDK biết server đã tra receipt hay chưa, và một lời từ chối sau khi tra receipt vẫn có thể do chính commit của lần thử trước
+  gây ra khi lần đó còn đang chạy. SDK vì vậy không tự xoá. Game quyết định từ state: làm mới state (snapshot/section), rồi
+  `DiscardPendingCommand(id)` — gọi được **bất cứ lúc nào**, không phải chờ `Expired`. Không bỏ entry khi lỗi là mã cổng hoặc mã
+  xác thực (gửi lại sau khi qua cổng / login lại), và với command mà mất kết quả là mất tiền thật (mua IAP) thì chỉ bỏ sau khi
+  state đã cho thấy kết quả.
 - **`PersistentPendingCommandStore(folder)`**: một file `{requestId}.pending` mỗi entry. Container v1: magic `GSPC`, version `1`
   (u16), reserved, độ dài payload (u32), payload (requestId 36 byte = tên file, playerId 1..128, route 1..512,
   `recordedAtServerUtcMs` i64, body 0..1 MiB, các chuỗi có tiền tố độ dài u32), rồi SHA-256 của payload; little-endian. **Luật
@@ -387,6 +399,12 @@ T069 (owner): nếu p95 của ghi trên thiết bị mục tiêu chậm nhất v
 - Với `PURCHASE_PARKED`, `result.Result` (`IapPurchaseResult`) có `parked` (quà được giữ) và `parked_id` (entry trong section
   `iap`), `granted` rỗng; test `tests/GameServer.Client.Tests/CommittedResultClientTests.cs`.
 - `ShouldAcknowledge(GameServerException exception)`: luôn false (lỗi ném không bao giờ chứng minh server đã giữ tiền).
+- `RATE_LIMITED` của route purchase (`Iap:VerifyPerPlayerPerMinute`, PCR iap "Verifier"): trả lời trước khi gọi store, không commit gì
+  (`IsDefinitelyNotCommitted` = true), retryable. SDK gửi lại cùng request id sau `retry_after_ms` khi nó ≤ `MaxRetryAfter` (30 s);
+  server áp dụng giới hạn theo cửa sổ 30 giây nên `retry_after_ms` không vượt 30 000 (chỉ khi game hạ `MaxRetryAfter` thì SDK mới
+  ném `RATE_LIMITED`). Entry pending **không** bị xoá (code retryable không phải câu trả lời
+  cuối), nên game gửi lại sau bằng `ResendPendingAsync`; không acknowledge. Test: `PendingCommandClientTests.An_unknown_outcome_keeps_the_entry`
+  (dòng `RATE_LIMITED`), `IapPurchasesTests.A_thrown_error_is_never_acknowledged`.
 - Hằng `ErrorCodes.PurchaseParked`, `ProductNotConfigured`, `AlreadyGranted` (XML doc: nghĩa commit và luật acknowledge).
   `IsDefinitelyNotCommitted` không đổi (mọi code mới là HTTP 200; `PURCHASE_PARKED` commit).
 - Section `FrameworkSections.Iap` (`IapState`: `parked`, `purchase_counts`) và route `FrameworkRoutes.IapDeliverParked` do WireGen sinh.

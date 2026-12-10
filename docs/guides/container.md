@@ -82,8 +82,8 @@ Một image, một binary, ba chế độ (đối số sau tên image tới th�
 docker run --rm <image>                                  # phục vụ (flavor theo ASPNETCORE_ENVIRONMENT)
 docker run --rm -e ASPNETCORE_ENVIRONMENT=Live <image> --check-config
 docker run --rm -e ASPNETCORE_ENVIRONMENT=Live -v /srv/config-candidate:/mnt/config:ro <image> --check-config /mnt/config
-docker run --rm -e ASPNETCORE_ENVIRONMENT=Live -e Couchbase__ConnectionString=… -e Couchbase__Username=… \
-  -e Couchbase__Password=… <image> --provision
+docker run --rm -e ASPNETCORE_ENVIRONMENT=Live -e COUCHBASE_CONNECTIONSTRING=… -e COUCHBASE_USERNAME=… \
+  -e COUCHBASE_PASSWORD=… <image> --provision
 ```
 
 - Trong `docker build`: stage build đã chạy `--check-config` cho mọi flavor của `CHECK_FLAVORS`; config sai luật thì **không có
@@ -96,22 +96,31 @@ docker run --rm -e ASPNETCORE_ENVIRONMENT=Live -e Couchbase__ConnectionString=�
 ## 4. Biến môi trường theo flavor
 
 Một image chạy mọi môi trường; môi trường = `ASPNETCORE_ENVIRONMENT` lúc chạy (đúng hoa thường: trên Linux
-`appsettings.{Flavor}.json` phân biệt hoa thường). Tên biến = key cấu hình, `:` → `__`. Danh sách đầy đủ theo flavor:
+`appsettings.{Flavor}.json` phân biệt hoa thường). Tên biến = key cấu hình viết HOA, `:` → `_`
+(quy tắc, tên cũ và service links của Kubernetes: `docs/guides/environments-and-local-run.md` §2.1). Danh sách đầy đủ theo flavor:
 `docs/html/03-deploy.html` §3.4; chạy container một lần với flavor đích mà không đặt gì để thấy mọi biến còn thiếu (exit 1, không in
 giá trị).
 
 | Biến | Dev | Beta / Uat (Staging) | Live (Production) |
 | --- | --- | --- | --- |
 | `ASPNETCORE_ENVIRONMENT` | `Dev` | `Beta` / `Uat` | `Live` |
-| `Couchbase__ConnectionString`, `Couchbase__Username`, `Couchbase__Password` | bắt buộc (file `Dev` ghi `couchbase://localhost`) | bắt buộc | bắt buộc, `couchbases://…` |
-| `DataProtection__MasterKey` | khuyến nghị | bắt buộc | bắt buộc |
-| `Gm__Oidc__Authority`, `Gm__Oidc__ClientId`, `Gm__Oidc__ClientSecret` | tuỳ chọn | bắt buộc | bắt buộc |
-| `Identity__GuestPepper`, `Iap__*` | theo `03-deploy.html` §3.4 | bắt buộc | bắt buộc |
-| service account Google (một trong ba): `Iap__Google__ServiceAccountJson` (file key JSON hoặc base64; hoặc alias host khai báo), `Iap__Google__ServiceAccountJsonFile` (đường dẫn file mount từ Secret), cặp `Iap__Google__ServiceAccountEmail` + `Iap__Google__ServiceAccountPrivateKeyPem` | khi dùng verifier thật | bắt buộc, đúng một cách | bắt buộc, đúng một cách |
-| `GameServer__Staging__AllowCheatModule` | — (Dev đã có cheat) | `true` chỉ khi QA cần cheat: **mọi** player gọi được lệnh Dev, mỗi lệnh ghi record `dev_command`; test auth và staff seed vẫn tắt | **không đặt** (`true` → exit 1) |
-| `GameServer__Hosting__ForwardedHeaders__Enabled` + `__KnownNetworks__0` / `__KnownProxies__0` | bắt buộc sau proxy | bắt buộc | bắt buộc |
-| `Observability__InstanceId` | khi nhiều instance dùng chung volume (mục 5) | như Dev | như Dev |
-| `Observability__Logging__Directory`, `GameServer__Analytics__Directory` | image đặt `/var/lib/gameserver/logs`, `/var/lib/gameserver/analytics` | như Dev | như Dev |
+| `COUCHBASE_CONNECTIONSTRING`, `COUCHBASE_USERNAME`, `COUCHBASE_PASSWORD` | bắt buộc (file `Dev` ghi `couchbase://localhost`) | bắt buộc | bắt buộc, `couchbases://…` |
+| `DATAPROTECTION_MASTERKEY` | khuyến nghị | bắt buộc | bắt buộc |
+| `GM_OIDC_AUTHORITY`, `GM_OIDC_CLIENTID`, `GM_OIDC_CLIENTSECRET` | tuỳ chọn | bắt buộc | bắt buộc |
+| `IDENTITY_GUESTPEPPER`, `IAP_*` | theo `03-deploy.html` §3.4 | bắt buộc | bắt buộc |
+| service account Google (một trong ba): `IAP_GOOGLE_SERVICEACCOUNTJSON` (file key JSON hoặc base64; hoặc alias host khai báo), `IAP_GOOGLE_SERVICEACCOUNTJSONFILE` (đường dẫn file mount từ Secret), cặp `IAP_GOOGLE_SERVICEACCOUNTEMAIL` + `IAP_GOOGLE_SERVICEACCOUNTPRIVATEKEYPEM` | khi dùng verifier thật | bắt buộc, đúng một cách | bắt buộc, đúng một cách |
+| `GAMESERVER_STAGING_ALLOWCHEATMODULE` | — (Dev đã có cheat) | `true` chỉ khi QA cần cheat: **mọi** player gọi được lệnh Dev, mỗi lệnh ghi record `dev_command`; test auth và staff seed vẫn tắt | **không đặt** (`true` → exit 1) |
+| `GAMESERVER_HOSTING_FORWARDEDHEADERS_ENABLED` + `GAMESERVER_HOSTING_FORWARDEDHEADERS_KNOWNNETWORKS_0` / `GAMESERVER_HOSTING_FORWARDEDHEADERS_KNOWNPROXIES_0` | bắt buộc sau proxy | bắt buộc | bắt buộc |
+| `OBSERVABILITY_INSTANCEID` | khi nhiều instance dùng chung volume (mục 5) | như Dev | như Dev |
+| `OBSERVABILITY_LOGGING_DIRECTORY`, `GAMESERVER_ANALYTICS_DIRECTORY` | image đặt `/var/lib/gameserver/logs`, `/var/lib/gameserver/analytics` | như Dev | như Dev |
+
+**Image mới ghi đè tên cũ của hai biến thư mục.** Image build từ template hiện tại đặt sẵn `OBSERVABILITY_LOGGING_DIRECTORY` và
+`GAMESERVER_ANALYTICS_DIRECTORY` (template trước đặt tên cũ, hai dấu gạch dưới, của `Observability:Logging:Directory` và
+`GameServer:Analytics:Directory`).
+Manifest còn đặt một trong hai **tên cũ** thì giá trị đó **bị bỏ qua**: tên mới trong image thắng, host ghi log / analytics vào thư
+mục của image cho tới khi manifest đổi sang tên mới. Host báo lúc khởi động
+(`… is IGNORED: OBSERVABILITY_LOGGING_DIRECTORY is set too and wins, and the two variables hold different values`); đổi tên hai
+biến này trong manifest cùng lúc với việc build lại image.
 
 Secret chỉ qua secret store của DevOps (Kubernetes Secret, `--env-file` ngoài repo), không bao giờ trong file, manifest commit hay
 log. Ngoài Development/Test, secret nằm trong file appsettings → exit 1 (OPS-08).
@@ -122,7 +131,7 @@ log. Ngoài Development/Test, secret nằm trong file appsettings → exit 1 (OP
   của analytics không tin được), ghi được bởi UID 1654 (`securityContext.fsGroup: 1654` hoặc `chown 1654`). Không mount thì
   dữ liệu nằm trong filesystem của container và mất khi container bị thay.
 - Mỗi instance một bộ file theo `Observability:InstanceId` (mặc định `HOSTNAME`). Kubernetes: dùng **StatefulSet** (tên pod ổn
-  định, volume theo pod) hoặc đặt `Observability__InstanceId` ổn định cho mỗi volume; hai process trùng instance id trên một thư mục
+  định, volume theo pod) hoặc đặt `OBSERVABILITY_INSTANCEID` ổn định cho mỗi volume; hai process trùng instance id trên một thư mục
   → process thứ hai exit 1.
 - Shipper (Vector, Fluent Bit, Filebeat) đọc từ volume, trễ ≤ 60 s (LOG-03). Dung lượng và retention: `03-deploy.html` §8.
 - Key ring Data Protection nằm trong Couchbase: không cần volume cho nó.

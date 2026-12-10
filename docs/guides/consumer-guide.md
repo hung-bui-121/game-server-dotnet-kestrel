@@ -577,6 +577,16 @@ The Unity SDK never moves a section back (`Set` stores a snapshot copy only when
 command's update and a skewed snapshot end at the newest revisions in either order; do not derive one section from another of
 the same snapshot.
 
+**Receipts read right after a command (after `v0.8.1`).** A command whose receipt has **no** outbox entries may be answered
+before its receipt is finished (the relay fields removed and the expiry set): `GameServer:Outbox:FinishQueueCapacity`, unset =
+2048 on Couchbase and 0 (finish before answering) on the in-memory and file stores. `TestHost` and `LocalFlavorFactory` run on the
+local stores, so their tests see the finished receipt as before. A game's own test host **on Couchbase** that reads the receipt
+document right after the response finds it still pending (`outboxPending: true`, no expiry) for a moment: set
+`GameServer:Outbox:FinishQueueCapacity` to `0` in that host's settings, or wait for
+`host.Services.GetRequiredService<ReceiptFinisher>().FlushAsync(cancellationToken)` (`GameServer.Platform.Outbox`) before
+asserting. A receipt **with** entries is relayed before the answer on every store, so projections and analytics records of the
+command are asserted as before. Replay and the receipt lookup route do not depend on the finish.
+
 ### 5.4 The request outcome in tests
 
 The fixture's middleware (section 4) counts `HttpContext.RequestOutcome().ResultCode` per code; its smoke test reads the
@@ -2267,7 +2277,7 @@ serves `dist/` on `http://localhost:5173` with the reference headers and that fi
 | `Gm:Cookies:SameSite` | unset (`Lax`) | unset |
 
 Both console keys go together (one without the other fails startup). As environment variables:
-`Gm__Cors__AllowedOrigins__0`, `Gm__Console__BaseUrl`. SSO then returns to the console
+`GM_CORS_ALLOWEDORIGINS_0`, `GM_CONSOLE_BASEURL`. SSO then returns to the console
 (`BaseUrl#/login?error=sso_denied` on a denial); the identity provider's redirect URI stays
 `https://<GM API host>/gm/v1/auth/sso/callback`. Behind a TLS-terminating proxy, `GameServer:Hosting:ForwardedHeaders` must be
 enabled (the CSRF route needs HTTPS outside Development). The game's Local flavor may use the framework's local values
@@ -2352,12 +2362,21 @@ routes.MapPlayerQuery<StringValue, CardTitleQuery, CardTitleResult>(
 | `Reads`: 1..8 distinct registered aggregate ids | `… reads {n} aggregates …` / `… reads unknown aggregate 'id' …` |
 | profile Player only (GM reads use the GM API) | `… uses profile {P} …` |
 | `QueryTarget.AnyPlayer`: every aggregate in `Reads` is client-visible | `… may read any player but declares server-only aggregate 'id' …` |
+| `QueryTarget.AnyPlayer`: `maxOtherPlayers` is 1..100 (default 20; after `v0.8.1`) | `… may read {n} other players per request. Fix: set maxOtherPlayers on the QueryDescriptor to 1..100.` |
 | a query route maps a registered query with the same operation, a command route a command | `[endpoint …] runs command 'x' but route … declares query 'x' …` and the reverse |
 | handler constructor reaches no store, reader, writer, runner, store initializer, raw store access or `IServiceProvider`, also through `IEnumerable<T>`, `Lazy<T>`, `Func<T>` or an array (review r1 M2, r2 m2) | `… handler H takes IKeyValueStore 'store': a query reads only through IQueryContext …` |
 | hidden members of an aggregate an `AnyPlayer` query reads can come back as defaults (review r1 M1) | `[aggregate id] hidden member 'X' is required, and query 'op' reads the aggregate of other players …` |
 
 `QueryTarget.Self` (the default) reads the caller only, server-only aggregates included. `AnyPlayer` reads anyone, client-visible
 aggregates only.
+
+**The other-player limit (after `v0.8.1`).** One request of an `AnyPlayer` query reads, or asks the status of, at most
+`maxOtherPlayers` distinct other players (`QueryDescriptor.DefaultMaxOtherPlayers` = 20). The request that asks for one more is
+answered `BAD_REQUEST` before that player is looked up, with one Warning line naming the query and the limit. The caller, malformed
+ids and a player asked for twice are not counted. A query that shows a list (a leaderboard page, a friends list) declares its page
+size: `new QueryDescriptor(Operation, reads: […], target: QueryTarget.AnyPlayer, maxOtherPlayers: 50)`
+(`QueryDescriptor.MaxOtherPlayersLimit` = 100; split larger lists into several requests). Each other player costs a status lookup
+and one read per aggregate, in the request's time budget. `QueryContextDouble` applies the same limit.
 
 ### 16.3 What the handler sees (run time)
 
@@ -2378,6 +2397,10 @@ aggregates only.
 - Reading an aggregate not in `Reads`, or another player from a `Self` query, is a module bug: the client gets `INTERNAL`.
 - A broken stored aggregate throws the typed read failure (`AGGREGATE_UNREADABLE` / `AGGREGATE_VERSION_AHEAD`, `details.aggregate`);
   catch `GameServerException` with that code to answer your own code, or let it through.
+- A read the store did not answer in time (a Couchbase timeout or temporary failure, `TransientStoreException`) answers the
+  retryable 503 `REQUEST_TIMEOUT` with `retry_after_ms` 1000 and one Warning (after `v0.8.1`; before: `INTERNAL`). Do not catch it
+  in the handler. The same holds for snapshot, section and login reads; a command's commit keeps `COMMIT_UNKNOWN_RETRY`. In a
+  `TestHost`, `host.Store.Faults.TransientReads = true` makes every read fail that way until it is set back.
 - **Never answer `SESSION_REPLACED`, `ACCOUNT_DELETED`, `ACCOUNT_SUSPENDED`, `SWITCH_ACCOUNT`, `MAINTENANCE` or `UPDATE_REQUIRED`**,
   from the handler or from the request mapping (`toDomain`): the SDK acts on them for the whole client (ends the session, blocks the
   account, raises the maintenance or update event). The framework turns them into `INTERNAL` with one Error log line. A rejection with
@@ -2455,6 +2478,7 @@ answer (`OK`, `PURCHASE_PARKED`) and for `ALREADY_GRANTED`, false for every reje
 | `ALREADY_GRANTED` | acknowledge / finish (the claim was kept earlier). `IapPurchases.GrantedTo(result)`: `this_player` = a restore or store re-delivery of this player (nothing to show); `other_player` = another account holds it (show the support path); null = unknown |
 | `INVALID_RECEIPT`, `PRODUCT_NOT_CONFIGURED`, `QUANTITY_LIMIT_EXCEEDED` (parked list full, or grants that could never fit), `PURCHASE_ACCOUNT_MISMATCH`, any rejection of a self-granting resolver (17.6) | do **not** acknowledge; the store presents the purchase again (or refunds it) |
 | thrown `STORE_UNAVAILABLE` or an unknown outcome (`NETWORK_ERROR`, `COMMIT_UNKNOWN_RETRY`, …) | do **not** acknowledge; resend the pending command with the same request id (section 13.5) |
+| thrown `RATE_LIMITED` (429): the player started more Google receipt verifications than `Iap:VerifyPerPlayerPerMinute` allows on that instance (default 30 a minute, enforced as 15 per 30-second window; Apple purchases are verified locally and never limited); answered before the store is called, nothing committed | do **not** acknowledge; the pending entry stays: resend it with the same request id after `retry_after_ms` (at most 30 000, so the SDK waits and retries by itself with the default `MaxRetryAfter` of 30 s). A restore of many Google purchases should send them one after another, not all at once |
 
 A parked purchase is never delivered automatically. Keep UX rules that avoid parking (for example hide "Remove Ads" once owned); a
 second Remove Ads bought with a new token parks and becomes a support case (refund in the store console, then GM
@@ -2465,7 +2489,14 @@ second Remove Ads bought with a new token parks and becomes a support case (refu
 Resolve `IStoreReceiptVerifiers` (registered by `IapModule`; fakes only in Development/Test, real Google/Apple verifiers elsewhere,
 also in Staging with `GameServer:Staging:AllowCheatModule`) and call `IapVerification.VerifyAsync` in the `toDomainAsync` of
 `MapPlayerCommand`, never in a handler: the helper answers `BAD_REQUEST` and `STORE_UNAVAILABLE` (503, `retry_after_ms` 2000) exactly
-like the framework's purchase route, and both mean "nothing committed" only because the runner has not started. The rule itself is
+like the framework's purchase route, and both mean "nothing committed" only because the runner has not started. The per-player
+limit `Iap:VerifyPerPlayerPerMinute` is enforced inside the helper, for the player of the request: your route shares one budget
+per player with the framework's purchase route and **can answer 429 `RATE_LIMITED`** (`retry_after_ms` 1 000..30 000, before the
+store is called, nothing committed) where the real verifiers serve, with no code on your side. Handle it as in the table of 17.1:
+resend the same request id after the delay. A request id that already committed is replayed before `toDomainAsync` and is not
+counted. Not counted: a call outside a player's request, and a route that passes an `IStoreReceiptVerifiers` you built yourself
+in place of the module's. Your own test `IStoreReceiptVerifier` that does not override `CallsStore` has the default `true` and
+is rate limited: override it to `false` in test fakes (or raise the key in the test host). The fake/real rule itself is
 public: `iapOptions.UsesFakeVerifier(gameServerOptions)` (`UseFakeVerifier ?? IapOptions.AllowsFakeVerifier(gameServerOptions)`), so
 a host check needs no copy of it. `FakeStoreReceiptVerifier` can no longer be constructed outside the framework. PCR iap "Verifier"
 has the recipe.
@@ -2476,7 +2507,10 @@ Set it exactly one way: the key file Google Cloud issues (its JSON text or base6
 that file (a mounted secret) in `Iap:Google:ServiceAccountJsonFile`, or the old pair `Iap:Google:ServiceAccountEmail` +
 `Iap:Google:ServiceAccountPrivateKeyPem`. A deployment that already uses another variable name declares it in code:
 `builder.AddModule(new IapModule(o => o.GoogleServiceAccountJsonKeys("IAP_GOOGLE_SERVICEACCOUNTJSONBASE64")))`; a root key with
-single underscores is its own environment variable. The startup lines then name that variable first. Two ways set at once fail the
+single underscores is its own environment variable, and `AddModule` excludes every alias from the framework's mapping of
+upper-case variables to hierarchical keys (an alias never also sets the `Iap:Google:*` key its name spells; a root key the host
+reads on its own needs `gameServer.ExcludeFromEnvironmentVariableMapping("MY_KEY")`, environments guide §2.1). The startup lines
+then name that variable first. Two ways set at once fail the
 start with one line naming the keys; a broken value gives one line with the key (and path) and the reason, never the value. The JSON
 key and every alias get the OPS-08 check outside Development/Test (not in an `appsettings*.json`). `token_uri` in the file is
 ignored: `Iap:Google:TokenUri` stays the only source. A host workaround that decoded the key file and fed the pair (zh-pvp
@@ -2514,7 +2548,7 @@ This example is compiled and run as written in `tests/SampleGame.Tests/IapGrantR
 (`GuideStageGrantResolver`); `StageGrantResolver.cs` next to it is the same rule with a test probe, used over HTTP. The resolver is created
 from DI for every attempt, reads `wallet`, `inventory`, `iap` and the declared aggregates (read-only: no write, claim or outbox),
 runs after the claim (never for `ALREADY_GRANTED` or a replay), and its grants are granted or parked like catalog grants. Return null
-for the catalog grants; an empty list, more than `IapGrantRequest.MaxGrants` (32) grants, an unknown resource, a quantity below 1, or
+for the catalog grants; an empty list, more than `IapGrantRequest.MaxGrants` (32) grants, an unknown or retired resource, a resource with `"ledger": false` (paid goods keep their ledger record), a quantity below 1, or
 quantities of one resource adding up to more than its `maxQuantity` (such a purchase could never be delivered) fails the purchase with `INTERNAL`
 and commits nothing. `PurchaseCount` counts purchases from slice 023 on: players who bought before the upgrade get a first-time bonus
 once more. Test it with `CommandContextDouble.Create("iap.purchase", …, new IapModule(o => o.UseGrantResolver<T>(…)))` and `Seed`
@@ -2776,8 +2810,10 @@ the now hidden grant when its request is replayed, for up to `GameServer:Command
 `clientVisible: false` hides the balance; the resource row itself ships with GetConfig when `resources.json` is in the manifest's
 `clientVisible` list.
 
-Paid goods keep their ledger: an `iap.json` grant of a `"ledger": false` resource stops the host. A self-granting IAP resolver is game
-code the rule cannot read: grant only ledgered resources for what a player pays.
+Paid goods keep their ledger: an `iap.json` grant of a `"ledger": false` resource stops the host. A resolver is game code the rule
+cannot read, so the purchase itself is checked: a grant resolver (17.4) that returns such a resource, or a self-granting resolver
+(17.6) that reports one in its granted lines, answers `INTERNAL` with nothing committed (the claim stays free). Grant only ledgered
+resources for what a player pays; a `"ledger": false` counter the self-granting resolver adds to without reporting it is not checked.
 
 ### 19.2 Reading a balance
 
@@ -2898,7 +2934,8 @@ with `SplitFrom`. Contract: PCR platform §6 (rules, metrics, removal rule) and 
    `census progress: 1200 documents; schemaVersion 1=40, 2=1160; carrying none; unreadable 0`. Rewrite the rest without waiting
    for players: `<host> --upgrade-aggregates progress` (rate `GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond`, default
    100/s; safe next to live traffic; skips players being purged). The census is paced too (`MaxCensusDocumentsPerSecond`, default
-   1000/s). A page may keep the store's key scan paused `PageSize / rate` seconds; the host refuses to start when that passes 30 s for
+   1000/s), and after `v0.8.1` the upgrade's reads follow that same rate, so a pass that writes nothing no longer reads the
+   collection at full speed. A page may keep the store's key scan paused `PageSize / rate` seconds; the host refuses to start when that passes 30 s for
    either rate. Both run as separate processes on the deployment's flavor and configuration, like `--provision`
    (docs/guides/environments-and-local-run.md §6.2), and stop cleanly on Ctrl+C or SIGTERM (a Kubernetes Job).
 5. Remove the upgrader from version v only when a census shows no document at v. **When the count is final**: the scan reads what
@@ -3063,7 +3100,9 @@ account on the player's confirmation. Nothing is merged. Contract: PCR identity 
    - **USE LOCAL** (keep this device's progress): `TakeOverLinkAsync(conflict.ConflictTicket)` moves the Google account to this player in one
      transaction. The other account loses it, all its sessions end, and with the default policy it is put on the deletion path
      (`Identity:LinkTakeOver:FormerHolder` = `RequestDeletion`, purged after `Identity:Deletion:GraceDays`; `Keep` only takes the
-     identity and the sessions).
+     identity and the sessions — unless the identity was the other account's last one: nobody could log in to it again, so it gets
+     the deletion request all the same and `former_holder_purge_after_utc_ms` is set; an account whose profile did not list the
+     identity is kept as it is).
    - **USE CLOUD** (continue the other account): log in with a **new** Google code and `switchAccount: true`
      (`LoginWithProviderAsync(code, switchAccount: true)`); this device's guest account stays as it is.
 4. Codes of steps 2 and 3, all business codes (HTTP 200) with nothing written: `LINK_NOT_CONFLICTED` (details `state`: `changed` —
@@ -3071,6 +3110,13 @@ account on the player's confirmation. Nothing is merged. Contract: PCR identity 
    again; `self` — it is already this player's), `LINK_HOLDER_SUSPENDED` (the other account is banned), `LINK_HOLDER_PURGING` (the
    other account is being erased; the identity becomes free when the purge ends). The take-over also answers
    `PROVIDER_ALREADY_LINKED` and, when this player asked for its own deletion, `ACCOUNT_DELETED`.
+   The claim is checked before the expiry in both calls: `unlinked` and `self` are answered for an expired ticket too.
+   An identity whose first login never created its account (the login failed after reserving the identity) has nothing behind it:
+   the summary answers OK over default states (your `ILinkConflictSummaryProvider` sees every aggregate as new) and the take-over
+   moves it with `former_holder_purge_after_utc_ms` = 0, one `identity_link` record (`receiver`) and no `ILinkTakeOverRule` call (a
+   rule needs the other account's profile). A first login with that identity that races the take-over ends on one account either
+   way: when the take-over commits first, that login answers `ACCOUNT_DELETED` once and the next login enters this player; when the
+   login commits first, the other account exists and the take-over answers `LINK_NOT_CONFLICTED` (`changed`).
    Recovery for `changed`: from the take-over, read the summary again with the same ticket (it shows the new state and re-binds the
    ticket to it; a login of the other account is not a veto, only a guard against acting on what the player did not see); from the
    summary, link again with a new code. The ticket's expiry is never extended, so `expired` always means "link again".
@@ -3195,6 +3241,24 @@ checked by guards (ban, deletion) nor leased: check its state in the handler. `G
 **unfiltered** (hidden members and values a client state filter removes included): never return it, or part of it, to the actor in the
 result, nor put it in the actor's analytics or outbox; to show the actor something of it, filter it the way `OtherPlayerStates` (another
 player's query) does (review r1 m5).
+
+**No ordering guarantee between two players.** The runner stages the actor's writes first, then the counterparty's. Two commands
+that run at the same moment in opposite directions (A changes B while B changes A) therefore stage the two players' documents in
+opposite order: on Couchbase each attempt finds the other's staged write, rolls back and retries with backoff, so they retry each
+other, and one or both may answer `CONCURRENT_UPDATE` (retryable; nothing committed for that attempt). It is not a deadlock: an
+attempt never waits past the transaction's expiry. The framework does not order the writes by player id. The only counterparty
+command of the framework is `identity.take_over_link`, where both directions at once need two players each holding the identity the
+other is linking. If your own counterparty command can legitimately run in both directions between the same two players (a trade, a
+gift exchange), expect `CONCURRENT_UPDATE` under contention and let the client retry with the same request id. Not measured on a
+cluster.
+
+**A missing counterparty document is re-read only by a command that moves a claim.** A commit that calls `ReassignClaimAsync`
+re-reads the counterparty documents its first read found missing and re-runs the command when one exists now, so its decision
+on "the counterparty has no such document" is serialized with a writer that creates the document and writes the same claim
+marker in one transaction (the limitation documented on `ICommandContext.ReassignClaimAsync`). Your own
+counterparty command that decides on a missing counterparty document (`GetCounterparty` returned null) and moves no claim is
+**not** serialized with whoever creates that document: both can commit. If that decision matters, anchor it on a claim marker
+both writers write, or make the document exist before the command can run.
 
 ### 21.6 Default display name
 
