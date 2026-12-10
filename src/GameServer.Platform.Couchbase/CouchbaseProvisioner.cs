@@ -54,6 +54,14 @@ public sealed class CouchbaseProvisioner(
 
     private static readonly TimeSpan VisibilityPollInterval = TimeSpan.FromMilliseconds(200);
 
+    /// <summary>
+    /// Timeout of one attempt of the catalog read (<see cref="ReadIndexStatesAsync"/>), not the query timeout of GM pages
+    /// (<c>QueryTimeoutMs</c>, 20 s), which a busy index service exceeded. Three times that, so a retry is not the same short wait
+    /// again; all attempts with their backoff (about 8.5 min) still fit the default <c>Couchbase:ProvisioningTimeoutSeconds</c>, and
+    /// an attempt never gets more than what is left of that limit.
+    /// </summary>
+    private static readonly TimeSpan CatalogReadTimeout = TimeSpan.FromSeconds(60);
+
     /// <summary><c>txn_meta</c> first (DAT-07: transactions need it before any other write), then the others in ordinal order.</summary>
     public IReadOnlyList<string> RequiredCollections() => Schema.Collections();
 
@@ -120,7 +128,11 @@ public sealed class CouchbaseProvisioner(
             () => WaitUntilVisibleAsync(c, cancellationToken),
             cancellationToken)));
 
-        var catalog = await StepAsync("index", $"catalog of {scopeName}", () => ReadIndexStatesAsync(cluster, cancellationToken), cancellationToken);
+        var catalog = await StepAsync(
+            "index",
+            $"catalog of {scopeName}",
+            () => ReadIndexStatesAsync(cluster, TimeSpan.FromSeconds(connection.Options.ProvisioningTimeoutSeconds), cancellationToken),
+            cancellationToken);
         foreach (var index in IndexDefinitions())
         {
             var name = $"{index.Name} on {index.Collection}";
@@ -254,7 +266,8 @@ public sealed class CouchbaseProvisioner(
     /// <summary>
     /// Polls the catalog every 2 s until the index is online (D14: state, not a percentage). A failed build (state <c>error</c>)
     /// fails at once; any other state (pending, building) is waited for, bounded by <c>Couchbase:ProvisioningTimeoutSeconds</c>
-    /// like <see cref="WaitUntilVisibleAsync"/> (the startup path has no outer timeout).
+    /// like <see cref="WaitUntilVisibleAsync"/> (the startup path has no outer timeout). Each catalog read gets what is left of
+    /// that limit, so its retries do not extend the wait.
     /// </summary>
     private async Task WaitUntilOnlineAsync(ICluster cluster, IndexDefinition index, string? state, CancellationToken cancellationToken)
     {
@@ -263,7 +276,7 @@ public sealed class CouchbaseProvisioner(
         var watch = Stopwatch.StartNew();
         while (true)
         {
-            state ??= (await ReadIndexStatesAsync(cluster, cancellationToken)).GetValueOrDefault((index.Collection, index.Name));
+            state ??= (await ReadIndexStatesAsync(cluster, limit - watch.Elapsed, cancellationToken)).GetValueOrDefault((index.Collection, index.Name));
             switch (state)
             {
                 case OnlineState:
@@ -297,23 +310,39 @@ public sealed class CouchbaseProvisioner(
         }
     }
 
-    private async Task<Dictionary<(string Collection, string Name), string>> ReadIndexStatesAsync(ICluster cluster, CancellationToken cancellationToken)
-    {
-        var result = await cluster.QueryAsync<IndexRow>(
-            "SELECT keyspace_id AS `collection`, name, state FROM system:indexes WHERE bucket_id = $bucket AND scope_id = $scope",
-            new QueryOptions()
-                .Parameter("bucket", connection.BucketName)
-                .Parameter("scope", connection.ScopeName)
-                .Readonly(true) // idempotent: the SDK retries it on transient query-service errors
-                .CancellationToken(cancellationToken));
-        var states = new Dictionary<(string, string), string>();
-        await foreach (var row in result.Rows.WithCancellation(cancellationToken))
-        {
-            states[(row.Collection, row.Name)] = row.State;
-        }
+    /// <summary>
+    /// Reads the index states of the scope from <c>system:indexes</c> within <paramref name="budget"/> (what the caller has left of
+    /// <c>Couchbase:ProvisioningTimeoutSeconds</c>). A busy query or index service answers this read late, so a timeout is retried
+    /// (<see cref="CouchbaseManagementRetry.RunReadAsync"/>) instead of failing a run in which nothing is wrong; the read changes
+    /// nothing, so repeating it is safe. An identity without the Query System Catalog role gets an empty answer, not an error.
+    /// </summary>
+    private Task<Dictionary<(string Collection, string Name), string>> ReadIndexStatesAsync(
+        ICluster cluster,
+        TimeSpan budget,
+        CancellationToken cancellationToken) =>
+        CouchbaseManagementRetry.RunReadAsync(
+            async timeout =>
+            {
+                var result = await cluster.QueryAsync<IndexRow>(
+                    "SELECT keyspace_id AS `collection`, name, state FROM system:indexes WHERE bucket_id = $bucket AND scope_id = $scope",
+                    new QueryOptions()
+                        .Parameter("bucket", connection.BucketName)
+                        .Parameter("scope", connection.ScopeName)
+                        .Readonly(true) // idempotent: the SDK retries it on transient query-service errors, within the timeout
+                        .Timeout(timeout)
+                        .CancellationToken(cancellationToken));
+                var states = new Dictionary<(string Collection, string Name), string>();
+                await foreach (var row in result.Rows.WithCancellation(cancellationToken))
+                {
+                    states[(row.Collection, row.Name)] = row.State;
+                }
 
-        return states;
-    }
+                return states;
+            },
+            budget,
+            CatalogReadTimeout,
+            logger,
+            cancellationToken);
 
     private async Task<IReadOnlyList<string>> FindMissingCollectionsAsync(CancellationToken cancellationToken)
     {
