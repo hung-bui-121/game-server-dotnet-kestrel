@@ -4,6 +4,7 @@ using GameServer.Platform.Aggregates;
 using GameServer.Platform.Registry;
 using GameServer.Time;
 using Google.Protobuf;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace GameServer.Modules.Identity;
@@ -179,12 +180,54 @@ internal sealed class LinkConflictReader(
     }
 }
 
-/// <summary>Startup line for an unknown aggregate id in <see cref="ILinkConflictSummaryProvider.Reads"/> (slice 028 FR-033).</summary>
-internal sealed class LinkConflictSummaryReadsCheck(ModuleRegistry registry, IEnumerable<ILinkConflictSummaryProvider> providers) : IStartupCheck
+/// <summary>
+/// Startup line for an unknown aggregate id in <see cref="ILinkConflictSummaryProvider.Reads"/> (slice 028 FR-033). The providers are
+/// created inside <see cref="Check"/>, never with the check: when the game config did not load or loaded with errors they are not
+/// created at all (a catalog one takes may not be built, and the config line is already in the report; same defect class as FG-065)
+/// and one warning says so. Provision mode does not load the config: the providers are checked there only when all of them can be
+/// created without it; when one needs the config or a catalog, one warning says so and none is checked.
+/// </summary>
+internal sealed class LinkConflictSummaryReadsCheck(IServiceProvider services) : IStartupCheck
 {
+    /// <summary>The platform's marker of "unavailable because the config or a catalog was not loaded" (<c>Unavailable.DataKey</c>, internal there).</summary>
+    private const string UnavailableDataKey = "GameServer.Unavailable";
+
+    private const string NotRun = "[module identity] link conflict summary provider: the Reads startup check did not run";
+
     public void Check(StartupCheckResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
+        var status = services.GetRequiredService<GameConfigStatus>();
+        var provision = status.State == GameConfigState.NotLoaded;
+        if (!provision && !status.DeclarationsPassed)
+        {
+            // No provider registered: nothing was skipped, so no line.
+            if (services.GetRequiredService<IServiceProviderIsService>().IsService(typeof(ILinkConflictSummaryProvider)))
+            {
+                result.Warnings.Add(
+                    $"{NotRun}: the game config did not load or has errors (reported above), so a catalog a provider takes may not be built. " +
+                    "Fix: correct the config lines above; the check runs on the next start (FG-065).");
+            }
+
+            return;
+        }
+
+        ILinkConflictSummaryProvider[] providers;
+        try
+        {
+            providers = [.. services.GetServices<ILinkConflictSummaryProvider>()];
+        }
+        catch (GameServerStartupException ex) when (provision && IsUnavailable(ex))
+        {
+            // Only a provider taking a declared catalog or the config (the platform marks those). Any other startup exception (a bad
+            // setting of the provider, say) is a real fault and fails the run, as in serve mode.
+            result.Warnings.Add(
+                $"{NotRun} in provision mode: a provider could not be created: {string.Join(' ', ex.Violations)} " +
+                "Fix: none in provision mode; the check runs when the host starts (FG-065).");
+            return;
+        }
+
+        var registry = services.GetRequiredService<ModuleRegistry>();
         foreach (var provider in providers)
         {
             foreach (var id in provider.Reads ?? [])
@@ -197,5 +240,18 @@ internal sealed class LinkConflictSummaryReadsCheck(ModuleRegistry registry, IEn
                 }
             }
         }
+    }
+
+    private static bool IsUnavailable(Exception? exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current.Data[UnavailableDataKey] is string)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

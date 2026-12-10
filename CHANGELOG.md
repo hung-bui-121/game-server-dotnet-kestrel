@@ -262,6 +262,26 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
   warning says `the per-product startup check did not run: the game config has errors (reported above) … (FG-065)`. The product
   lines (and the line of a resolver whose constructor throws for its own reasons) come on the start after the config is corrected;
   the host stops in both cases. A test that pins the second line must drop it.
+- **Couchbase: provisioning no longer fails when the index catalog answers late.** With the query or index service busy (seen
+  with many scopes provisioned at once on a one-node cluster), the read of `system:indexes` ran into the 20 s query timeout and
+  the run stopped with `provision: FAILED index catalog of g_<id>: UnambiguousTimeoutException: The request has timed out.`
+  (startup provisioning: the host did not start), although `CREATE INDEX` in the same run waits up to
+  `Couchbase:ProvisioningTimeoutSeconds`. The read now has 60 s per attempt and is read again after a timeout or another passing
+  failure (up to 8 attempts, backoff 0.5 s doubling to 5 s, one Warning each), in the first catalog read and in the wait for an
+  index to be `online`; in total within `Couchbase:ProvisioningTimeoutSeconds` (plus at most one attempt of 1 s). Wrong
+  credentials, a statement error and Ctrl+C still stop at once. A query service that accepts the request and never answers now
+  fails the run after about 8 minutes instead of 20 s.
+- **A config error no longer gets a second startup line from the identity module's link conflict summary check** (same defect
+  class as FG-065). The check of `ILinkConflictSummaryProvider.Reads` took the providers in its constructor, so a provider that
+  takes a declared catalog which was not built added `[LinkConflictSummaryReadsCheck] the startup check did not run: catalog X was
+  not built … Fix: take GameConfigStatus …`, a fix the game cannot apply. The check now creates the providers itself and does not
+  create them when the game config did not load or has errors: the report has the config lines only, and one warning says
+  `[module identity] link conflict summary provider: the Reads startup check did not run: … (FG-065)` (no warning without a
+  registered provider). The `reads unknown aggregate` lines come on the start after the config is corrected. In provision mode
+  the providers are checked only when all of them can be created without the config; when one needs a catalog, one warning with
+  `Fix: none in provision mode` and none is checked until the host starts. A provider whose
+  constructor throws for its own reasons is now `[LinkConflictSummaryReadsCheck] the startup check failed: …` (was `could not be
+  created`).
 
 ## [0.8.1] — 2026-12-06
 

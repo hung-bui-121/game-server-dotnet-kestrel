@@ -310,7 +310,10 @@ liệu; không gửi lại credential ở bước take-over. Hướng dẫn cho 
   (`services.AddSingleton<ILinkConflictSummaryProvider, T>()`). `LinkConflictHolder.Get<TState>(id)` trên các `Reads` đọc một lần
   bundle: aggregate client-visible đi qua `OtherPlayerStates` (bỏ member hidden + bộ lọc client-state 027, như query của player khác
   thấy); aggregate server-only được trao nguyên vẹn (game khai id = opt-in rõ ràng); thiếu document → state mặc định; id không khai →
-  `InvalidOperationException`. Id lạ trong `Reads` → khởi động lỗi một dòng `reads unknown aggregate '{id}'`. Provider ném lỗi hoặc
+  `InvalidOperationException`. Id lạ trong `Reads` → khởi động lỗi một dòng `reads unknown aggregate '{id}'`; check này tự tạo
+  provider và **không tạo** khi game config không load hoặc có lỗi (catalog provider nhận có thể chưa được build; cùng lớp lỗi
+  FG-065): báo cáo chỉ có dòng config, kèm một warning `… the Reads startup check did not run …` nếu có provider đăng ký; provision
+  mode chỉ check khi mọi provider tạo được mà không cần config; có provider cần catalog → một warning và không provider nào được check. Provider ném lỗi hoặc
   byte > 4096 → 500 `INTERNAL`, một dòng log mỗi request. Không bao giờ trả id, tên hay ban của holder.
 
 ### Take-over `identity.take_over_link` (FR-040..FR-049)

@@ -1,11 +1,16 @@
 using System.Net;
 using System.Text;
 using GameServer.Actors;
+using GameServer.Config;
+using GameServer.Modules;
 using GameServer.Modules.Identity;
 using GameServer.Modules.Identity.Protocol.V1;
 using GameServer.Platform.Commands;
+using GameServer.Platform.Persistence;
+using GameServer.Platform.Web.Hosting;
 using GameServer.Protocol.Core.V1;
 using GameServer.TestKit;
+using GameServer.Tests.Shared;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.Extensions.DependencyInjection;
@@ -247,6 +252,99 @@ public sealed class LinkConflictQueryTests
     }
 
     [Fact]
+    public async Task A_config_error_that_leaves_a_providers_catalog_unbuilt_gets_no_second_line_from_the_reads_check()
+    {
+        // Same defect class as FG-065: the provider takes a declared catalog, which is not built when its file has a rule error.
+        var failure = await Should.ThrowAsync<GameServerStartupException>(async () =>
+        {
+            await using var host = await SampleTestHost.StartAsync(
+                SummaryModules(refuse: true), services: s => s.AddSingleton<ILinkConflictSummaryProvider, CatalogSummary>());
+        });
+
+        failure.Violations.ShouldBe([SummaryRuleLine]);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void A_config_that_failed_or_has_errors_skips_the_reads_check_with_one_warning_and_creates_no_provider(bool loaded, bool registered)
+    {
+        // The provider here throws in its constructor, so an empty error list also shows it was never created.
+        var config = TestGameConfig.FromJson(new Dictionary<string, string> { ["counter.json"] = "{}" });
+        var status = loaded ? TestGameConfigStatus.From(ConfigDeclarationCheck.Check(config, new SummaryModule(refuse: true))) : TestGameConfigStatus.Failed();
+        status.DeclarationsPassed.ShouldBeFalse();
+        var collection = new ServiceCollection().AddSingleton(status);
+        if (registered)
+        {
+            collection.AddSingleton<ILinkConflictSummaryProvider, ThrowingSummary>();
+        }
+
+        using var services = collection.BuildServiceProvider();
+        var result = new StartupCheckResult();
+
+        new LinkConflictSummaryReadsCheck(services).Check(result);
+
+        result.Errors.ShouldBeEmpty();
+        result.Warnings.ShouldBe(registered ? [ConfigNotRun] : []);
+    }
+
+    [Fact]
+    public async Task Provision_mode_warns_once_when_a_provider_needs_a_catalog_and_checks_providers_that_need_no_config()
+    {
+        await using var app = SampleTestHost.BuildApp(
+            SummaryModules(refuse: false),
+            services: s => s.AddSingleton<ILinkConflictSummaryProvider, CatalogSummary>().AddSingleton<IStoreProvisioner>(new NoopProvisioner()));
+        var error = new StringWriter();
+
+        var code = await ProvisioningRunner.RunAsync(app, new StringWriter(), error, CancellationToken.None);
+
+        code.ShouldBe(HostExitCodes.Ok, error.ToString());
+        error.ToString().ShouldBe("warning: " + ProvisionNotRun + Environment.NewLine);
+
+        await using var unknown = SampleTestHost.BuildApp(
+            services: s => s.AddSingleton<ILinkConflictSummaryProvider>(new UnknownReads()).AddSingleton<IStoreProvisioner>(new NoopProvisioner()));
+        var unknownError = new StringWriter();
+
+        (await ProvisioningRunner.RunAsync(unknown, new StringWriter(), unknownError, CancellationToken.None)).ShouldBe(HostExitCodes.InvalidConfiguration);
+        unknownError.ToString().ShouldContain("reads unknown aggregate 'nope'");
+    }
+
+    [Fact]
+    public async Task Provision_mode_checks_no_provider_when_one_of_them_needs_a_catalog()
+    {
+        // The providers are created together: one that cannot be created leaves the unknown id of another unreported until the host starts.
+        await using var app = SampleTestHost.BuildApp(
+            SummaryModules(refuse: false),
+            services: s => s
+                .AddSingleton<ILinkConflictSummaryProvider>(new UnknownReads())
+                .AddSingleton<ILinkConflictSummaryProvider, CatalogSummary>()
+                .AddSingleton<IStoreProvisioner>(new NoopProvisioner()));
+        var error = new StringWriter();
+
+        var code = await ProvisioningRunner.RunAsync(app, new StringWriter(), error, CancellationToken.None);
+
+        code.ShouldBe(HostExitCodes.Ok, error.ToString());
+        error.ToString().ShouldBe("warning: " + ProvisionNotRun + Environment.NewLine);
+    }
+
+    [Fact]
+    public async Task Provision_mode_fails_when_a_provider_cannot_be_created_for_a_reason_other_than_the_config()
+    {
+        await using var app = SampleTestHost.BuildApp(
+            services: s => s
+                .AddSingleton<ILinkConflictSummaryProvider>(_ => throw new GameServerStartupException("[configuration] Game:Summary:Limit is not a number."))
+                .AddSingleton<IStoreProvisioner>(new NoopProvisioner()));
+        var error = new StringWriter();
+
+        var code = await ProvisioningRunner.RunAsync(app, new StringWriter(), error, CancellationToken.None);
+
+        code.ShouldBe(HostExitCodes.InvalidConfiguration, error.ToString());
+        error.ToString().ShouldContain("Game:Summary:Limit is not a number");
+        error.ToString().ShouldNotContain("Fix: none in provision mode");
+    }
+
+    [Fact]
     public async Task A_ticket_above_1024_characters_is_a_bad_request()
     {
         await using var host = await TestHost.StartAsync();
@@ -256,6 +354,26 @@ public sealed class LinkConflictQueryTests
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
     }
+
+    private const string SummaryRuleLine = "[module summary] config counter.json: the counter is refused. Fix: accept it.";
+
+    private const string ConfigNotRun =
+        "[module identity] link conflict summary provider: the Reads startup check did not run: the game config did not load or has errors " +
+        "(reported above), so a catalog a provider takes may not be built. Fix: correct the config lines above; the check runs on the next " +
+        "start (FG-065).";
+
+    private const string ProvisionNotRun =
+        "[module identity] link conflict summary provider: the Reads startup check did not run in provision mode: a provider could not be " +
+        "created: [catalog SummaryCatalog] was not built: provision mode does not load the game config. Fix: none in provision mode; the " +
+        "check runs when the host starts (FG-065).";
+
+    // The defaults first: a modules callback replaces them.
+    private static Action<GameServerBuilder> SummaryModules(bool refuse) =>
+        gs =>
+        {
+            SampleTestHost.DefaultModules(gs);
+            gs.AddModule(new SummaryModule(refuse));
+        };
 
     private static async Task<(string Code, string? State)> StateOf(TestHost host, Party caller, string ticket)
     {
@@ -313,5 +431,51 @@ public sealed class LinkConflictQueryTests
         public IReadOnlyList<string> Reads { get; } = ["nope"];
 
         public IMessage? Summarize(LinkConflictHolder holder) => null;
+    }
+
+    private sealed class SummaryCatalog;
+
+    /// <summary>A provider that takes a declared catalog, as a game's provider reading its own tables does.</summary>
+    private sealed class CatalogSummary(SummaryCatalog catalog) : ILinkConflictSummaryProvider
+    {
+        public IReadOnlyList<string> Reads { get; } = catalog is null ? ["nope"] : [];
+
+        public IMessage? Summarize(LinkConflictHolder holder) => null;
+    }
+
+    private sealed class ThrowingSummary : ILinkConflictSummaryProvider
+    {
+        public ThrowingSummary() => throw new InvalidOperationException("created");
+
+        public IReadOnlyList<string> Reads { get; } = [];
+
+        public IMessage? Summarize(LinkConflictHolder holder) => null;
+    }
+
+    private sealed class SummaryModule(bool refuse) : IGameModule
+    {
+        public ModuleDescriptor Describe() => new()
+        {
+            Name = "summary",
+            ConfigFiles = [ConfigFileDeclaration.Required("counter.json", new ConfigRule("summary.counter", Check))],
+            ConfigCatalogs = [ConfigCatalogDeclaration.Of(_ => new SummaryCatalog(), "counter.json")],
+        };
+
+        public void ConfigureServices(IServiceCollection services, ModuleContext context)
+        {
+        }
+
+        private void Check(ConfigContext context)
+        {
+            if (refuse)
+            {
+                context.Problems.Error(ConfigLocation.WholeFile, "the counter is refused", "accept it");
+            }
+        }
+    }
+
+    private sealed class NoopProvisioner : IStoreProvisioner
+    {
+        public Task ProvisionAsync(IProgress<ProvisioningItem> progress, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }
