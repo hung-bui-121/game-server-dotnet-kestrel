@@ -1,5 +1,6 @@
 using GameServer.Errors;
 using GameServer.Platform.Diagnostics;
+using GameServer.Platform.Persistence;
 using GameServer.Platform.Web.Errors;
 using Google.Protobuf;
 using Microsoft.AspNetCore.Http;
@@ -9,7 +10,8 @@ namespace GameServer.Platform.Web.Middleware;
 
 /// <summary>
 /// Outermost error middleware (inside the request event's middleware): maps exceptions to catalog codes (API-04, API-05) and turns unmatched
-/// routes into catalog 404s. Unknown exceptions become 500 <c>INTERNAL</c> without details. A reported failure (a read failure, FG-029, or
+/// routes into catalog 404s. Unknown exceptions become 500 <c>INTERNAL</c> without details; a store read that timed out
+/// (<see cref="TransientStoreException"/>) becomes the retryable 503 <c>REQUEST_TIMEOUT</c> with one Warning. A reported failure (a read failure, FG-029, or
 /// a failed account creation, <see cref="ReportedFailure"/>) gets its envelope but no second log line. Its lines carry the request's
 /// correlation id (<see cref="CorrelationMiddleware"/>) as <c>RequestId</c>, like every line logged inside the pipeline.
 /// </summary>
@@ -57,6 +59,16 @@ public sealed class ExceptionMiddleware(RequestDelegate next, ErrorResponseWrite
                 }
 
                 await writer.WriteAsync(context, ex.Code, ex.RetryAfterMs, DetailsOf(ex), ex.Errors);
+                break;
+            case TransientStoreException ex:
+                // A store read that timed out (sections, snapshot, authentication): nothing was written, the client retries.
+                logger.LogWarning(
+                    ex,
+                    "Store read failed ({ExceptionType}); the answer is {Code}, retry after {RetryAfterMs} ms.",
+                    (ex.InnerException ?? ex).GetType().FullName,
+                    CoreErrorCodes.RequestTimeout.Name,
+                    TransientStoreException.RetryAfterMs);
+                await writer.WriteAsync(context, CoreErrorCodes.RequestTimeout, TransientStoreException.RetryAfterMs);
                 break;
             case BadHttpRequestException ex:
                 var code = ex.StatusCode == StatusCodes.Status413PayloadTooLarge ? CoreErrorCodes.PayloadTooLarge : CoreErrorCodes.BadRequest;

@@ -149,7 +149,7 @@ public sealed class SampleHostFlavorTests(ProvisionedSampleScope scope)
         var run = await SampleHostProcess.RunAsync("Beta", settings, ["--urls", "http://127.0.0.1:0"], TimeSpan.FromMinutes(2));
 
         run.ExitCode.ShouldBe(1, run.ToString());
-        foreach (var variable in new[] { "Couchbase__ConnectionString", "Couchbase__Username", "Couchbase__Password" })
+        foreach (var variable in new[] { "COUCHBASE_CONNECTIONSTRING", "COUCHBASE_USERNAME", "COUCHBASE_PASSWORD" })
         {
             run.Error.ShouldContain(variable);
         }

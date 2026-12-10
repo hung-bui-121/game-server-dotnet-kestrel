@@ -35,7 +35,8 @@ public sealed class CouchbaseProvisioningTests(ProvisionedSampleScope scope)
 
         // Every framework, module and purge reference index exists and is online; each was reported with its build time.
         var created = items.Where(l => l.StartsWith("index ", StringComparison.Ordinal)).Select(l => l.Split(' ')[1]).ToArray();
-        created.ShouldContain(CouchbaseProvisioner.PendingOutboxIndex);
+        created.ShouldContain(CouchbaseProvisioner.OutboxDueIndex);
+        created.ShouldNotContain(CouchbaseProvisioner.PendingOutboxIndex, "the earlier outbox index is no longer created (nor dropped)");
         created.ShouldContain(CouchbaseProvisioner.ReceiptsPlayerIndex);
         created.ShouldContain(CouchbaseProvisioner.AccountDeletionsDueIndex);
         created.ShouldContain(n => n.EndsWith("_player_ref", StringComparison.Ordinal));

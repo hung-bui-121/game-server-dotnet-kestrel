@@ -158,7 +158,28 @@ public sealed class TransactionCommitAmbiguousException(string message, Exceptio
 public sealed class TransactionConflictExpiredException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>The transaction definitely did not commit for a store reason.</summary>
-public sealed class TransactionFailedException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class TransactionFailedException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>
+    /// Set by the store when it knows the reason passes on its own (a timeout, a temporary failure of the store), so the same
+    /// transaction may succeed a moment later; false for every other reason (permissions, an unknown collection) and when the store
+    /// cannot tell.
+    /// </summary>
+    public bool IsTransient { get; init; }
+}
+
+/// <summary>
+/// A read outside a transaction that the store did not answer for a passing reason (a timeout, a temporary failure, a read-only
+/// transaction that failed or expired): nothing was read and nothing written, so the same read may succeed a moment later. A request
+/// that meets it is answered the retryable <c>REQUEST_TIMEOUT</c> with <see cref="RetryAfterMs"/> and one Warning, never
+/// <c>INTERNAL</c>. The outcomes of a transaction that writes (<see cref="TransactionCommitAmbiguousException"/> and the others) are
+/// never reported as it.
+/// </summary>
+public sealed class TransientStoreException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>The <c>retry_after_ms</c> of the answer: the delay of the request timeout policy, which answers the same code.</summary>
+    public const int RetryAfterMs = 1000;
+}
 
 /// <summary>Insert of an existing key.</summary>
 public sealed class DocumentExistsException(DocumentKey key) : Exception($"Document {key} already exists.")

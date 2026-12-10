@@ -279,7 +279,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     public Task<StoredDocument?> GetAsync(DocumentKey key, CancellationToken cancellationToken)
     {
         EnsureOpen();
-        Faults.ThrowIfUnavailable();
+        Faults.ThrowIfReadFails();
         lock (_lock)
         {
             return Task.FromResult(ReadCommitted(key));
@@ -377,7 +377,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
     public Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys, CancellationToken cancellationToken)
     {
         EnsureOpen();
-        Faults.ThrowIfUnavailable();
+        Faults.ThrowIfReadFails();
         if (Faults.TakeInterleavedRead(keys) is { } interleaved)
         {
             return GetManyInterleavedAsync(keys, interleaved);
@@ -399,7 +399,7 @@ public sealed class InMemoryDocumentStore(IClock? clock = null)
 
         // The action may have closed the store or made it unavailable (review r1 m6): the second half checks again.
         EnsureOpen();
-        Faults.ThrowIfUnavailable();
+        Faults.ThrowIfReadFails();
         ReadCommittedInto(result, keys, interleaved.AfterKeys, keys.Count);
         return result;
     }

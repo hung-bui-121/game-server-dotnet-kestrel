@@ -16,7 +16,7 @@
 #   docker build --build-arg GIT_SHA=$(git rev-parse HEAD) -t <game>-server:<git sha> .
 #
 # No secret, certificate, flavor or dev-tool switch is baked in: everything is set when the container runs
-# (ASPNETCORE_ENVIRONMENT, Couchbase__*, ...). The container listens on HTTP 8080; TLS ends at the proxy in front of it.
+# (ASPNETCORE_ENVIRONMENT, COUCHBASE_*, ...). The container listens on HTTP 8080; TLS ends at the proxy in front of it.
 # The framework repository itself never contains a file named Dockerfile within 3 levels of its root: build pipelines that
 # look for one (find -maxdepth 3 -name Dockerfile) would build it from a game checkout (ContainerTemplateTests).
 
@@ -57,8 +57,8 @@ RUN --mount=type=cache,id=gameserver-nuget,target=/root/.nuget/packages,sharing=
 RUN cd /app \
     && for flavor in $CHECK_FLAVORS; do \
         ASPNETCORE_ENVIRONMENT="$flavor" \
-        Observability__Logging__Directory=/tmp/check-config/logs \
-        GameServer__Analytics__Directory=/tmp/check-config/analytics \
+        OBSERVABILITY_LOGGING_DIRECTORY=/tmp/check-config/logs \
+        GAMESERVER_ANALYTICS_DIRECTORY=/tmp/check-config/analytics \
         dotnet "$HOST_ASSEMBLY.dll" --check-config || exit 1; \
     done \
     && rm -rf /tmp/check-config
@@ -73,8 +73,8 @@ WORKDIR /app
 # volume mounted there must be writable by 1654 (Kubernetes securityContext.fsGroup: 1654, or chown 1654).
 RUN mkdir -p /var/lib/gameserver/logs /var/lib/gameserver/analytics \
     && chown -R app:app /var/lib/gameserver
-ENV Observability__Logging__Directory=/var/lib/gameserver/logs \
-    GameServer__Analytics__Directory=/var/lib/gameserver/analytics \
+ENV OBSERVABILITY_LOGGING_DIRECTORY=/var/lib/gameserver/logs \
+    GAMESERVER_ANALYTICS_DIRECTORY=/var/lib/gameserver/analytics \
     HOST_ASSEMBLY=${HOST_ASSEMBLY}
 
 # Content root = /app (the working directory): appsettings*.json and config/ ship inside the image; a config change is a new image.

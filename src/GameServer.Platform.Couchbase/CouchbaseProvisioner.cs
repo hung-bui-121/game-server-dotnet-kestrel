@@ -25,7 +25,18 @@ public sealed class CouchbaseProvisioner(
     private readonly Lock _gate = new();
     private Task? _initialization;
 
+    /// <summary>
+    /// The outbox index of earlier versions (<c>WHERE outboxPending = true</c>, dead letters included). No longer created, and never
+    /// dropped here: a provision run reports it while it exists (<see cref="CouchbaseSchema.RetiredIndexes"/>), and the operator
+    /// drops it only after the plan of the sweeper's query names <see cref="OutboxDueIndex"/> on that cluster.
+    /// </summary>
     public const string PendingOutboxIndex = "ix_receipts_outbox_pending";
+
+    /// <summary>
+    /// Pending receipts the outbox sweeper may relay, oldest first: dead letters are left out, so the sweeper's query does not fetch
+    /// them on every sweep. A new name because <c>CREATE INDEX … IF NOT EXISTS</c> never changes an existing definition.
+    /// </summary>
+    public const string OutboxDueIndex = "ix_receipts_outbox_due";
 
     /// <summary>Receipts of a player, newest first: GM history and the account purge (research R5).</summary>
     public const string ReceiptsPlayerIndex = "ix_receipts_player";
@@ -128,6 +139,12 @@ public sealed class CouchbaseProvisioner(
                 await WaitUntilOnlineAsync(cluster, index, state: null, cancellationToken);
             }, cancellationToken);
             progress.Report(new ProvisioningItem("index", name, ProvisioningOutcome.Created, watch.Elapsed));
+        }
+
+        // From the catalog read above: an index of an earlier version that is still there is reported, never dropped.
+        foreach (var (collection, name, note) in CouchbaseSchema.RetiredIndexes().Where(r => catalog.ContainsKey((r.Collection, r.Name))))
+        {
+            progress.Report(new ProvisioningItem("index", $"{name} on {collection}", ProvisioningOutcome.Unused, TimeSpan.Zero, note));
         }
 
         var missing = await StepAsync("scope", scopeName, () => FindMissingCollectionsAsync(cancellationToken), cancellationToken);

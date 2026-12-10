@@ -47,7 +47,10 @@ public sealed class MasterKeyXmlDecryptor(IServiceProvider services) : IXmlDecry
         var settings = services.GetRequiredService<DataProtectionSettings>();
         var masterKeyId = (string?)encryptedElement.Attribute("masterKeyId")
             ?? throw new CryptographicException("Encrypted key has no masterKeyId.");
-        var masterKey = masterKeyId == settings.MasterKeyId
+
+        // Ids are matched ignoring case, the current one like the previous ones (a variable can only spell a previous id in upper
+        // case). The associated data keeps the id as the element stores it.
+        var masterKey = string.Equals(masterKeyId, settings.MasterKeyId, StringComparison.OrdinalIgnoreCase)
             ? settings.MasterKeyBytes()
             : settings.PreviousMasterKeys.TryGetValue(masterKeyId, out var previous) ? DataProtectionSettings.Decode(previous) : null;
         if (masterKey is not { Length: 32 })

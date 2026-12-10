@@ -30,6 +30,7 @@ public sealed partial class CommandRunner(
     GameServerOptions options,
     PerPlayerCommandLimiter limiter,
     IOutboxRelay relay,
+    ReceiptFinisher finisher,
     PlatformMetrics metrics,
     IEnumerable<ICommandGuard> guards,
     IServiceProvider services,
@@ -52,6 +53,13 @@ public sealed partial class CommandRunner(
         catch (GameServerException ex)
         {
             metrics.CommandCompleted(invocation.Operation, ex.Code.Name, replayed: false);
+            throw;
+        }
+        catch (TransientStoreException)
+        {
+            // A read outside the transaction the store did not answer (the replay read of the receipt): the client gets the
+            // retryable REQUEST_TIMEOUT from the error middleware, and the command is counted under the same code.
+            metrics.CommandCompleted(invocation.Operation, CoreErrorCodes.RequestTimeout.Name, replayed: false);
             throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -325,10 +333,19 @@ public sealed partial class CommandRunner(
             await relay.KeepPendingAsync(receiptKey, receipt, CancellationToken.None);
         }
 
-        // Every receipt goes through the relay, also one without entries: it sets the expiry (slice 019 FR-004).
+        // Every receipt goes through the relay, also one without entries: it sets the expiry (slice 019 FR-004). Entries are
+        // delivered before the answer; a receipt without entries has nothing a client could wait for, so the finisher may set its
+        // expiry after the answer (GameServer:Outbox:FinishQueueCapacity; 0 = before the answer).
         if (options.Outbox.InlineRelayEnabled)
         {
-            await relay.TryRelayAsync(receiptKey, receipt, CancellationToken.None);
+            if (receipt.Outbox.Count > 0)
+            {
+                await relay.TryRelayAsync(receiptKey, receipt, CancellationToken.None);
+            }
+            else
+            {
+                await finisher.FinishAsync(receiptKey, receipt);
+            }
         }
 
         var updates = result.Writes
@@ -489,6 +506,12 @@ public sealed partial class CommandRunner(
         foreach (var reassignment in context.Reassignments)
         {
             await tx.ReplaceAsync(reassignment.Existing, reassignment.Replacement);
+        }
+
+        // Review r2 C1: after the move is staged, never before (see the method for the order argument).
+        if (counterparty is not null && context.Reassignments.Count > 0)
+        {
+            await EnsureMissingCounterpartyDocumentsAsync(tx, counterparty);
         }
 
         if (receiptDocument is null)

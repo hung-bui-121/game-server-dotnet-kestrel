@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using GameServer.Actors;
 using GameServer.Aggregates;
@@ -5,6 +6,7 @@ using GameServer.Config;
 using GameServer.Errors;
 using GameServer.Platform.Aggregates;
 using GameServer.Platform.Diagnostics;
+using GameServer.Platform.Persistence;
 using GameServer.Platform.Registry;
 using GameServer.Queries;
 using GameServer.Time;
@@ -35,6 +37,9 @@ public sealed class QueryRunner(
     internal const string LogCategory = "GameServer.Queries";
 
     private readonly ILogger _logger = loggers.CreateLogger(LogCategory);
+
+    // The aggregate descriptors of each query's Reads, built on its first run: registrations never change after startup.
+    private readonly ConcurrentDictionary<QueryRegistration, IReadOnlyDictionary<string, PlayerAggregateDescriptor>> _reads = new();
 
     public async Task<QueryExecution> ExecuteAsync(QueryInvocation invocation, CancellationToken requestAborted)
     {
@@ -116,7 +121,7 @@ public sealed class QueryRunner(
             clock.UtcNow,
             config,
             descriptor,
-            descriptor.Reads.Distinct(StringComparer.Ordinal).ToDictionary(id => id, registry.GetAggregate, StringComparer.Ordinal),
+            _reads.GetOrAdd(registration, DeclaredReads, registry),
             statuses.GetStatusAsync,
             ReadAsync,
             hidden,
@@ -137,10 +142,32 @@ public sealed class QueryRunner(
         {
             throw ClientEventCodeRefused(_logger, descriptor.Operation, actor.ActorId, ex.Code, ex);
         }
+        catch (GameServerException ex) when (QueryContext.IsOtherPlayerLimit(ex))
+        {
+            // The request's fault (too many ids), or a limit too low for the feature: one Warning, so it is seen without paging anyone.
+            _logger.LogWarning("Query {Operation} of actor {ActorId} refused: {Detail}", descriptor.Operation, actor.ActorId, ex.Detail);
+            throw ReportedFailure.Mark(ex);
+        }
         catch (GameServerException)
         {
             // Read failures (reported where they happened), rate limits and the handler's own catalog codes keep their code.
             throw;
+        }
+        catch (TransientStoreException ex)
+        {
+            // The store did not answer a read in time: nothing was written, the client retries (as the request timeout policy answers).
+            _logger.LogWarning(
+                ex,
+                "Query {Operation} of actor {ActorId} could not read the store ({ExceptionType}); the answer is REQUEST_TIMEOUT, retry after {RetryAfterMs} ms.",
+                descriptor.Operation,
+                actor.ActorId,
+                (ex.InnerException ?? ex).GetType().FullName,
+                TransientStoreException.RetryAfterMs);
+            throw ReportedFailure.Mark(
+                new GameServerException(CoreErrorCodes.RequestTimeout, $"Query {descriptor.Operation} could not read the store.", ex)
+                {
+                    RetryAfterMs = TransientStoreException.RetryAfterMs,
+                });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -187,6 +214,9 @@ public sealed class QueryRunner(
                 $"Actor {actor.ActorType} may not run query {descriptor.Operation} ({descriptor.Profile}).");
         }
     }
+
+    private static IReadOnlyDictionary<string, PlayerAggregateDescriptor> DeclaredReads(QueryRegistration registration, ModuleRegistry registry) =>
+        registration.Descriptor.Reads.Distinct(StringComparer.Ordinal).ToDictionary(id => id, registry.GetAggregate, StringComparer.Ordinal);
 
     private Task<LoadedAggregate> ReadAsync(string playerId, PlayerAggregateDescriptor descriptor, bool otherPlayer, CancellationToken cancellationToken) =>
         otherPlayer

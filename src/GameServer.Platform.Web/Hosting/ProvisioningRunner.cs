@@ -72,7 +72,8 @@ internal static class ProvisioningRunner
 
     /// <summary>
     /// The reduced validation of the store host modes (provision, slice 026 census and bulk upgrade): registry rules without game config,
-    /// declarations, secret sources and the <see cref="IStartupCheck"/>s; warnings are written to <paramref name="error"/>, errors returned.
+    /// declarations, secret sources and the <see cref="IStartupCheck"/>s; warnings (environment variables with the old double-underscore
+    /// names first) are written to <paramref name="error"/>, errors returned.
     /// </summary>
     internal static async Task<List<string>> ValidateAsync(WebApplication app, TextWriter error)
     {
@@ -96,7 +97,7 @@ internal static class ProvisioningRunner
         DeploymentChecks.ValidateSecretSources(app.Configuration, options, errors);
         var checks = GameServerApplicationExtensions.CheckAll(services, StartupCheckMode.Provision);
         errors.AddRange(checks.Errors);
-        foreach (var warning in checks.Warnings)
+        foreach (var warning in services.GetRequiredService<OldEnvironmentVariableWarnings>().Lines.Concat(checks.Warnings))
         {
             await error.WriteLineAsync("warning: " + warning);
         }
@@ -153,6 +154,12 @@ internal static class ProvisioningRunner
             if (item.Outcome == ProvisioningOutcome.AlreadyPresent)
             {
                 return $"{item.Kind} {item.Name} present";
+            }
+
+            if (item.Outcome == ProvisioningOutcome.Unused && item.Kind == "index")
+            {
+                // An index holds no data of its own; its note says what to check before a drop (review r2 I1).
+                return $"{item.Kind} {item.Name} unused ({item.Note ?? "no longer declared"}): left in place";
             }
 
             if (item.Outcome == ProvisioningOutcome.Unused)

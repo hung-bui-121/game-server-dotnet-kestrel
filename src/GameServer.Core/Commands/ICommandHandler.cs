@@ -183,6 +183,12 @@ public interface ICommandContext
     /// <see cref="ClaimReassignment.AlreadyNewOwner"/> and <see cref="ClaimReassignment.OtherOwner"/> stage nothing. Same collection rules as <see cref="TryClaimAsync(string, string)"/>; counts
     /// toward <see cref="CommandDescriptor.MaxClaimMarkers"/>; one claim operation per key per command. A third owner id is a module bug
     /// (<see cref="InvalidOperationException"/>). The default member throws <see cref="NotSupportedException"/>.
+    /// <para>
+    /// A commit that moves a claim re-reads the counterparty documents its first read found missing and re-runs the command when one
+    /// exists now, so a decision on "the counterparty has no such document" is serialized with a writer that creates the document and
+    /// writes this marker in one transaction (an account creation anchored on the marker). A writer that does not write the marker is
+    /// not serialized with it.
+    /// </para>
     /// </summary>
     ValueTask<ClaimReassignment> ReassignClaimAsync(string collection, string claimKey, string expectedOwnerPlayerId, string newOwnerPlayerId) =>
         throw new NotSupportedException("This command context cannot reassign claim markers.");

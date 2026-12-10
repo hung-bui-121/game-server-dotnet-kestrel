@@ -26,6 +26,8 @@ public sealed class PlatformMetrics : IDisposable
     private readonly Counter<long> _relayFailures;
     private readonly Counter<long> _deadLetters;
     private readonly Histogram<double> _outboxPendingAge;
+    private readonly Counter<long> _outboxUnreadableReceipts;
+    private readonly Counter<long> _outboxFinishQueueDropped;
     private readonly Counter<long> _commandResults;
     private readonly Counter<long> _queryResults;
     private readonly Histogram<double> _queryDuration;
@@ -80,6 +82,12 @@ public sealed class PlatformMetrics : IDisposable
         _relayFailures = _meter.CreateCounter<long>("outbox_relay_inline_failures_total");
         _deadLetters = _meter.CreateCounter<long>("outbox_dead_letter_total");
         _outboxPendingAge = _meter.CreateHistogram<double>("outbox_pending_age_seconds", "s");
+        _outboxUnreadableReceipts = _meter.CreateCounter<long>(
+            "outbox_unreadable_receipts_total",
+            description: "Pending receipts the sweeper could not read; each is retried with backoff and dead-lettered like a failed relay");
+        _outboxFinishQueueDropped = _meter.CreateCounter<long>(
+            "outbox_finish_queue_dropped_total",
+            description: "Receipts without outbox entries left to the sweeper instead of the finish queue, by reason (full, stopping)");
         _commandResults = _meter.CreateCounter<long>("command_results_total", description: "Command outcomes by operation and result code");
         _queryResults = _meter.CreateCounter<long>("query_results_total", description: "Query outcomes by operation and result code (slice 020)");
         _queryDuration = _meter.CreateHistogram<double>("query_duration_seconds", "s", "Duration of queries by operation (slice 020)");
@@ -190,6 +198,15 @@ public sealed class PlatformMetrics : IDisposable
     public void OutboxDeadLettered() => _deadLetters.Add(1);
 
     public void OutboxPendingAge(TimeSpan age) => _outboxPendingAge.Record(age.TotalSeconds);
+
+    /// <summary>The sweeper met a pending receipt it could not read (one per sweep that meets it).</summary>
+    public void OutboxUnreadableReceipt() => _outboxUnreadableReceipts.Add(1);
+
+    /// <summary>
+    /// A receipt without entries did not enter the finish queue and waits for the sweeper; <paramref name="reason"/> =
+    /// <c>full</c> | <c>stopping</c>.
+    /// </summary>
+    public void OutboxFinishQueueDropped(string reason) => _outboxFinishQueueDropped.Add(1, new KeyValuePair<string, object?>("reason", reason));
 
     public void SetConfigVersion(string version) => _configVersion = version;
 

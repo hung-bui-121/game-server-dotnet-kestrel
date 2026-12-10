@@ -1,4 +1,5 @@
 using System.Net;
+using GameServer.Platform.Config;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
@@ -114,7 +115,7 @@ public static class DeploymentChecks
             {
                 errors.Add(
                     $"[deployment] secret '{key}' is present in {file.Source.Path}. Fix: remove it from the file and provide it through an " +
-                    $"environment variable ({key.Replace(":", "__", StringComparison.Ordinal)}) or a secret provider; never commit secrets (OPS-08).");
+                    $"environment variable ({EnvironmentVariableNames.ForKey(key)}) or a secret provider; never commit secrets (OPS-08).");
             }
         }
     }

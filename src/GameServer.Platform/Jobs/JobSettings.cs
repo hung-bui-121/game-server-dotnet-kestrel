@@ -30,8 +30,11 @@ public sealed class JobSettings
     /// <summary>Lease check period of every instance (± 20 % jitter).</summary>
     public int PollSeconds { get; set; } = 30;
 
-    /// <summary>Per-job overrides, keyed by job name.</summary>
-    public Dictionary<string, JobOverride> Settings { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Per-job overrides, keyed by job name ignoring case (the configuration binder fills this instance): an environment variable can
+    /// only spell a job name in upper case (<c>GAMESERVER_JOBS_SETTINGS_SWEEP_ENABLED</c> is the override of job <c>sweep</c>).
+    /// </summary>
+    public Dictionary<string, JobOverride> Settings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether the job may run: its override, otherwise true.</summary>
     public bool IsJobEnabled(string jobName) => Settings.GetValueOrDefault(jobName)?.Enabled ?? true;

@@ -162,7 +162,7 @@ public sealed partial class GmOptionsValidator(GameServerOptions gameServer) : I
         {
             errors.Add(
                 $"Gm:Oidc:Authority, ClientId and ClientSecret are required in '{gameServer.DeploymentEnvironment}': GM sign-in outside " +
-                "Development/Test is SSO only (SEC-03). The client secret comes from the secret provider (Gm__Oidc__ClientSecret).");
+                "Development/Test is SSO only (SEC-03). The client secret comes from the secret provider (GM_OIDC_CLIENTSECRET).");
         }
 
         if (oidc.IsConfigured && (!Uri.TryCreate(oidc.Authority, UriKind.Absolute, out var authority)

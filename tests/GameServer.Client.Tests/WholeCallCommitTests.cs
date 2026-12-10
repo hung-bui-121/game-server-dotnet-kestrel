@@ -276,6 +276,9 @@ public sealed class WholeCallCommitTests
         result.Code.ShouldBe("SHOP_SOLD_OUT");
         result.Committed.ShouldBeFalse();
         result.EarlierAttemptMayHaveCommitted.ShouldBe(path != "first answer");
+
+        // FG-067: a command response (HTTP 200, any code) is the server's answer for this id, so a rejected resend leaves no entry.
+        store.Entries.ShouldBeEmpty();
     }
 
     [Fact]

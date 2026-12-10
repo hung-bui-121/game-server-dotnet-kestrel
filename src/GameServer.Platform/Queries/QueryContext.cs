@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using GameServer.Actors;
 using GameServer.Aggregates;
 using GameServer.Config;
+using GameServer.Errors;
 using GameServer.Platform.Aggregates;
 using GameServer.Queries;
 
@@ -21,13 +22,17 @@ internal delegate Task<LoadedAggregate> QueryAggregateReader(
 /// <see cref="IQueryContext"/> of one query (slice 020, FR-020..FR-023): the declared-reads rule, the target rule and the player status
 /// rule, over readers the runner (store) or the test kit's double (seeds) gives. Each (player, aggregate) is read once per query and
 /// each other player's status asked once; every read returns a fresh copy of the state, and another player's state comes without
-/// its hidden members (FG-027, review r1 M1) and through the host's client state filters (027 review r1 M2). Safe for parallel calls
-/// of one handler.
+/// its hidden members (FG-027, review r1 M1) and through the host's client state filters (027 review r1 M2). One request reads at most
+/// <see cref="QueryDescriptor.MaxOtherPlayers"/> distinct other players: the next one is refused <c>BAD_REQUEST</c> before its lookup.
+/// Safe for parallel calls of one handler.
 /// </summary>
 internal sealed class QueryContext : IQueryContext
 {
     /// <summary>The platform's id shape (as the GM API's): longer ids or other characters are never looked up (no key is built).</summary>
     internal const int MaxPlayerIdLength = 64;
+
+    /// <summary><see cref="Exception.Data"/> key of the marker <see cref="IsOtherPlayerLimit"/> reads.</summary>
+    private const string OtherPlayerLimitKey = "GameServer.Query.OtherPlayerLimit";
 
     private readonly QueryDescriptor _descriptor;
     private readonly IReadOnlyDictionary<string, PlayerAggregateDescriptor> _reads;
@@ -39,6 +44,10 @@ internal sealed class QueryContext : IQueryContext
 
     // The state JSON the handler may see: another player's without its hidden members (review r1 M1).
     private readonly ConcurrentDictionary<(string PlayerId, string AggregateId), byte[]> _loaded = new();
+
+    // The distinct well-formed other players this request asked for (QueryDescriptor.MaxOtherPlayers); created on the first one.
+    private readonly Lock _othersLock = new();
+    private HashSet<string>? _others;
 
     /// <param name="reads">The descriptors of <see cref="QueryDescriptor.Reads"/>, by aggregate id.</param>
     /// <param name="hidden">Members removed from another player's state before the handler sees it (FG-027, review r1 M1).</param>
@@ -138,6 +147,9 @@ internal sealed class QueryContext : IQueryContext
         return true;
     }
 
+    /// <summary>True for the <c>BAD_REQUEST</c> this context throws when a request asks for more other players than the query allows.</summary>
+    internal static bool IsOtherPlayerLimit(GameServerException exception) => exception.Data[OtherPlayerLimitKey] is true;
+
     private async ValueTask<PlayerStatus> GetOtherStatusAsync(string playerId, CancellationToken cancellationToken)
     {
         if (!IsWellFormedId(playerId))
@@ -145,6 +157,7 @@ internal sealed class QueryContext : IQueryContext
             return PlayerStatus.Unavailable;
         }
 
+        CountOther(playerId);
         if (_statuses.TryGetValue(playerId, out var known))
         {
             return known;
@@ -152,6 +165,35 @@ internal sealed class QueryContext : IQueryContext
 
         var status = await _status(playerId, cancellationToken);
         return _statuses.GetOrAdd(playerId, status);
+    }
+
+    /// <summary>
+    /// Counts <paramref name="playerId"/> among the distinct other players of this request, once, before it is looked up; the one over
+    /// <see cref="QueryDescriptor.MaxOtherPlayers"/> is refused. Under the lock, so parallel calls never look up more than the limit.
+    /// </summary>
+    private void CountOther(string playerId)
+    {
+        lock (_othersLock)
+        {
+            _others ??= new HashSet<string>(StringComparer.Ordinal);
+            if (_others.Contains(playerId))
+            {
+                return;
+            }
+
+            if (_others.Count < _descriptor.MaxOtherPlayers)
+            {
+                _others.Add(playerId);
+                return;
+            }
+        }
+
+        var refused = new GameServerException(
+            CoreErrorCodes.BadRequest,
+            $"Query '{_descriptor.Operation}' asked for more than {_descriptor.MaxOtherPlayers} other players in one request. " +
+            $"Fix: raise maxOtherPlayers on the QueryDescriptor (at most {QueryDescriptor.MaxOtherPlayersLimit}) or send fewer player ids.");
+        refused.Data[OtherPlayerLimitKey] = true;
+        throw refused;
     }
 
     private PlayerAggregateDescriptor Declared<TState>(string aggregateId)

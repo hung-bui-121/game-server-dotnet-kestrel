@@ -15,6 +15,7 @@ public sealed class CountingStore
     private int _transactions;
     private int _queries;
     private Func<Task>? _beforeNextCommit;
+    private ReadGate? _beforeNextReadOf;
 
     /// <summary>Key-value reads outside transactions (get, get-many).</summary>
     public int Reads => Volatile.Read(ref _reads);
@@ -44,6 +45,14 @@ public sealed class CountingStore
     /// is cleared before the action runs, so the action's own transactions pass through.
     /// </summary>
     public void BeforeNextCommit(Func<Task> action) => Volatile.Write(ref _beforeNextCommit, action);
+
+    /// <summary>
+    /// Review r2 C1: awaits <paramref name="action"/> once, before the next read inside a transaction whose keys are all of
+    /// <paramref name="collection"/> (e.g. a take-over's claim read, after its bundle read). The gate is cleared before the action runs, so
+    /// the action's own transactions pass through.
+    /// </summary>
+    public void BeforeNextTransactionalReadOf(string collection, Func<Task> action) =>
+        Volatile.Write(ref _beforeNextReadOf, new ReadGate(collection, action));
 
     public void Reset()
     {
@@ -159,7 +168,17 @@ public sealed class CountingStore
 
     private sealed class Context(CountingStore counts, ITransactionContext tx) : ITransactionContext
     {
-        public Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys) => tx.GetManyAsync(keys);
+        public async Task<IReadOnlyList<StoredDocument?>> GetManyAsync(IReadOnlyList<DocumentKey> keys)
+        {
+            if (Volatile.Read(ref counts._beforeNextReadOf) is { } gate
+                && keys.All(k => string.Equals(k.Collection, gate.Collection, StringComparison.Ordinal))
+                && Interlocked.CompareExchange(ref counts._beforeNextReadOf, null, gate) == gate)
+            {
+                await gate.Action();
+            }
+
+            return await tx.GetManyAsync(keys);
+        }
 
         public Task InsertAsync(DocumentKey key, JsonObject content)
         {
@@ -179,6 +198,8 @@ public sealed class CountingStore
             return tx.RemoveAsync(existing);
         }
     }
+
+    private sealed record ReadGate(string Collection, Func<Task> Action);
 
     private sealed class KeyValue(CountingStore counts, IKeyValueStore inner) : Aware, IKeyValueStore
     {

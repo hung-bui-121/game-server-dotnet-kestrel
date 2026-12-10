@@ -84,7 +84,55 @@ public sealed partial class CommandRunner
             p => p.AggregateId,
             p => counterpartySet.DocumentOf(p.AggregateId, own) is not null,
             StringComparer.Ordinal);
-        return new LoadedCounterparty(new CounterpartyView(counterpartySet.PlayerId, bound.CounterpartyTouches, loaded), probed);
+        DocumentKey[] missing = [.. counterpartySet.Keys.Where((_, index) => own[index] is null)];
+        return new LoadedCounterparty(new CounterpartyView(counterpartySet.PlayerId, bound.CounterpartyTouches, loaded), probed, missing);
+    }
+
+    /// <summary>
+    /// Review r2 C1: a commit that moves a claim re-reads the counterparty documents its bundle read found missing, after it staged the
+    /// move, and re-runs the command (<see cref="StaleReadException"/>, the runner's re-run signal) when one exists now.
+    /// <para>
+    /// Why. A handler may decide on the absence of a counterparty document (the identity take-over of an orphan mapping: the holder has
+    /// no profile). A command never creates another player's document, so it cannot write the missing one, and neither store validates
+    /// a read at commit: nothing of the commit conflicts with a writer that created the document after the bundle read. The claim marker
+    /// is the only document both write, and it was read after the bundle read, so a creation that committed between the two reads left
+    /// the marker as the claim read saw it.
+    /// </para>
+    /// <para>
+    /// Guarantee. For a writer W that creates a missing counterparty document and writes the moved marker in the same transaction (the
+    /// account creation: it rewrites its anchor mapping and inserts the profile), this commit and W are serialized. Call t2 the marker
+    /// read, t4 the staging of its replace, t5 this re-read (t2 &lt; t4 &lt; t5).
+    /// In memory and on the File store (a commit is atomic and checks the version of every written document): W committed before t2 →
+    /// the re-read at t5 sees the document → re-run; W commits between t2 and this commit → the marker's version is not the one read at
+    /// t2 → this commit conflicts and re-runs; W commits later → W conflicts on the marker and re-runs on the moved claim.
+    /// On Couchbase (a staged write locks its document for other transactions; a transactional replace checks the CAS of its read;
+    /// a transactional read returns the staged content of a transaction whose attempt record is committed, also before that
+    /// transaction unstaged the document): staging at t4 succeeded, so the marker carried no write of W then. Either W staged the
+    /// marker earlier and was past its commit point before t4 → the re-read at t5 returns W's document → re-run (with a read by
+    /// <c>GetMulti</c> the replace takes its CAS at t4 and not at t2, which is why the re-read is after the staging and not after the
+    /// marker read); or W stages the marker after t4 → W meets this transaction's staged write, waits, and re-runs on the moved claim.
+    /// </para>
+    /// <para>
+    /// Not covered: a writer that creates the document without writing the marker (no document serializes the two), and a counterparty
+    /// document that existed at the bundle read (the handler serializes on it by writing it, as the take-over writes the holder's
+    /// profile). A commit without a claim move, and one whose counterparty documents all exist, read nothing more.
+    /// </para>
+    /// </summary>
+    private static async Task EnsureMissingCounterpartyDocumentsAsync(ITransactionContext tx, LoadedCounterparty counterparty)
+    {
+        if (counterparty.Missing.Count == 0)
+        {
+            return;
+        }
+
+        var documents = await tx.GetManyAsync(counterparty.Missing);
+        for (var i = 0; i < documents.Count; i++)
+        {
+            if (documents[i] is not null)
+            {
+                throw new StaleReadException(counterparty.Missing[i]);
+            }
+        }
     }
 
     /// <summary>The counterparty of one execution: its player id, or none.</summary>
@@ -93,8 +141,11 @@ public sealed partial class CommandRunner
         public static ResolvedCounterparty None { get; } = new((string?)null);
     }
 
-    /// <summary>The counterparty as loaded by one attempt, with the probes of its split sources.</summary>
-    private sealed record LoadedCounterparty(CounterpartyView View, IReadOnlyDictionary<string, bool> Probed)
+    /// <summary>
+    /// The counterparty as loaded by one attempt, with the probes of its split sources and the keys of its read set the bundle read
+    /// found missing.
+    /// </summary>
+    private sealed record LoadedCounterparty(CounterpartyView View, IReadOnlyDictionary<string, bool> Probed, IReadOnlyList<DocumentKey> Missing)
     {
         /// <summary>The write planner's input for the counterparty's changes (the handler's <c>SetCounterparty</c> states).</summary>
         public AggregateWriteInput WriteInput(CommandContext context, AggregateSplits splits, AggregateDocumentSerializer serializer, DateTimeOffset now) =>

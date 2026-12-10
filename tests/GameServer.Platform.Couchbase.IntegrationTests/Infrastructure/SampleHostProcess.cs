@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using GameServer.Platform.Config;
 
 namespace GameServer.Platform.Couchbase.IntegrationTests.Infrastructure;
 
@@ -16,11 +17,19 @@ internal static class SampleHostProcess
     /// Longer than the host's own bound (<see cref="IntegrationCluster.ProvisioningTimeoutSeconds"/>), so a slow provisioning run
     /// ends with its own exit code instead of being killed.
     /// </summary>
+    private const string OldSeparator = "__";
+
+    /// <summary>Root sections of the sample host's configuration (framework options, logging, Kestrel).</summary>
+    private static readonly HashSet<string> HostSections = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GameServer", "Couchbase", "FileStore", "Observability", "Identity", "Gm", "Iap", "DataProtection", "Logging", "Kestrel",
+    };
+
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(IntegrationCluster.ProvisioningTimeoutSeconds + ExitMarginSeconds);
 
     /// <summary>
     /// Starts the host with flavor <paramref name="flavor"/>, <paramref name="settings"/> as environment variables
-    /// (<c>Section__Key</c>, like a deployment) and <paramref name="args"/>; kills it after <paramref name="timeout"/>.
+    /// (<c>SECTION_KEY</c>, like a deployment) and <paramref name="args"/>; kills it after <paramref name="timeout"/>.
     /// </summary>
     public static async Task<HostRun> RunAsync(
         string flavor,
@@ -41,7 +50,7 @@ internal static class SampleHostProcess
             start.ArgumentList.Add(arg);
         }
 
-        // Configuration inherited from this machine (a developer's Couchbase__Password, ASPNETCORE_URLS, …) must not leak in.
+        // Configuration inherited from this machine (a developer's COUCHBASE_PASSWORD, ASPNETCORE_URLS, …) must not leak in.
         foreach (var key in start.Environment.Keys.Where(IsHostConfiguration).ToArray())
         {
             start.Environment.Remove(key);
@@ -53,7 +62,7 @@ internal static class SampleHostProcess
         // that lock): a fresh directory and instance id per process instead (slice 019 FR-012 needs them on in shared flavors).
         foreach (var (key, value) in SampleHostFactory.IsolatedAnalytics().Concat(settings))
         {
-            start.Environment[key.Replace(":", "__", StringComparison.Ordinal)] = value;
+            start.Environment[EnvironmentVariableNames.ForKey(key)] = value;
         }
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("dotnet did not start.");
@@ -74,8 +83,15 @@ internal static class SampleHostProcess
         return new HostRun(process.ExitCode, await output, await error);
     }
 
+    /// <summary>
+    /// Variables that configure a host: the old double-underscore names, the names of the rule that address a section the sample
+    /// host binds (<c>COUCHBASE_PASSWORD</c>; this suite's own <c>COUCHBASE_USERNAME</c> / <c>COUCHBASE_PASSWORD</c> spell real
+    /// keys), and the ASP.NET Core ones.
+    /// </summary>
     private static bool IsHostConfiguration(string key) =>
-        key.Contains("__", StringComparison.Ordinal)
+        key.Contains(OldSeparator, StringComparison.Ordinal)
+        || (EnvironmentVariableNames.TryGetKey(key, out var configurationKey)
+            && HostSections.Contains(configurationKey[..configurationKey.IndexOf(':', StringComparison.Ordinal)]))
         || key.StartsWith("ASPNETCORE_", StringComparison.OrdinalIgnoreCase)
         || key.Equals("DOTNET_ENVIRONMENT", StringComparison.OrdinalIgnoreCase);
 

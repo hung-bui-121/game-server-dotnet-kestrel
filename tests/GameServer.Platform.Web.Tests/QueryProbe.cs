@@ -70,6 +70,12 @@ public enum ProbeMode
 
     /// <summary>The request mapping (<c>toDomain</c>) throws <c>ACCOUNT_DELETED</c> (refused by the framework, review r1 m1).</summary>
     MapAccountDeleted = 15,
+
+    /// <summary>Asks the status of every player id of the comma-separated target, in order; the result is how many were asked.</summary>
+    StatusOfEach = 16,
+
+    /// <summary>Reads the card of every player id of the comma-separated target, in order; the result is how many were read.</summary>
+    CardOfEach = 17,
 }
 
 /// <summary>State of the client-visible probe aggregate <c>qp_card</c>.</summary>
@@ -135,6 +141,22 @@ public sealed class ProbeCardHandler : IQueryHandler<ProbeQuery, string>
                     : QueryOutcome<string>.Reject(QueryProbeCodes.Unavailable);
             case ProbeMode.Status:
                 return QueryOutcome<string>.Ok((await context.GetPlayerStatusAsync(request.TargetId, cancellationToken)).ToString());
+            case ProbeMode.StatusOfEach:
+            case ProbeMode.CardOfEach:
+                var ids = request.TargetId.Split(',');
+                foreach (var id in ids)
+                {
+                    if (request.Mode == ProbeMode.StatusOfEach)
+                    {
+                        await context.GetPlayerStatusAsync(id, cancellationToken);
+                    }
+                    else
+                    {
+                        await context.ReadAsync<QpCardState>(id, QueryProbeModule.Card, cancellationToken);
+                    }
+                }
+
+                return QueryOutcome<string>.Ok(ids.Length.ToString(CultureInfo.InvariantCulture));
             case ProbeMode.CatchUnreadable:
                 try
                 {

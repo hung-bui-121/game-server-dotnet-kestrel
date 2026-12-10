@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GameServer.Platform.Config;
 using Microsoft.Extensions.Configuration;
 
 namespace GameServer.LocalRun;
@@ -25,6 +26,9 @@ public sealed record LocalHostDescription(
     public const int DefaultPort = 5080;
     public const string SampleProject = "samples/SampleHost/SampleHost.csproj";
     public const string DefaultLogDirectory = "logs";
+
+    /// <summary>Segment separator of the old environment variable names; they still bind (the host warns about each one).</summary>
+    private const string OldSeparator = "__";
 
     private static readonly JsonDocumentOptions JsonOptions = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
@@ -169,11 +173,24 @@ public sealed record LocalHostDescription(
             ParseJson(file);
         }
 
-        // Same layering as WebApplication.CreateBuilder: base file, flavor file, environment variables ("__" = ":").
+        // Same layering as the host (AddGameServer): base file, flavor file, variables with the old double-underscore names, then
+        // the variables named by the rule (COUCHBASE_PASSWORD), which win whatever their origin.
+        // Not the same in one way: this tool cannot see ExcludeFromEnvironmentVariableMapping calls, which a host makes in code, so
+        // an excluded variable is still mapped to its hierarchical key here. Harmless: Describe reads only FileStore:Folder and
+        // Observability:Logging:Directory from these settings, and a variable a host excludes names neither.
         var variables = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, value) in environment.Concat(profileVariables))
+        var inherited = environment.Concat(profileVariables).ToArray();
+        foreach (var (name, value) in inherited)
         {
-            variables[name.Replace("__", ConfigurationPath.KeyDelimiter, StringComparison.Ordinal)] = value;
+            variables[name.Replace(OldSeparator, ConfigurationPath.KeyDelimiter, StringComparison.Ordinal)] = value;
+        }
+
+        foreach (var (name, value) in inherited)
+        {
+            if (EnvironmentVariableNames.TryGetKey(name, out var key))
+            {
+                variables[key] = value;
+            }
         }
 
         try

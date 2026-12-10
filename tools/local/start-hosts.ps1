@@ -3,7 +3,7 @@
   Starts N SampleHost instances on one local Couchbase (store Couchbase), each on its own port and instance id.
 .DESCRIPTION
   The Couchbase password is read from the environment variable named by -PasswordVariable (default COUCHBASE_PW,
-  process or user scope) and handed to each host as Couchbase__Password. It is never written to a file (OPS-08), and
+  process or user scope) and handed to each host as COUCHBASE_PASSWORD. It is never written to a file (OPS-08), and
   every variable this script sets is restored in the caller's session afterwards, even on failure.
   Hosts run from a copy of the build output (<StateDir>\app) so `dotnet build/test` keeps working while they run.
   PIDs and start times go to <StateDir>\hosts.json (written after each start) for stop-hosts.ps1.
@@ -46,8 +46,8 @@ if (Test-Path $appDir) { Remove-Item -Recurse -Force $appDir }
 Copy-Item -Recurse (Join-Path $hostDir "bin\Release\net10.0") $appDir
 
 # Child processes inherit this session's environment: set per host, then restore whatever the caller had.
-$names = "ASPNETCORE_ENVIRONMENT", "GameServer__Store", "Couchbase__ConnectionString", "Couchbase__Username", "Couchbase__Password",
-    "Couchbase__BucketName", "Couchbase__ProvisionOnStartup", "Observability__InstanceId", "Observability__Otlp__Endpoint"
+$names = "ASPNETCORE_ENVIRONMENT", "GAMESERVER_STORE", "COUCHBASE_CONNECTIONSTRING", "COUCHBASE_USERNAME", "COUCHBASE_PASSWORD",
+    "COUCHBASE_BUCKETNAME", "COUCHBASE_PROVISIONONSTARTUP", "OBSERVABILITY_INSTANCEID", "OBSERVABILITY_OTLP_ENDPOINT"
 $saved = @{}
 foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, "Process") }
 $hosts = @()
@@ -57,14 +57,14 @@ try {
         $id = [string][char]([int][char]'a' + $i)
         # Dev flavor (appsettings.Dev.json); the variables below still override its Couchbase settings (FR-033).
         $env:ASPNETCORE_ENVIRONMENT = "Dev"
-        $env:GameServer__Store = "Couchbase"
-        $env:Couchbase__ConnectionString = $ConnectionString
-        $env:Couchbase__Username = $Username
-        $env:Couchbase__Password = $password
-        $env:Couchbase__BucketName = $Bucket
-        $env:Couchbase__ProvisionOnStartup = "true"
-        $env:Observability__InstanceId = $id
-        $env:Observability__Otlp__Endpoint = $Otlp
+        $env:GAMESERVER_STORE = "Couchbase"
+        $env:COUCHBASE_CONNECTIONSTRING = $ConnectionString
+        $env:COUCHBASE_USERNAME = $Username
+        $env:COUCHBASE_PASSWORD = $password
+        $env:COUCHBASE_BUCKETNAME = $Bucket
+        $env:COUCHBASE_PROVISIONONSTARTUP = "true"
+        $env:OBSERVABILITY_INSTANCEID = $id
+        $env:OBSERVABILITY_OTLP_ENDPOINT = $Otlp
         $out = Join-Path $StateDir "host-$id.out"
         $err = Join-Path $StateDir "host-$id.err"
         $p = Start-Process -FilePath $Dotnet -ArgumentList "`"$dll`"", "--urls", "http://localhost:$port" -WorkingDirectory $hostDir `

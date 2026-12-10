@@ -132,7 +132,9 @@ internal sealed class RequestLogMiddleware(RequestDelegate next, GameServerOptio
     {
         try
         {
-            var level = outcome.Aborted ? LogLevel.Warning
+            // A 503 is always a retryable answer of the framework (REQUEST_TIMEOUT, MAINTENANCE, COMMIT_UNKNOWN_RETRY,
+            // AGGREGATE_VERSION_AHEAD, STORE_UNAVAILABLE, PROVIDER_UNAVAILABLE): a Warning, so Error keeps meaning a request that failed.
+            var level = outcome.Aborted || outcome.StatusCode == StatusCodes.Status503ServiceUnavailable ? LogLevel.Warning
                 : outcome.StatusCode >= StatusCodes.Status500InternalServerError ? LogLevel.Error
                 : outcome.StatusCode >= StatusCodes.Status400BadRequest ? LogLevel.Warning
                 : LogLevel.Information;

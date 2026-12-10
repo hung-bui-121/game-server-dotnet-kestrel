@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using GameServer.Platform;
 using GameServer.Platform.Diagnostics;
 using GameServer.Platform.Web.Hosting;
@@ -143,7 +144,7 @@ public static class ObservabilityExtensions
                 tracing
                     .AddSource(InstrumentationPrefix)
                     .AddAspNetCoreInstrumentation(o => o.Filter = context => !context.Request.Path.StartsWithSegments("/health"))
-                    .AddHttpClientInstrumentation();
+                    .AddHttpClientInstrumentation(o => o.EnrichWithHttpRequestMessage = RedactUrl);
                 if (otlp is not null)
                 {
                     tracing.AddOtlpExporter(o => (o.Endpoint, o.Protocol) = (SignalEndpoint("traces"), protocol));
@@ -165,6 +166,45 @@ public static class ObservabilityExtensions
 
         // The platform meter is created by DI; make sure it exists before the first collection.
         services.AddHostedService<PlatformMetricsWarmup>();
+    }
+
+    /// <summary>
+    /// A request that carries <see cref="OutboundHttpTelemetry.RedactedUrl"/> has a secret in its URL: every tag of its span that holds the
+    /// URL or its path (<c>url.full</c> on .NET 10) gets the redacted URL, and a span name with the path becomes the method alone. Runs when
+    /// the span starts, after the tags are set and before any exporter sees it.
+    /// </summary>
+    private static void RedactUrl(Activity activity, HttpRequestMessage request)
+    {
+        if (!request.Options.TryGetValue(OutboundHttpTelemetry.RedactedUrl, out var redacted))
+        {
+            return;
+        }
+
+        activity.SetTag("url.full", redacted);
+        if (request.RequestUri is not { IsAbsoluteUri: true } uri)
+        {
+            return;
+        }
+
+        var path = uri.AbsolutePath;
+        List<string>? others = null;
+        foreach (var tag in activity.TagObjects)
+        {
+            if (tag.Key != "url.full" && tag.Value is string text && text.Contains(path, StringComparison.Ordinal))
+            {
+                (others ??= []).Add(tag.Key);
+            }
+        }
+
+        foreach (var key in others ?? [])
+        {
+            activity.SetTag(key, redacted);
+        }
+
+        if (activity.DisplayName.Contains(path, StringComparison.Ordinal))
+        {
+            activity.DisplayName = request.Method.Method;
+        }
     }
 
     /// <summary>Invalid settings fail startup with a readable violation instead of a raw exception.</summary>

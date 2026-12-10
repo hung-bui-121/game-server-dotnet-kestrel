@@ -209,7 +209,8 @@ public sealed partial class ModuleRegistry
 
     private void ValidateJobs(GameServerOptions options, List<string> errors)
     {
-        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Ignoring case, as GameServer:Jobs:Settings matches its keys: an override set by an environment variable has an upper-case name.
+        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ValidateJobDeclarations(seen, errors);
 
         // A misspelled override would silently leave the job enabled with its default interval (review minor 7).
@@ -235,9 +236,13 @@ public sealed partial class ModuleRegistry
 
                 if (!seen.TryAdd(job.Name, owner))
                 {
-                    errors.Add(
-                        $"[module {owner}] job '{job.Name}' is already registered by module '{seen[job.Name]}'. " +
-                        "Fix: job names must be unique per deployment; they name the lease document (JOB-01).");
+                    // The dictionary ignores case: tell an exact duplicate from two names an override could not tell apart.
+                    var registered = seen.Keys.First(name => string.Equals(name, job.Name, StringComparison.OrdinalIgnoreCase));
+                    errors.Add(string.Equals(registered, job.Name, StringComparison.Ordinal)
+                        ? $"[module {owner}] job '{job.Name}' is already registered by module '{seen[job.Name]}'. " +
+                            "Fix: job names must be unique per deployment; they name the lease document (JOB-01)."
+                        : $"[module {owner}] job '{job.Name}' differs only by case from job '{registered}' of module '{seen[job.Name]}'. " +
+                            "Fix: job names must be unique ignoring case; an override of GameServer:Jobs:Settings names its job ignoring case (JOB-01).");
                 }
 
                 if (!IsConcrete(job.JobType, typeof(ILeaseJob)))

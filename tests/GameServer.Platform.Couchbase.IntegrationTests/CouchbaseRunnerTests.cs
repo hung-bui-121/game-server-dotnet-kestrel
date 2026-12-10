@@ -177,6 +177,38 @@ public sealed class CouchbaseRunnerTests(CouchbaseFixture fixture) : IClassFixtu
         (await fixture.Store.GetAsync(new DocumentKey("counter_log", $"counter_log::{execution.ReceiptId}:0"), CancellationToken.None)).ShouldNotBeNull();
     }
 
+    /// <summary>
+    /// <c>GameServer:Outbox:FinishQueueCapacity</c> above 0: a receipt without outbox entries is committed pending and without
+    /// expiry, and the finish queue then strips it and sets the expiry <c>committedAt + 25 h</c> (slice 019 FR-003, FR-004).
+    /// </summary>
+    [Fact]
+    public async Task A_receipt_without_entries_is_finished_by_the_finish_queue_after_the_answer()
+    {
+        fixture.RequireCouchbase();
+        using var h = new RunnerHarness(
+            o =>
+            {
+                o.GameId = fixture.GameServer.GameId;
+                o.Outbox.FinishQueueCapacity = 8;
+            },
+            fixture.Store);
+        var request = System.Text.Json.JsonSerializer.Deserialize("{}", h.Registry.GetCommand("probe.nochange").RequestType)!;
+
+        var execution = await h.RunAsync("probe.nochange", request, NewPlayer(), body: "{}");
+
+        execution.Code.ShouldBe(CoreErrorCodes.Ok);
+        var key = ReceiptDocument.KeyFor(execution.ReceiptId!);
+        ReceiptDocument.IsPending((await fixture.Store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull().Content).ShouldBeTrue();
+        (await CouchbaseReceiptExpiryTests.ExpiryOfAsync(fixture, key)).ShouldBeNull();
+
+        (await h.Finisher.DrainOnceAsync(CancellationToken.None)).ShouldBe(1);
+
+        var finished = (await fixture.Store.GetAsync(key, CancellationToken.None)).ShouldNotBeNull();
+        finished.Content.ContainsKey("outboxPending").ShouldBeFalse();
+        var expiry = (await CouchbaseReceiptExpiryTests.ExpiryOfAsync(fixture, key)).ShouldNotBeNull();
+        (expiry - DateTime.UtcNow).ShouldBeInRange(TimeSpan.FromHours(25) - TimeSpan.FromMinutes(1), TimeSpan.FromHours(25) + TimeSpan.FromMinutes(1));
+    }
+
     /// <summary>Slice 016 T053 (FR-031, VERIFY V2 final): a result over its limit is the typed rejection; nothing reaches Couchbase.</summary>
     [Fact]
     public async Task A_result_over_the_limit_is_command_output_too_large_and_writes_nothing()

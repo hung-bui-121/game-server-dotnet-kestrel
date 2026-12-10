@@ -312,6 +312,33 @@ public sealed class AggregateUpgraderTests
         waits.ShouldBe([TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500)]);
     }
 
+    [Fact]
+    public async Task The_upgrade_reads_each_page_only_when_its_documents_are_due()
+    {
+        // A confirming pass (every document current) writes nothing, so only the read pacer slows it: 5 stats documents, pages of 2,
+        // 4 documents per second: page 1 at once, page 2 after 0.5 s, page 3 after 0.5 s.
+        using var split = SplitDocs.Open(file: false);
+        split.Harness.Options.Aggregates.Maintenance.PageSize = 2;
+        for (var i = 0; i < 5; i++)
+        {
+            await split.PutAsync(SplitProbe.Stats, SplitDocs.Doc(3, 1, new JsonObject { ["level"] = i, ["xp"] = 0 }), "c" + i);
+        }
+
+        var clock = split.Harness.Clock;
+        var waits = new List<TimeSpan>();
+        var readPacer = new AggregateUpgradePacer(clock, 4, (wait, _) =>
+        {
+            waits.Add(wait);
+            clock.Advance(wait);
+            return Task.CompletedTask;
+        });
+
+        var result = await Upgrader(split, readPacer).RunAsync(Stats(split), CancellationToken.None);
+
+        result.ToLine().ShouldBe("upgrade stats: scanned 5; written 0; materialized none; rewritten none; current 5; unreadable 0; conflict 0; skipped 0");
+        waits.ShouldBe([TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500)]);
+    }
+
     private static async Task ProfileAsync(SplitStore split, string player)
     {
         var h = split.Harness;
@@ -321,7 +348,7 @@ public sealed class AggregateUpgraderTests
 
     private static GameServer.Aggregates.PlayerAggregateDescriptor Stats(SplitStore split) => split.Harness.Registry.GetAggregate(SplitProbe.Stats);
 
-    private static AggregateUpgrader Upgrader(SplitStore split)
+    private static AggregateUpgrader Upgrader(SplitStore split, AggregateUpgradePacer? readPacer = null)
     {
         var h = split.Harness;
         return new AggregateUpgrader(
@@ -332,7 +359,8 @@ public sealed class AggregateUpgraderTests
             h.Clock,
             h.Options,
             h.Metrics,
-            new AggregateUpgradePacer(h.Clock, 10000, (_, _) => Task.CompletedTask));
+            new AggregateUpgradePacer(h.Clock, 10000, (_, _) => Task.CompletedTask),
+            readPacer ?? new AggregateUpgradePacer(h.Clock, 10000, (_, _) => Task.CompletedTask));
     }
 
     /// <summary>The stored envelope without its time (rev, version and state are what the pass decides).</summary>

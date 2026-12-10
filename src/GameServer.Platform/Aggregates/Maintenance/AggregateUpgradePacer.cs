@@ -3,8 +3,9 @@ using GameServer.Time;
 namespace GameServer.Platform.Aggregates.Maintenance;
 
 /// <summary>
-/// Keeps the bulk upgrade at or below <c>GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond</c> (slice 026 FR-064), and the census at or
-/// below <c>MaxCensusDocumentsPerSecond</c> (026 review r1 m6): document n of a run starts no earlier than <c>start + n / rate</c> on
+/// Keeps the bulk upgrade's writes at or below <c>GameServer:Aggregates:Maintenance:MaxDocumentsPerSecond</c> (slice 026 FR-064), and the
+/// reads of the census and of the bulk upgrade at or below <c>MaxCensusDocumentsPerSecond</c> (026 review r1 m6; one instance per rate, never
+/// shared between reads and writes): document n of a run starts no earlier than <c>start + n / rate</c> on
 /// <see cref="IClock"/>. After a stall (a slow store) the schedule restarts from now, so the documents the stall delayed are not sent in a
 /// burst above the rate.
 /// </summary>

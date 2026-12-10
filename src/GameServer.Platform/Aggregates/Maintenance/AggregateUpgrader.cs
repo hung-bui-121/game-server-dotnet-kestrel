@@ -17,7 +17,8 @@ namespace GameServer.Platform.Aggregates.Maintenance;
 /// analytics. Inserting a target also rewrites the player's profile unchanged (creation anchor, as <see cref="PlayerAggregateWriter"/>), so it
 /// conflicts with a purge that starts meanwhile; a player with an <c>account_deletions</c> record, or without a profile when a target would
 /// be inserted, is skipped. Conflicts with live traffic re-run the document, at most 3 rounds. At most
-/// <c>MaxDocumentsPerSecond</c> documents start per second.
+/// <c>MaxDocumentsPerSecond</c> documents start per second (<c>pacer</c>), and the pass reads at most <c>MaxCensusDocumentsPerSecond</c>
+/// documents per second (<c>readPacer</c>, as the census): a confirming pass writes nothing, so the write rate alone would not slow it.
 /// <para>
 /// Idempotent and restartable: each document is decided from what its transaction reads, so a re-run (after a crash, Ctrl+C or a failure)
 /// writes only what is still old. A document written during the pass may be missing from it (the scan; Couchbase reads its on-disk
@@ -33,7 +34,8 @@ internal sealed class AggregateUpgrader(
     IClock clock,
     GameServerOptions options,
     PlatformMetrics metrics,
-    AggregateUpgradePacer pacer)
+    AggregateUpgradePacer pacer,
+    AggregateUpgradePacer readPacer)
 {
     /// <summary>Transactions per document before it counts as <c>conflict</c> (FR-064).</summary>
     private const int MaxRounds = 3;
@@ -42,7 +44,7 @@ internal sealed class AggregateUpgrader(
     {
         ArgumentNullException.ThrowIfNull(aggregate);
         var result = new AggregateUpgradeResult(aggregate.AggregateId);
-        var pages = AggregateDocumentPages.ReadAsync(scans, store, aggregate.Collection, options.Aggregates.Maintenance.PageSize, pacer: null, cancellationToken);
+        var pages = AggregateDocumentPages.ReadAsync(scans, store, aggregate.Collection, options.Aggregates.Maintenance.PageSize, readPacer, cancellationToken);
         await foreach (var page in pages)
         {
             foreach (var document in page)

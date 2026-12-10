@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using GameServer.Platform.Config;
 using Microsoft.Extensions.Configuration;
 
 namespace GameServer.Platform.Couchbase;
@@ -57,7 +58,7 @@ internal sealed class CouchbaseSettingsCheck(CouchbaseOptions options, GameServe
         {
             result.Errors.Add(
                 $"[couchbase] Couchbase:Password is not set in '{gameServer.DeploymentEnvironment}'. Fix: set the environment variable " +
-                "Couchbase__Password (never in a committed file, OPS-08).");
+                "COUCHBASE_PASSWORD (never in a committed file, OPS-08).");
         }
 
         if (!string.IsNullOrWhiteSpace(options.ConnectionString) && CheckConnectionString(result))
@@ -77,7 +78,7 @@ internal sealed class CouchbaseSettingsCheck(CouchbaseOptions options, GameServe
     {
         if (string.IsNullOrWhiteSpace(value))
         {
-            result.Errors.Add($"[couchbase] {Section}{name} is not set. Fix: set {expected}, e.g. through the environment variable Couchbase__{name}.");
+            result.Errors.Add($"[couchbase] {Section}{name} is not set. Fix: set {expected}, e.g. through the environment variable {EnvironmentVariableNames.ForKey(Section + name)}.");
         }
     }
 

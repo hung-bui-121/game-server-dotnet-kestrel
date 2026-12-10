@@ -11,6 +11,9 @@ namespace GameServer.Platform.Couchbase;
 /// </summary>
 internal sealed class CouchbaseSchema(ModuleRegistry registry, string bucketName, string scopeName)
 {
+    /// <summary>The WHERE of <see cref="CouchbaseProvisioner.OutboxDueIndex"/>: pending and not a dead letter.</summary>
+    internal const string OutboxDueCondition = "outboxPending = true AND IFMISSINGORNULL(outboxDeadLetter, false) = false";
+
     /// <summary><c>txn_meta</c> first (DAT-07: transactions need it before any other write), then the others in ordinal order.</summary>
     public IReadOnlyList<string> Collections() =>
     [
@@ -57,6 +60,21 @@ internal sealed class CouchbaseSchema(ModuleRegistry registry, string bucketName
             .ToArray();
     }
 
+    /// <summary>
+    /// Indexes an earlier framework version created that this one no longer creates, with what the operator must know: the
+    /// provisioner reports one that still exists and never drops it (review r2 I1). The earlier outbox index may be dropped only
+    /// after the plan of <see cref="CouchbaseDocumentStore.PendingOutboxStatement"/> names <see cref="CouchbaseProvisioner.OutboxDueIndex"/>
+    /// on that cluster: without an index that serves it the sweeper's query fails.
+    /// </summary>
+    public static IReadOnlyList<(string Collection, string Name, string Note)> RetiredIndexes() =>
+    [
+        (
+            "receipts",
+            CouchbaseProvisioner.PendingOutboxIndex,
+            $"replaced by {CouchbaseProvisioner.OutboxDueIndex}; drop it only after EXPLAIN of the outbox sweeper's query names " +
+            $"{CouchbaseProvisioner.OutboxDueIndex}, see the deploy guide, 5.5 Provisioning"),
+    ];
+
     /// <summary>Framework, module and purge reference indexes, in creation order.</summary>
     public IReadOnlyList<IndexDefinition> Indexes()
     {
@@ -68,7 +86,10 @@ internal sealed class CouchbaseSchema(ModuleRegistry registry, string bucketName
 
         var indexes = new List<IndexDefinition>
         {
-            Index(CouchbaseProvisioner.PendingOutboxIndex, "receipts", "committedAtUtc", "outboxPending = true"),
+            // The WHERE repeats the predicates of CouchbaseDocumentStore.PendingOutboxStatement word for word (a partial index serves
+            // a query only when the query implies its condition). Dead letters keep outboxPending and no expiry, so an index on
+            // outboxPending alone made every sweep fetch each of them before the first live receipt.
+            Index(CouchbaseProvisioner.OutboxDueIndex, "receipts", "committedAtUtc", OutboxDueCondition),
             Index(CouchbaseProvisioner.ReceiptsPlayerIndex, "receipts", "playerId, committedAtUtc DESC, META().id DESC"),
 
             // (due, id): the due query's ORDER BY reads index order and stops at its LIMIT (no sort of the whole backlog, PERF-07).

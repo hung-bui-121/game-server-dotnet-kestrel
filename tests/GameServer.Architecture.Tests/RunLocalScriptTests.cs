@@ -198,7 +198,7 @@ public sealed class RunLocalScriptTests : IDisposable
         await File.WriteAllTextAsync(probe, probeLine + Environment.NewLine, TestContext.Current.CancellationToken);
         try
         {
-            using var run = ScriptRun.Start(shell, arguments, new Dictionary<string, string?> { ["GameServer__Analytics__TimeZone"] = "Not/AZone" });
+            using var run = ScriptRun.Start(shell, arguments, new Dictionary<string, string?> { ["GAMESERVER_ANALYTICS_TIMEZONE"] = "Not/AZone" });
             var exitCode = await run.WaitForExitAsync(StartTimeout);
 
             exitCode.ShouldBe(6, run.Output);

@@ -112,7 +112,7 @@ public sealed class DeploymentTests
             var errors = new List<string>();
             DeploymentChecks.ValidateSecretSources(fromFile, production, errors);
             errors.Count.ShouldBe(2);
-            errors[0].ShouldContain("Identity__GuestPepper");
+            errors[0].ShouldContain("IDENTITY_GUESTPEPPER");
 
             // Overriding with an environment variable does not help: the secret is still committed in the file.
             var overridden = new ConfigurationBuilder()

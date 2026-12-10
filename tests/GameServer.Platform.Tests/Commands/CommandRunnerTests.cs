@@ -487,4 +487,23 @@ public sealed class CommandRunnerTests : IDisposable
 
         _h.Store.Count(IdentityAggregates.ProfileDescriptor.Collection).ShouldBe(0);
     }
+
+    /// <summary>
+    /// The replay read of the receipt (outside the transaction) that the store did not answer: the client gets the retryable
+    /// <c>REQUEST_TIMEOUT</c> from the error middleware, so the command is counted under that code, not <c>INTERNAL</c>.
+    /// </summary>
+    [Fact]
+    public async Task A_replay_read_the_store_did_not_answer_is_counted_as_request_timeout_and_writes_nothing()
+    {
+        using var metrics = new MetricCollector(_h.Metrics);
+        _h.Store.Faults.TransientReads = true;
+
+        await Should.ThrowAsync<TransientStoreException>(() => _h.RunAsync(IncrementHandler.Operation, new IncrementCommand(5, null)));
+
+        _h.Store.Faults.TransientReads = false;
+        metrics.SumTagged("command_results_total", ("operation", IncrementHandler.Operation), ("code", CoreErrorCodes.RequestTimeout.Name)).ShouldBe(1);
+        metrics.Sum("command_results_total").ShouldBe(1);
+        _h.Store.TransactionAttempts.ShouldBe(0);
+        CounterValue().ShouldBe(0);
+    }
 }

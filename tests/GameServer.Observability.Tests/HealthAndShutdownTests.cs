@@ -4,8 +4,10 @@ using GameServer.Modules.Gm;
 using GameServer.Platform.Commands;
 using GameServer.Platform.LocalStore;
 using GameServer.Platform.Observability;
+using GameServer.Platform.Persistence;
 using GameServer.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 
@@ -71,6 +73,32 @@ public sealed class HealthAndShutdownTests
 
         observed.Host.Store.Faults.Unavailable = false;
         (await GetAsync(client, ObservabilityModule.ReadyRoute)).Status.ShouldBe(200);
+    }
+
+    /// <summary>
+    /// A read the store did not answer reaches the check wrapped in the one exception every such read shares: the description names
+    /// the cause inside it (the store client's timeout), and still no message.
+    /// </summary>
+    [Fact]
+    public async Task The_store_check_names_the_cause_of_a_transient_read_not_its_wrapper()
+    {
+        var wrapped = new TransientStoreException("did not answer the read of receipts/x at node-7", new TimeoutException("node-7 timed out"));
+
+        (await StoreCheckAsync(wrapped)).Description.ShouldBe("Store unreachable (TimeoutException).");
+        (await StoreCheckAsync(new TransientStoreException("injected"))).Description.ShouldBe("Store unreachable (TransientStoreException).");
+        (await StoreCheckAsync(new InvalidOperationException("down", new IOException("socket")))).Description.ShouldBe("Store unreachable (InvalidOperationException).");
+    }
+
+    private static async Task<HealthCheckResult> StoreCheckAsync(Exception failure)
+    {
+        var result = await new StoreHealthCheck(new FailingProbe(failure)).CheckHealthAsync(new HealthCheckContext());
+        result.Status.ShouldBe(HealthStatus.Unhealthy);
+        return result;
+    }
+
+    private sealed class FailingProbe(Exception failure) : IStoreHealthProbe
+    {
+        public Task CheckAsync(CancellationToken cancellationToken) => Task.FromException(failure);
     }
 
     [Fact]

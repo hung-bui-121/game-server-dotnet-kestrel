@@ -11,4 +11,8 @@
     <!-- Configuration binding exactly like the host (JSON with comments, environment variables), no package. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The naming rule of environment variables, shared as source: the resolver stays a project without references. -->
+    <Compile Include="..\..\src\GameServer.Platform\Config\EnvironmentVariableNames.cs" Link="EnvironmentVariableNames.cs" />
+  </ItemGroup>
 </Project>

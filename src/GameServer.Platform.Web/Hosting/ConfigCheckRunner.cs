@@ -13,7 +13,8 @@ namespace GameServer.Platform.Web.Hosting;
 /// catalogs, bundle size when the player API is mapped), plus the analytics requirement of the Staging cheat switch
 /// (<see cref="DevAuditAnalyticsRequirement"/>, only when the switch is on). Resolves no store, validates no secret source and no module options,
 /// runs no <see cref="IStartupCheck"/> (they may need the store or secrets), maps no endpoint, starts no hosted service and binds
-/// no port. Exit 0 with one summary line on stdout, or 1 with the startup report on stderr.
+/// no port. Exit 0 with one summary line on stdout, or 1 with the startup report on stderr; warnings (environment variables with
+/// the old double-underscore names, the config phase) go to stderr either way.
 /// </summary>
 internal static class ConfigCheckRunner
 {
@@ -37,7 +38,7 @@ internal static class ConfigCheckRunner
             }
 
             var warnings = ConfigStartup.Run(services, options, services.GetRequiredService<ModuleRegistry>(), errors);
-            foreach (var warning in warnings)
+            foreach (var warning in services.GetRequiredService<OldEnvironmentVariableWarnings>().Lines.Concat(warnings))
             {
                 await error.WriteLineAsync("warning: " + warning);
             }

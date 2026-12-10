@@ -511,6 +511,34 @@ public sealed class ModuleRegistryTests
         Validate(registry, options).ShouldHaveSingleItem().ShouldBe("[jobs] GameServer:Jobs:Settings:ja.jbo names no registered job. Fix: use one of: ja.job.");
     }
 
+    /// <summary>
+    /// Round 2 E1: an override set by an environment variable carries the job name in upper case
+    /// (<c>GAMESERVER_JOBS_SETTINGS_SWEEP_ENABLED</c>); it names the registered job whatever its case.
+    /// </summary>
+    [Fact]
+    public void A_job_override_names_its_job_whatever_the_case()
+    {
+        var registry = Registry(TestModules.Identity(), TestModules.Counter(), Module("ja", d => new ModuleDescriptor { Name = d.Name, Jobs = [new JobDescriptor("sweep", typeof(NoOpJob), 60)] }));
+        var options = new GameServerOptions { GameId = "test", EnvironmentId = "dev" };
+        options.Jobs.Settings["SWEEP"] = new GameServer.Platform.Jobs.JobOverride { Enabled = false };
+
+        Validate(registry, options).ShouldBeEmpty();
+        options.Jobs.IsJobEnabled("sweep").ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Two_jobs_whose_names_differ_only_by_case_fail_the_start()
+    {
+        var a = Module("ja", d => new ModuleDescriptor { Name = d.Name, Jobs = [new JobDescriptor("shared.job", typeof(NoOpJob), 60)] });
+        var b = Module("jb", d => new ModuleDescriptor { Name = d.Name, Jobs = [new JobDescriptor("Shared.Job", typeof(NoOpJob), 60)] });
+
+        var errors = ValidateWith(a, b);
+
+        errors.ShouldContain(
+            "[module jb] job 'Shared.Job' differs only by case from job 'shared.job' of module 'ja'. " +
+            "Fix: job names must be unique ignoring case; an override of GameServer:Jobs:Settings names its job ignoring case (JOB-01).");
+    }
+
     [Fact]
     public void Job_and_purge_settings_outside_their_bounds_fail()
     {

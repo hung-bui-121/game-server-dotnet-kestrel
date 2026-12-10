@@ -23,8 +23,10 @@ public sealed class StoreHealthCheck(IStoreHealthProbe probe) : IHealthCheck
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // The exception type only; messages may carry connection details.
-            return HealthCheckResult.Unhealthy($"Store unreachable ({ex.GetType().Name}).");
+            // The exception type only; messages may carry connection details. A read the store did not answer is reported as its
+            // cause (the timeout or temporary failure of the store client), not as the wrapper every such read shares.
+            var cause = ex is TransientStoreException { InnerException: { } inner } ? inner : ex;
+            return HealthCheckResult.Unhealthy($"Store unreachable ({cause.GetType().Name}).");
         }
     }
 }

@@ -93,6 +93,12 @@ public sealed class GameServerBuilder
         Registry.Add(module, registration.IsServiceOnly);
         module.ConfigureServices(Services, new ModuleContext(Options.GameId, Options.EnvironmentId, Options.DeploymentEnvironment));
 
+        // A root configuration key the module reads by a host-chosen name is never also a hierarchical key (IAP_GOOGLE_... → Iap:Google:...).
+        if (module is IRootConfigurationKeysModule { RootConfigurationKeys: { Count: > 0 } rootKeys })
+        {
+            ExcludeFromEnvironmentVariableMapping([.. rootKeys]);
+        }
+
         // Lease jobs and deletion steps are resolved per run in their own scope (JOB-01, FR-020); a module may register them itself first.
         foreach (var job in Registry.Modules[^1].Descriptor.Jobs)
         {
@@ -112,6 +118,18 @@ public sealed class GameServerBuilder
             bindings.Register(type, sp => sp.GetRequiredService<ConfigCatalogStore>().Get(type));
         }
 
+        return this;
+    }
+
+    /// <summary>
+    /// Excludes the environment variables named <paramref name="names"/> from the mapping to hierarchical keys
+    /// (<see cref="UppercaseEnvironmentVariablesExtensions.ExcludeFromEnvironmentVariableMapping"/>): for a root configuration key the
+    /// host reads by a name that is upper case with single underscores (<c>MY_SECRET_JSON</c>), which would otherwise also set
+    /// <c>My:Secret:Json</c>. Call it before anything reads or checks that hierarchical key.
+    /// </summary>
+    public GameServerBuilder ExcludeFromEnvironmentVariableMapping(params string[] names)
+    {
+        Host.Configuration.ExcludeFromEnvironmentVariableMapping(names);
         return this;
     }
 
@@ -160,6 +178,8 @@ public static class GameServerBuilderExtensions
     /// <summary>Registers the framework services and binds <see cref="GameServerOptions"/> from <c>GameServer</c>.</summary>
     public static GameServerBuilder AddGameServer(this WebApplicationBuilder builder)
     {
+        // First: the variables named by the rule (COUCHBASE_PASSWORD) join the configuration before anything is bound from it.
+        var environment = builder.Configuration.AddUppercaseEnvironmentVariables();
         var options = builder.Configuration.GetSettings<GameServerOptions>(GameServerOptions.SectionName);
 
         // Resolved once and validated by DeploymentIdentityCheck (FR-003): an invalid value never reads as Development/Test,
@@ -177,6 +197,8 @@ public static class GameServerBuilderExtensions
         services.AddSingleton(options);
         services.AddSingleton(deployment);
         services.AddSingleton(runtime);
+        // Computed when first read (startup), after the host and its modules excluded their root-key variables from the mapping.
+        services.AddSingleton(_ => new OldEnvironmentVariableWarnings(environment?.OldNameWarnings() ?? []));
         // FG-023 (research R9): checks are created one by one from these registrations, each inside its own isolation.
         services.AddSingleton(new StartupCheckRegistrations(services));
         services.AddSingleton<IStartupCheck, DeploymentIdentityCheck>();
@@ -201,6 +223,8 @@ public static class GameServerBuilderExtensions
         AddAnalytics(services);
         services.AddSingleton<OutboxSweeper>();
         services.AddHostedService(sp => sp.GetRequiredService<OutboxSweeper>());
+        services.AddSingleton<ReceiptFinisher>();
+        services.AddHostedService(sp => sp.GetRequiredService<ReceiptFinisher>());
         services.AddSingleton<LeaseStore>();
         services.AddSingleton<LeaseJobRunner>();
         services.AddHostedService(sp => sp.GetRequiredService<LeaseJobRunner>());

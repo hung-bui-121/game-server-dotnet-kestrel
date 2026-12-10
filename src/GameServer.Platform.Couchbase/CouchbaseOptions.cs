@@ -26,7 +26,10 @@ public sealed class CouchbaseOptions
     /// <summary>
     /// Use <c>AttemptContext.GetMulti</c> for bundle reads (DAT-11). Off by default until TST-04 (V23-T1) and the store
     /// conformance suite pass on a real cluster: GetMulti returns no write handle in SDK 3.10, so every changed aggregate
-    /// is re-read before replace and a concurrent commit aborts the attempt (review M3).
+    /// is re-read before replace and a concurrent commit aborts the attempt (review M3). Assessed again and left off: the
+    /// only measurement (PCR platform, V23-T1, a localhost cluster) shows no gain (GetMulti median 1.53–2.80 ms against 1.25–2.91 ms
+    /// for sequential reads of 4 documents), and with it every written document costs one more get plus a deep comparison. The default
+    /// stays an owner decision until it is measured on a cluster with real network latency.
     /// </summary>
     public bool UseGetMulti { get; set; }
 

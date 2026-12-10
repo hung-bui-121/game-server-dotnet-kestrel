@@ -5,14 +5,24 @@ namespace GameServer.Platform.Caching;
 
 /// <summary>
 /// Per-instance cache with a fixed TTL measured on <see cref="IClock"/> (PERF-08: session, profile, permission,
-/// gate caches ≤ 60 s). Expired entries are evicted on access and on a size threshold.
+/// gate caches ≤ 60 s). Expired entries are evicted on access and, at the size threshold, by a sweep that runs at most once per
+/// sweep interval (<see cref="SweepGate"/>): a cache whose entries are all live is not scanned on every <see cref="Set"/>.
 /// </summary>
 public sealed class ExpiringCache<TKey, TValue>(IClock clock, TimeSpan ttl, int sweepThreshold = 100_000)
     where TKey : notnull
 {
     private readonly ConcurrentDictionary<TKey, Entry> _entries = new();
+    private readonly SweepGate _sweepGate = new(ttl);
+
+    private int _sweeps;
 
     public TimeSpan Ttl { get; } = ttl;
+
+    /// <summary>Sweeps run so far (tests).</summary>
+    internal int Sweeps => Volatile.Read(ref _sweeps);
+
+    /// <summary>Entries held, live or expired (tests).</summary>
+    internal int Count => _entries.Count;
 
     public bool TryGet(TKey key, out TValue value)
     {
@@ -34,12 +44,13 @@ public sealed class ExpiringCache<TKey, TValue>(IClock clock, TimeSpan ttl, int 
             return;
         }
 
-        if (_entries.Count >= sweepThreshold)
+        var now = clock.UtcNow;
+        if (_sweepGate.TryEnter(now) && _entries.Count >= sweepThreshold)
         {
-            Sweep();
+            Sweep(now);
         }
 
-        _entries[key] = new Entry(value, clock.UtcNow + Ttl);
+        _entries[key] = new Entry(value, now + Ttl);
     }
 
     public async ValueTask<TValue> GetOrAddAsync(TKey key, Func<TKey, Task<TValue>> factory)
@@ -56,9 +67,9 @@ public sealed class ExpiringCache<TKey, TValue>(IClock clock, TimeSpan ttl, int 
 
     public void Remove(TKey key) => _entries.TryRemove(key, out _);
 
-    private void Sweep()
+    private void Sweep(DateTimeOffset now)
     {
-        var now = clock.UtcNow;
+        Interlocked.Increment(ref _sweeps);
         foreach (var (key, entry) in _entries)
         {
             if (entry.ExpiresAt <= now)

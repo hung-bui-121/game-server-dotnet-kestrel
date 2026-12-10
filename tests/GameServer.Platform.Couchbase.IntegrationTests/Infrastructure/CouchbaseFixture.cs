@@ -45,6 +45,10 @@ public class CouchbaseFixture : IAsyncLifetime
             return;
         }
 
+        // COUCHBASE_USERNAME / COUCHBASE_PASSWORD are also the production names of Couchbase:Username / Couchbase:Password, so since
+        // the upper-case variables bind they set those keys in any host that reads the process environment too. Not renamed: the
+        // meaning is the same (the credential of this cluster), in-process hosts add their own settings after the environment
+        // sources (theirs win), and child hosts start without the inherited variables.
         Options = new CouchbaseOptions
         {
             ConnectionString = connectionString,

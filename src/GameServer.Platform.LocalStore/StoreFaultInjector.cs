@@ -36,11 +36,29 @@ public sealed class StoreFaultInjector
     /// <summary>When true, every read and transaction fails as if the store were unreachable (health tests).</summary>
     public bool Unavailable { get; set; }
 
+    /// <summary>
+    /// When true, every read outside a transaction (<c>GetAsync</c>, <c>GetManyAsync</c>) fails as a read the store did not answer in
+    /// time (<see cref="TransientStoreException"/>, what the Couchbase store throws for a key-value timeout or temporary failure), until
+    /// it is set back. Transactions and their reads are not affected: the Couchbase store never reports a transaction's failure as this
+    /// exception. <see cref="Unavailable"/> wins when both are set.
+    /// </summary>
+    public bool TransientReads { get; set; }
+
     internal void ThrowIfUnavailable()
     {
         if (Unavailable)
         {
             throw new InvalidOperationException("Store unavailable (injected fault).");
+        }
+    }
+
+    /// <summary><see cref="ThrowIfUnavailable"/>, then <see cref="TransientReads"/>: the check of a read outside a transaction.</summary>
+    internal void ThrowIfReadFails()
+    {
+        ThrowIfUnavailable();
+        if (TransientReads)
+        {
+            throw new TransientStoreException("Store read timed out (injected fault).");
         }
     }
 

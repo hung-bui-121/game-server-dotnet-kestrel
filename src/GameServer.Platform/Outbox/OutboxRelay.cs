@@ -45,6 +45,13 @@ public interface IOutboxRelay
     Task<bool> TryRelayAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken);
 
     /// <summary>
+    /// <see cref="TryRelayAsync"/> for a receipt without outbox entries, from the two facts finishing it needs (the finish queue
+    /// keeps these instead of the whole receipt): marks the receipt committed at <paramref name="committedAt"/> relayed and sets
+    /// its expiry. Returns true when it was marked, or superseded by a later commit.
+    /// </summary>
+    Task<bool> TryFinishAsync(DocumentKey receiptKey, string receiptId, DateTimeOffset committedAt, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Finishes an already relayed receipt again without delivering anything: a transactional rewrite (the account purge's
     /// anonymization) drops the document expiry, and a <c>v0.7.0</c> receipt still holds its delivered outbox. Best effort:
     /// returns false and logs when the store refused.
@@ -124,19 +131,34 @@ public sealed class OutboxRelay : IOutboxRelay
 
         if (!allDelivered)
         {
-            await RecordFailureAsync(receiptKey, receipt, cancellationToken);
+            // A relay cut short by shutdown is no failed attempt: nothing is recorded, the sweeper relays the receipt again.
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                await RecordFailureAsync(receiptKey, receipt, cancellationToken);
+            }
+
             return false;
         }
 
+        return await TryFinishAsync(receiptKey, receipt.ReceiptId, receipt.CommittedAt, cancellationToken);
+    }
+
+    public async Task<bool> TryFinishAsync(DocumentKey receiptKey, string receiptId, DateTimeOffset committedAt, CancellationToken cancellationToken)
+    {
         ReceiptMarkOutcome outcome;
         try
         {
-            outcome = await _store.MarkOutboxRelayedAsync(receiptKey, receipt.CommittedAt, RemainingRetention(receipt), cancellationToken);
+            outcome = await _store.MarkOutboxRelayedAsync(receiptKey, committedAt, RemainingRetention(committedAt), cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Shutdown: the receipt stays pending for the sweeper of another instance or of the next start.
+            return false;
         }
         catch (Exception ex)
         {
             _metrics.OutboxRelayFailed("mark_relayed");
-            _logger.LogWarning(ex, "Could not mark receipt {ReceiptId} relayed; the sweeper will retry.", receipt.ReceiptId);
+            _logger.LogWarning(ex, "Could not mark receipt {ReceiptId} relayed; the sweeper will retry.", receiptId);
             return false;
         }
 
@@ -146,14 +168,14 @@ public sealed class OutboxRelay : IOutboxRelay
                 return true;
             case ReceiptMarkOutcome.Skipped:
                 // Every entry was delivered; the receipt under the key now belongs to a later commit, which its own relay finishes.
-                _logger.LogDebug("Receipt {ReceiptId} was superseded by a later commit before it was marked relayed.", receipt.ReceiptId);
+                _logger.LogDebug("Receipt {ReceiptId} was superseded by a later commit before it was marked relayed.", receiptId);
                 return true;
             case ReceiptMarkOutcome.Missing:
-                _logger.LogDebug("Receipt {ReceiptId} was not found when marked relayed (expired, purged or not visible yet).", receipt.ReceiptId);
+                _logger.LogDebug("Receipt {ReceiptId} was not found when marked relayed (expired, purged or not visible yet).", receiptId);
                 return false;
             default:
                 _metrics.OutboxRelayFailed("mark_relayed");
-                _logger.LogWarning("Receipt {ReceiptId} kept changing while it was marked relayed; the sweeper will retry.", receipt.ReceiptId);
+                _logger.LogWarning("Receipt {ReceiptId} kept changing while it was marked relayed; the sweeper will retry.", receiptId);
                 return false;
         }
     }
@@ -163,7 +185,7 @@ public sealed class OutboxRelay : IOutboxRelay
         ReceiptMarkOutcome outcome;
         try
         {
-            outcome = await _store.MarkOutboxRelayedAsync(receiptKey, receipt.CommittedAt, RemainingRetention(receipt), cancellationToken);
+            outcome = await _store.MarkOutboxRelayedAsync(receiptKey, receipt.CommittedAt, RemainingRetention(receipt.CommittedAt), cancellationToken);
         }
         catch (Exception ex)
         {
@@ -228,7 +250,10 @@ public sealed class OutboxRelay : IOutboxRelay
         }
     }
 
-    /// <summary>One entry to its consumer; false (logged, counted) when no consumer handles the kind or the consumer threw.</summary>
+    /// <summary>
+    /// One entry to its consumer; false (logged, counted) when no consumer handles the kind or the consumer threw. A delivery
+    /// cancelled by <paramref name="cancellationToken"/> (shutdown) is false too, without a metric or a log line.
+    /// </summary>
     private async Task<bool> DeliverAsync(OutboxEntry entry, ReceiptDocument receipt, CancellationToken cancellationToken)
     {
         if (!_consumers.TryGetValue(entry.Kind, out var consumer))
@@ -245,6 +270,10 @@ public sealed class OutboxRelay : IOutboxRelay
             await consumer.HandleAsync(delivery, cancellationToken);
             return true;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
         catch (Exception ex)
         {
             _metrics.OutboxRelayFailed(entry.Kind);
@@ -257,9 +286,9 @@ public sealed class OutboxRelay : IOutboxRelay
     /// Expiry of a finished receipt: <c>committedAt + ReceiptRetentionHours</c>, as the time left from now (FR-001). A receipt
     /// relayed after its retention (sweeper after an outage) still gets <see cref="MinimumExpiry"/>, never "no expiry".
     /// </summary>
-    private TimeSpan RemainingRetention(ReceiptDocument receipt)
+    private TimeSpan RemainingRetention(DateTimeOffset committedAt)
     {
-        var remaining = receipt.CommittedAt + _retention - _clock.UtcNow;
+        var remaining = committedAt + _retention - _clock.UtcNow;
         return remaining < MinimumExpiry ? MinimumExpiry : remaining;
     }
 
@@ -271,13 +300,12 @@ public sealed class OutboxRelay : IOutboxRelay
     private async Task RecordFailureAsync(DocumentKey receiptKey, ReceiptDocument receipt, CancellationToken cancellationToken)
     {
         var attempts = receipt.OutboxAttempts + 1;
-        var delaySeconds = Math.Min(_settings.MaxRetryDelaySeconds, _settings.RetryDelaySeconds * Math.Pow(2, attempts - 1));
         var deadLetter = attempts >= _settings.MaxRelayAttempts;
         ReceiptMarkOutcome outcome;
         try
         {
             outcome = await _store.MarkOutboxFailedAsync(
-                receiptKey, receipt.CommittedAt, attempts, _clock.UtcNow.AddSeconds(delaySeconds), deadLetter, cancellationToken);
+                receiptKey, receipt.CommittedAt, attempts, _clock.UtcNow + _settings.RetryDelay(attempts), deadLetter, cancellationToken);
         }
         catch (Exception ex)
         {

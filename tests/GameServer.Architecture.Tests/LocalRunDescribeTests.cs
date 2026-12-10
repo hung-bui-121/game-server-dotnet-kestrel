@@ -126,16 +126,27 @@ public sealed class LocalRunDescribeTests : IDisposable
         layered.DataFolderSetting.ShouldBe("../../.local/data");
         layered.LogFolder.ShouldBe(Slashed(Path.Combine(HostDir, "base-logs")));
 
-        var overridden = Describe(HostDir, [KeyValuePair.Create("FileStore__Folder", (string?)Path.Combine(_root, "env-data"))]);
+        var overridden = Describe(HostDir, [KeyValuePair.Create("FILESTORE_FOLDER", (string?)Path.Combine(_root, "env-data"))]);
         overridden.DataFolder.ShouldBe(Slashed(Path.Combine(_root, "env-data")));
+    }
+
+    /// <summary>As the host: a variable with the old double-underscore name is still read, and the name of the rule wins over it.</summary>
+    [Fact]
+    public void An_old_variable_name_is_still_read_and_the_new_name_wins_whatever_its_origin()
+    {
+        WriteHost(profileVariables: """, "FileStore__Folder": "profile-old" """);
+
+        Describe(HostDir).DataFolder.ShouldBe(Slashed(Path.Combine(HostDir, "profile-old")));
+        Describe(HostDir, [KeyValuePair.Create("FILESTORE_FOLDER", (string?)"env-new")]).DataFolder.ShouldBe(Slashed(Path.Combine(HostDir, "env-new")));
+        Describe(HostDir, [KeyValuePair.Create("Filestore_Folder", (string?)"env-mixed")]).DataFolder.ShouldBe(Slashed(Path.Combine(HostDir, "profile-old")));
     }
 
     [Fact]
     public void Profile_variables_override_inherited_ones_and_defaults_apply_when_unset()
     {
-        WriteHost(profileVariables: """, "FileStore__Folder": "profile-data" """);
+        WriteHost(profileVariables: """, "FILESTORE_FOLDER": "profile-data" """);
 
-        var description = Describe(HostDir, [KeyValuePair.Create("FileStore__Folder", (string?)"env-data")]);
+        var description = Describe(HostDir, [KeyValuePair.Create("FILESTORE_FOLDER", (string?)"env-data")]);
         description.DataFolder.ShouldBe(Slashed(Path.Combine(HostDir, "profile-data")));
         description.LogFolder.ShouldBe(Slashed(Path.Combine(HostDir, "logs")));
 

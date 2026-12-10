@@ -73,6 +73,40 @@ public sealed class RequestLogTests
         }
     }
 
+    /// <summary>
+    /// Round 2 L1: every 503 the framework answers is retryable (a store read that timed out, maintenance, an unknown commit), so its
+    /// request event is a Warning; an Error-level alert on request events keeps meaning "a request failed for good".
+    /// </summary>
+    [Fact]
+    public async Task A_503_request_event_is_a_Warning()
+    {
+        await using var session = await RequestLogHost.StartAsync();
+        var player = session.Host.PlayerClient("p_503");
+
+        session.Host.Store.Faults.TransientReads = true;
+        var response = await player.PostProtobufAsync(SnapshotRoute, new SnapshotRequest());
+        session.Host.Store.Faults.TransientReads = false;
+
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        var entry = await session.EventAsync(response);
+        entry.Properties["Status"].ShouldBe(503);
+        entry.Properties["ResultCode"].ShouldBe("REQUEST_TIMEOUT");
+        entry.Level.ShouldBe(LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_500_request_event_is_an_Error()
+    {
+        await using var session = await RequestLogHost.StartAsync();
+
+        var response = await session.Host.PlayerClient("p_500").PostBytesAsync(RequestLogHost.FailRoute, [], ProtobufHttp.NewRequestId());
+
+        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        var entry = await session.EventAsync(response);
+        entry.Properties["Status"].ShouldBe(500);
+        entry.Level.ShouldBe(LogLevel.Error);
+    }
+
     [Fact]
     public async Task An_excluded_path_is_not_logged_by_segment_prefix_and_case_insensitively()
     {
@@ -235,7 +269,7 @@ public sealed class RequestLogTests
         session.Gate.Maintenance = true;
         var maintenance = await player.PostProtobufAsync(SnapshotRoute, new SnapshotRequest());
         session.Gate.Maintenance = false;
-        results.Add((new("gate maintenance", "POST", SnapshotRoute, "Player", null, null, null, 503, "MAINTENANCE", LogLevel.Error), await session.EventAsync(maintenance)));
+        results.Add((new("gate maintenance", "POST", SnapshotRoute, "Player", null, null, null, 503, "MAINTENANCE", LogLevel.Warning), await session.EventAsync(maintenance)));
 
         // 14. GM request (staff actor).
         var gm = await host.GmClient("staff_1", "counter.read").GetAsync("/gm/v1/counter/" + login.PlayerId);

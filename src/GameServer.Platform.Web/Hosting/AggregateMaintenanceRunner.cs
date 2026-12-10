@@ -138,7 +138,8 @@ internal static class AggregateMaintenanceRunner
             clock,
             options,
             services.GetRequiredService<PlatformMetrics>(),
-            new AggregateUpgradePacer(clock, options.Aggregates.Maintenance.MaxDocumentsPerSecond, Task.Delay));
+            new AggregateUpgradePacer(clock, options.Aggregates.Maintenance.MaxDocumentsPerSecond, Task.Delay),
+            new AggregateUpgradePacer(clock, options.Aggregates.Maintenance.MaxCensusDocumentsPerSecond, Task.Delay));
         var results = new List<AggregateUpgradeResult>(aggregates.Length);
         foreach (var aggregate in aggregates)
         {

@@ -23,8 +23,12 @@ public sealed class DataProtectionSettings
     /// <summary>Written next to each encrypted key so a later master-key rotation can keep reading old keys.</summary>
     public string MasterKeyId { get; set; } = "k1";
 
-    /// <summary>Retired master keys still able to decrypt: id → base64 key.</summary>
-    public Dictionary<string, string> PreviousMasterKeys { get; set; } = [];
+    /// <summary>
+    /// Retired master keys still able to decrypt: id → base64 key. Ids are matched ignoring case (the configuration binder fills this
+    /// instance): an environment variable can only spell an id in upper case (<c>DATAPROTECTION_PREVIOUSMASTERKEYS_K1</c> serves the
+    /// keys written under <c>k1</c>).
+    /// </summary>
+    public Dictionary<string, string> PreviousMasterKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public int KeyLifetimeDays { get; set; } = 90;
 
@@ -107,7 +111,7 @@ public sealed class DataProtectionSettings
             if (!gameServer.AllowsDevelopmentTools)
             {
                 yield return $"[dataprotection] DataProtection:MasterKey is not set in '{gameServer.DeploymentEnvironment}'. " +
-                    "Fix: provide 32 random bytes (base64) through the secret provider (DataProtection__MasterKey); keys must be encrypted at rest (OPS-04).";
+                    "Fix: provide 32 random bytes (base64) through the secret provider (DATAPROTECTION_MASTERKEY); keys must be encrypted at rest (OPS-04).";
             }
         }
         else if (master.Length != 32)
@@ -120,9 +124,10 @@ public sealed class DataProtectionSettings
             yield return "[dataprotection] every DataProtection:PreviousMasterKeys entry must be base64 of exactly 32 bytes.";
         }
 
-        if (string.IsNullOrWhiteSpace(MasterKeyId) || PreviousMasterKeys.ContainsKey(MasterKeyId))
+        // Ignoring case whatever comparer the dictionary has: a previous id that only differs by case would be shadowed by the current key.
+        if (string.IsNullOrWhiteSpace(MasterKeyId) || PreviousMasterKeys.Keys.Any(id => string.Equals(id, MasterKeyId, StringComparison.OrdinalIgnoreCase)))
         {
-            yield return "[dataprotection] DataProtection:MasterKeyId must be set and differ from every previous master key id.";
+            yield return "[dataprotection] DataProtection:MasterKeyId must be set and differ from every previous master key id (ids are compared ignoring case).";
         }
 
         if (RefreshMinutes is < 1 or > 60)

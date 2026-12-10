@@ -265,16 +265,23 @@ internal sealed class AggregateReadSet
 
     /// <summary>
     /// 026 review r2 m1: the read-only transaction failed or did not finish within <see cref="ConsistentRead"/>. That is a store read that
-    /// failed, not a command's conflict or failed commit: it is thrown as the <see cref="TimeoutException"/> of a read the store did not
-    /// answer (the transaction's exception inside), which no caller maps as a transaction outcome; the error middleware logs it once
-    /// ("Unhandled exception.") and answers <c>INTERNAL</c>, as for a failed plain read.
+    /// failed, not a command's conflict or failed commit, so it is thrown as an exception no caller maps as a transaction outcome (the
+    /// transaction's exception inside). A cause that passes on its own (the transaction ran out of time on conflicts, or the store
+    /// marked its failure <see cref="TransactionFailedException.IsTransient"/>) is the <see cref="TransientStoreException"/> of a read the
+    /// store did not answer: one Warning and the retryable <c>REQUEST_TIMEOUT</c>, as for a failed plain read. Any other cause
+    /// (permissions, an unknown collection) is a <see cref="TimeoutException"/>, which the error middleware logs once as an Error
+    /// ("Unhandled exception.") and answers <c>INTERNAL</c>.
     /// </summary>
-    private TimeoutException ReadAgainFailed(Exception transactionFailure, DocumentKey[] sourceKeys, DocumentKey[] targetKeys) =>
-        new(
+    private Exception ReadAgainFailed(Exception transactionFailure, DocumentKey[] sourceKeys, DocumentKey[] targetKeys)
+    {
+        var message =
             $"Reading split aggregates of player {PlayerId} again in a read-only transaction failed " +
             $"(sources {string.Join(", ", sourceKeys)}; targets {string.Join(", ", targetKeys)}; bound {ConsistentRead.Expiration.TotalSeconds:0} s): " +
-            transactionFailure.Message,
-            transactionFailure);
+            transactionFailure.Message;
+        return transactionFailure is TransactionConflictExpiredException or TransactionFailedException { IsTransient: true }
+            ? new TransientStoreException(message, transactionFailure)
+            : new TimeoutException(message, transactionFailure);
+    }
 
     private DocumentKey[] KeysAt(List<int> positions)
     {

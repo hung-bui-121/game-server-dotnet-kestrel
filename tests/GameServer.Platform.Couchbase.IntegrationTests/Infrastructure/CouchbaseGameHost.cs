@@ -44,6 +44,10 @@ public sealed class CouchbaseGameHost : IAsyncDisposable
         values["GameServer:GameId"] = fixture.GameServer.GameId;
         values["GameServer:EnvironmentId"] = fixture.GameServer.EnvironmentId;
         values["GameServer:Store"] = nameof(StoreKind.Couchbase);
+
+        // The tests on this host read receipts right after a response: every receipt is finished before its command answers, as on
+        // the InMemory and File hosts (unset, a Couchbase host finishes a receipt without outbox entries after the answer).
+        values["GameServer:Outbox:FinishQueueCapacity"] = "0";
         settings?.Invoke(values);
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions

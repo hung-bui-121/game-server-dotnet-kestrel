@@ -54,7 +54,7 @@ public static class GameServerApplicationExtensions
         }
 
         errors.AddRange(options.RequestLog.Validate());
-        RunStartupChecks(services, errors, [.. configWarnings, .. HostWarnings(catalog, options)]);
+        RunStartupChecks(services, errors, [.. configWarnings, .. HostWarnings(services, catalog, options)]);
         ValidateModuleOptions(services, errors);
         var forwarded = DeploymentChecks.BuildForwardedHeaders(options, errors);
 
@@ -204,12 +204,14 @@ public static class GameServerApplicationExtensions
             : null;
 
     /// <summary>
-    /// Warnings of the host itself: untyped wire mappers (FG-028, one per section), the request-log volume (FR-086) and the Staging
-    /// cheat switch (slice 021 FR-002).
+    /// Warnings of the host itself: environment variables with the old double-underscore names (one per variable), untyped wire
+    /// mappers (FG-028, one per section), the request-log volume (FR-086), the Staging cheat switch (slice 021 FR-002) and a
+    /// finish queue without a sweeper.
     /// </summary>
-    private static List<string> HostWarnings(WireCatalog catalog, GameServerOptions options)
+    private static List<string> HostWarnings(IServiceProvider services, WireCatalog catalog, GameServerOptions options)
     {
-        var warnings = new List<string>(catalog.ValidationWarnings);
+        var warnings = new List<string>(services.GetRequiredService<OldEnvironmentVariableWarnings>().Lines);
+        warnings.AddRange(catalog.ValidationWarnings);
         if (RequestLogVolumeWarning(options) is { } volume)
         {
             warnings.Add(volume);
@@ -218,6 +220,11 @@ public static class GameServerApplicationExtensions
         if (options.StagingCheatWarning() is { } cheats)
         {
             warnings.Add(cheats);
+        }
+
+        if (options.Outbox.UnsweptFinishQueueWarning(options.Store) is { } unswept)
+        {
+            warnings.Add(unswept);
         }
 
         return warnings;

@@ -221,6 +221,58 @@ public sealed class CounterpartyRunnerTests
         h.Store.Peek(new DocumentKey(CounterpartyModule.Claims, "nobody")).ShouldBeNull();
     }
 
+    [Fact]
+    public async Task A_claim_move_re_reads_the_counterparty_documents_the_bundle_read_found_missing_after_staging_the_move()
+    {
+        using var h = Harness();
+        await SeedClaimWithoutBankAsync(h, "c1");
+        var recording = new RecordingStore(h.Store);
+
+        var execution = await h.RunAsync(GiveHandler.Operation, new GiveRequest(Other, 3, "reassign"), Actor, runner: h.CreateRunner(recording));
+
+        Result(execution).Reassignment.ShouldBe("Reassigned");
+        recording.Operations.ShouldBe(
+            ["read pa_cp_purse,pa_cp_note,pa_cp_bank,receipts", "read cp_claims", "replace cp_claims", "read pa_cp_bank", "insert receipts"]);
+        h.Store.Peek(new DocumentKey(CounterpartyModule.Claims, "c1"))!["playerId"]!.GetValue<string>().ShouldBe(Actor);
+    }
+
+    [Fact]
+    public async Task A_counterparty_document_created_between_the_bundle_read_and_the_claim_read_re_runs_the_claim_move()
+    {
+        using var h = Harness();
+        await SeedClaimWithoutBankAsync(h, "c1");
+        var recording = new RecordingStore(h.Store);
+        var created = false;
+        recording.AfterRead = async keys =>
+        {
+            // After the first attempt's bundle read: the counterparty's own command creates its bank before the claim is read.
+            if (!created && keys.Count > 1)
+            {
+                created = true;
+                await DepositAsync(h, Other, 10);
+            }
+        };
+
+        var execution = await h.RunAsync(GiveHandler.Operation, new GiveRequest(Other, 3, "reassign"), Actor, runner: h.CreateRunner(recording));
+
+        recording.BodyRuns.ShouldBe(2, "the first attempt decided on a missing bank that exists now");
+        Result(execution).CounterpartyBank.ShouldBe(13, "the re-run read the bank the deposit created");
+        State(h, CounterpartyModule.Bank, Other).ShouldBe(13);
+        h.Store.Peek(new DocumentKey(CounterpartyModule.Claims, "c1"))!["playerId"]!.GetValue<string>().ShouldBe(Actor);
+    }
+
+    [Fact]
+    public async Task A_claim_move_from_a_counterparty_whose_documents_exist_reads_nothing_more()
+    {
+        using var h = Harness();
+        await DepositAsync(h, Other, 10, claim: "c1");
+        var recording = new RecordingStore(h.Store);
+
+        (await h.RunAsync(GiveHandler.Operation, new GiveRequest(Other, 3, "reassign"), Actor, runner: h.CreateRunner(recording))).Code.ShouldBe(CoreErrorCodes.Ok);
+
+        recording.Operations.Count(o => o.StartsWith("read ", StringComparison.Ordinal)).ShouldBe(2, "the bundle read and the claim read");
+    }
+
     [Theory]
     [InlineData("reassign-third", "the expected and the new owner must be the actor's player and the counterparty")]
     [InlineData("claim-reassign", "used claim 'cp_claims/c1' twice")]
@@ -270,6 +322,11 @@ public sealed class CounterpartyRunnerTests
 
     private static async Task DepositAsync(RunnerHarness h, string playerId, long amount, string? claim = null) =>
         (await h.RunAsync(DepositHandler.Operation, new DepositRequest(amount, claim), playerId)).Code.ShouldBe(CoreErrorCodes.Ok);
+
+    /// <summary>A claim marker of <see cref="Other"/>, who has no <c>cp_bank</c> document (as an identity mapping without an account).</summary>
+    private static async Task SeedClaimWithoutBankAsync(RunnerHarness h, string claim) =>
+        (await h.Store.InsertIfAbsentAsync(
+            new DocumentKey(CounterpartyModule.Claims, claim), new JsonObject { ["playerId"] = Other }, CancellationToken.None)).ShouldBeTrue();
 
     private static long State(RunnerHarness h, string aggregateId, string playerId) =>
         h.Store.Peek(CounterpartyModule.Key(aggregateId, playerId)).ShouldNotBeNull()["state"]!["value"]?.GetValue<long>() ?? 0;

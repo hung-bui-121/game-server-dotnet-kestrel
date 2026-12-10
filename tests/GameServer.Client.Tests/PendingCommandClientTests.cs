@@ -107,7 +107,13 @@ public sealed class PendingCommandClientTests : IDisposable
         client.PendingCommands.ShouldBeEmpty();
     }
 
-    public static TheoryData<string> UnknownOutcomes() => new("network", "invalid response", "COMMIT_UNKNOWN_RETRY", "AGGREGATE_VERSION_AHEAD");
+    /// <summary>
+    /// <c>RATE_LIMITED</c> (e.g. <c>Iap:VerifyPerPlayerPerMinute</c> on the purchase route) commits nothing, but it is retryable, so the
+    /// entry stays for a resend with the same request id; here its <c>retry_after_ms</c> is past <c>MaxRetryAfter</c>, so the SDK throws
+    /// instead of waiting.
+    /// </summary>
+    public static TheoryData<string> UnknownOutcomes() =>
+        new("network", "invalid response", "COMMIT_UNKNOWN_RETRY", "AGGREGATE_VERSION_AHEAD", "RATE_LIMITED");
 
     [Theory]
     [MemberData(nameof(UnknownOutcomes))]
@@ -120,6 +126,7 @@ public sealed class PendingCommandClientTests : IDisposable
             "network" => _ => throw new TransportException("dropped"),
             "invalid response" => _ => new TransportResponse(404, "text/html", [1]),
             "COMMIT_UNKNOWN_RETRY" => _ => FakeTransport.Envelope(503, "COMMIT_UNKNOWN_RETRY", retryable: true, codeNumber: 13, retryAfterMs: 1000),
+            "RATE_LIMITED" => _ => FakeTransport.Envelope(429, "RATE_LIMITED", retryable: true, codeNumber: 7, retryAfterMs: 45_000),
             _ => _ => FakeTransport.Envelope(503, "AGGREGATE_VERSION_AHEAD", retryable: true, codeNumber: 24, retryAfterMs: 1000),
         };
 

@@ -114,7 +114,8 @@ public sealed class GameServerOptions
     public bool AllowsDevProfile => AllowsDevelopmentTools || (IsStaging && Staging.AllowCheatModule);
 
     /// <summary>Bounds of the background work settings (data-model.md); checked at startup with the module registry.</summary>
-    public IEnumerable<string> ValidateBackgroundWork() => Transactions.Validate().Concat(Jobs.Validate(Transactions)).Concat(Purge.Validate());
+    public IEnumerable<string> ValidateBackgroundWork() =>
+        Transactions.Validate().Concat(Jobs.Validate(Transactions)).Concat(Purge.Validate()).Concat(Outbox.Validate());
 
     /// <summary>
     /// Slice 021 FR-003: the Staging cheat switch is refused wherever it would not apply but someone might believe it does
@@ -348,8 +349,29 @@ public sealed class QuerySettings
     }
 }
 
+/// <summary>Section <c>GameServer:Outbox</c> (JOB-02, OPS-05): the relay of committed receipts, inline, queued and swept.</summary>
 public sealed class OutboxSettings
 {
+    /// <summary>The documented ranges; every default is inside them.</summary>
+    internal const int MinSweepIntervalSeconds = 1;
+    internal const int MaxSweepIntervalSeconds = 3600;
+    internal const int MinMinAgeSeconds = 0;
+    internal const int MaxMinAgeSeconds = 3600;
+    internal const int MinBatchSize = 1;
+    internal const int MaxBatchSize = 1000;
+    internal const int MinMaxRelayAttempts = 1;
+    internal const int MaxMaxRelayAttempts = 100;
+    internal const int MinRetryDelaySeconds = 1;
+    internal const int MaxMaxRetryDelaySeconds = 86400;
+    internal const int MaxFirstRetryDelaySeconds = 3600;
+    internal const int MinFinishQueueCapacity = 0;
+    internal const int MaxFinishQueueCapacity = 65536;
+    internal const int MinSweepBudgetSeconds = 1;
+    internal const int MaxSweepBudgetSeconds = 600;
+
+    /// <summary><see cref="FinishQueueCapacity"/> of a Couchbase host that does not set it.</summary>
+    internal const int DefaultCouchbaseFinishQueueCapacity = 2048;
+
     public bool InlineRelayEnabled { get; set; } = true;
 
     public bool SweeperEnabled { get; set; } = true;
@@ -360,7 +382,15 @@ public sealed class OutboxSettings
     /// <summary>Receipts younger than this are left to the inline relay.</summary>
     public int MinAgeSeconds { get; set; } = 10;
 
+    /// <summary>Receipts one sweeper query returns; a run fetches further batches within <see cref="SweepBudgetSeconds"/>.</summary>
     public int BatchSize { get; set; } = 100;
+
+    /// <summary>
+    /// <c>GameServer:Outbox:SweepBudgetSeconds</c>: the longest time one sweep run keeps fetching batches. A run goes on only while
+    /// its last batch came back full and relayed at least one receipt, so a backlog is drained without waiting
+    /// <see cref="SweepIntervalSeconds"/> per batch.
+    /// </summary>
+    public int SweepBudgetSeconds { get; set; } = 20;
 
     /// <summary>Failed relays before a receipt is dead-lettered.</summary>
     public int MaxRelayAttempts { get; set; } = 10;
@@ -369,6 +399,68 @@ public sealed class OutboxSettings
     public int RetryDelaySeconds { get; set; } = 30;
 
     public int MaxRetryDelaySeconds { get; set; } = 3600;
+
+    /// <summary>
+    /// <c>GameServer:Outbox:FinishQueueCapacity</c>: receipts without outbox entries waiting on one instance to be finished (their
+    /// expiry set, slice 019 FR-004) after the command answered. 0 = every receipt is finished before its command answers (the
+    /// <c>v0.8.1</c> behaviour, the rollback switch). Unset = <see cref="DefaultCouchbaseFinishQueueCapacity"/> on Couchbase, 0 on
+    /// the InMemory and File stores. A receipt that finds the queue full is left to the sweeper. A receipt with entries is always
+    /// relayed before its command answers.
+    /// </summary>
+    public int? FinishQueueCapacity { get; set; }
+
+    /// <summary><see cref="FinishQueueCapacity"/>, or its default for <paramref name="store"/> when unset.</summary>
+    public int EffectiveFinishQueueCapacity(StoreKind store) =>
+        FinishQueueCapacity ?? (store == StoreKind.Couchbase ? DefaultCouchbaseFinishQueueCapacity : 0);
+
+    /// <summary>
+    /// The one startup warning of a host whose sweeper is off while receipts without entries go through the finish queue: a receipt
+    /// the queue drops when full, or still holds when the instance stops, is finished by a sweeper only. Null otherwise.
+    /// </summary>
+    public string? UnsweptFinishQueueWarning(StoreKind store) =>
+        !SweeperEnabled && EffectiveFinishQueueCapacity(store) is > 0 and var capacity
+            ? $"[outbox] GameServer:Outbox:SweeperEnabled=false with a finish queue of {capacity} receipts (GameServer:Outbox:FinishQueueCapacity): " +
+              "a receipt without outbox entries that finds the queue full, or is still queued when this instance stops, stays pending " +
+              "without an expiry until an instance that runs the sweeper finishes it. Fix: set GameServer:Outbox:SweeperEnabled=true, or " +
+              "GameServer:Outbox:FinishQueueCapacity=0 (finish before answering)."
+            : null;
+
+    /// <summary>
+    /// Wait before the next relay attempt of a receipt that failed <paramref name="attempts"/> times: <see cref="RetryDelaySeconds"/>
+    /// doubled per earlier failure, at most <see cref="MaxRetryDelaySeconds"/> (review M1).
+    /// </summary>
+    public TimeSpan RetryDelay(int attempts) =>
+        TimeSpan.FromSeconds(Math.Min(MaxRetryDelaySeconds, RetryDelaySeconds * Math.Pow(2, Math.Max(attempts, 1) - 1)));
+
+    /// <summary>One line per value outside its documented range; empty when valid.</summary>
+    public IEnumerable<string> Validate()
+    {
+        var lines = new List<string>();
+        AddRange(lines, nameof(SweepIntervalSeconds), SweepIntervalSeconds, MinSweepIntervalSeconds, MaxSweepIntervalSeconds);
+        AddRange(lines, nameof(MinAgeSeconds), MinAgeSeconds, MinMinAgeSeconds, MaxMinAgeSeconds);
+        AddRange(lines, nameof(BatchSize), BatchSize, MinBatchSize, MaxBatchSize);
+        AddRange(lines, nameof(SweepBudgetSeconds), SweepBudgetSeconds, MinSweepBudgetSeconds, MaxSweepBudgetSeconds);
+        AddRange(lines, nameof(MaxRelayAttempts), MaxRelayAttempts, MinMaxRelayAttempts, MaxMaxRelayAttempts);
+        AddRange(lines, nameof(RetryDelaySeconds), RetryDelaySeconds, MinRetryDelaySeconds, MaxFirstRetryDelaySeconds);
+
+        // The cap is never below the first delay; an out-of-range first delay is reported once, and the cap is checked against its bound.
+        var firstDelay = Math.Clamp(RetryDelaySeconds, MinRetryDelaySeconds, MaxFirstRetryDelaySeconds);
+        AddRange(lines, nameof(MaxRetryDelaySeconds), MaxRetryDelaySeconds, firstDelay, MaxMaxRetryDelaySeconds);
+        if (FinishQueueCapacity is { } capacity)
+        {
+            AddRange(lines, nameof(FinishQueueCapacity), capacity, MinFinishQueueCapacity, MaxFinishQueueCapacity);
+        }
+
+        return lines;
+    }
+
+    private static void AddRange(List<string> lines, string name, int value, int min, int max)
+    {
+        if (value < min || value > max)
+        {
+            lines.Add($"[deployment] GameServer:Outbox:{name} is {value}; allowed {min}..{max} (OPS-05).");
+        }
+    }
 }
 
 public sealed class LimitSettings

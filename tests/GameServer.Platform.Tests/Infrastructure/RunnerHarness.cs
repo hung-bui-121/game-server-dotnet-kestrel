@@ -51,6 +51,7 @@ public sealed class RunnerHarness : IDisposable
         Metrics = new PlatformMetrics();
         Serializer = new AggregateDocumentSerializer(Metrics);
         Relay = new OutboxRelay([], Registry, TransactionalStore, Clock, Options, Metrics, NullLogger<OutboxRelay>.Instance);
+        Finisher = new ReceiptFinisher(Relay, Options, Metrics, NullLogger<ReceiptFinisher>.Instance);
         Runner = CreateRunner();
         Sweeper = new OutboxSweeper(TransactionalStore, Relay, Clock, Options, Metrics, NullLogger<OutboxSweeper>.Instance);
         Snapshots = new PlayerSnapshotReader(Registry, TransactionalStore, Serializer, Clock);
@@ -78,6 +79,12 @@ public sealed class RunnerHarness : IDisposable
 
     public OutboxRelay Relay { get; }
 
+    /// <summary>
+    /// Not started: with <c>Outbox.FinishQueueCapacity</c> above 0 a test empties the queue with
+    /// <see cref="ReceiptFinisher.DrainOnceAsync"/> (the default on this store is 0: finished before the command answers).
+    /// </summary>
+    public ReceiptFinisher Finisher { get; }
+
     public CommandRunner Runner { get; }
 
     public OutboxSweeper Sweeper { get; }
@@ -94,7 +101,7 @@ public sealed class RunnerHarness : IDisposable
 
     /// <summary>A runner on <paramref name="store"/> (e.g. a <see cref="RecordingStore"/> staging spy over the harness store).</summary>
     public CommandRunner CreateRunner(ITransactionalDocumentStore store) =>
-        new(Registry, store, Serializer, Config, Clock, Options, new PerPlayerCommandLimiter(Options), Relay, Metrics, Guards, Services, new QueueLoggerFactory(RunnerLogs));
+        new(Registry, store, Serializer, Config, Clock, Options, new PerPlayerCommandLimiter(Options), Relay, Finisher, Metrics, Guards, Services, new QueueLoggerFactory(RunnerLogs));
 
     /// <summary>Logs of the account writers made by <see cref="CreateAccountWriter"/>.</summary>
     public CapturingLoggerFactory Logs { get; } = new();
@@ -128,6 +135,7 @@ public sealed class RunnerHarness : IDisposable
 
     public void Dispose()
     {
+        Finisher.Dispose();
         Services.Dispose();
         Metrics.Dispose();
     }

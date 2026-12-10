@@ -20,8 +20,8 @@ public sealed partial class ModuleRegistry
 
     /// <summary>
     /// One line per fault: operation name, unique across commands and queries, profile Player, 1..<see cref="QueryDescriptor.MaxReads"/>
-    /// distinct registered aggregates, only client-visible ones when another player may be read (FR-021), and a handler constructor
-    /// that cannot reach the store (review r1 M2).
+    /// distinct registered aggregates, only client-visible ones and 1..<see cref="QueryDescriptor.MaxOtherPlayersLimit"/> other players
+    /// when another player may be read (FR-021), and a handler constructor that cannot reach the store (review r1 M2).
     /// </summary>
     private void ValidateQueries(List<string> errors)
     {
@@ -68,8 +68,8 @@ public sealed partial class ModuleRegistry
 
     /// <summary>
     /// The rules of one query on its own (shared with the test kit's double): profile Player, 1..<see cref="QueryDescriptor.MaxReads"/>
-    /// distinct registered aggregates, only client-visible ones when another player may be read (FR-021), and a handler constructor that
-    /// cannot reach the store (review r1 M2).
+    /// distinct registered aggregates, only client-visible ones and 1..<see cref="QueryDescriptor.MaxOtherPlayersLimit"/> other players
+    /// when another player may be read (FR-021), and a handler constructor that cannot reach the store (review r1 M2).
     /// </summary>
     internal static IEnumerable<string> QueryFaults(string owner, QueryRegistration query, IReadOnlyDictionary<string, PlayerAggregateDescriptor> aggregates)
     {
@@ -84,6 +84,13 @@ public sealed partial class ModuleRegistry
             yield return
                 $"[module {owner}] query '{d.Operation}' reads {d.Reads.Count} aggregates. " +
                 $"Fix: declare 1..{QueryDescriptor.MaxReads} distinct aggregates in Reads (FR-001).";
+        }
+
+        if (d.Target == QueryTarget.AnyPlayer && d.MaxOtherPlayers is < 1 or > QueryDescriptor.MaxOtherPlayersLimit)
+        {
+            yield return
+                $"[module {owner}] query '{d.Operation}' may read {d.MaxOtherPlayers} other players per request. " +
+                $"Fix: set maxOtherPlayers on the QueryDescriptor to 1..{QueryDescriptor.MaxOtherPlayersLimit}.";
         }
 
         foreach (var id in d.Reads.Distinct(StringComparer.Ordinal))

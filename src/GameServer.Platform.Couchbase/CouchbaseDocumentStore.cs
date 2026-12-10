@@ -16,6 +16,9 @@ using CbCasMismatch = Couchbase.Core.Exceptions.CasMismatchException;
 using CbDocumentExists = Couchbase.Core.Exceptions.KeyValue.DocumentExistsException;
 using CbDocumentNotFound = Couchbase.Core.Exceptions.KeyValue.DocumentNotFoundException;
 using CbFeatureNotAvailable = Couchbase.Core.Exceptions.FeatureNotAvailableException;
+using CbRequestCanceled = Couchbase.Core.Exceptions.RequestCanceledException;
+using CbTemporaryFailure = Couchbase.Core.Exceptions.TemporaryFailureException;
+using CbTimeout = Couchbase.Core.Exceptions.TimeoutException;
 using CbTransactionAmbiguous = Couchbase.Client.Transactions.Error.TransactionCommitAmbiguousException;
 using CbTransactionExpired = Couchbase.Client.Transactions.Error.TransactionExpiredException;
 using CbTransactionFailed = Couchbase.Client.Transactions.Error.TransactionFailedException;
@@ -88,7 +91,7 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
                 ExceptionDispatchInfo.Capture(bodyException).Throw();
             }
 
-            throw new TransactionFailedException("Couchbase transaction failed.", ex);
+            throw new TransactionFailedException("Couchbase transaction failed.", ex) { IsTransient = CouchbaseErrors.ContainsTransient(ex) };
         }
     }
 
@@ -103,6 +106,10 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
         catch (CbDocumentNotFound)
         {
             return null;
+        }
+        catch (Exception ex) when (CouchbaseErrors.IsTransientRead(ex, cancellationToken))
+        {
+            throw new TransientStoreException($"Couchbase did not answer the read of {key}: {ex.GetType().Name}.", ex);
         }
     }
 
@@ -192,6 +199,18 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
                 : null,
             cancellationToken);
 
+    /// <summary>
+    /// N1QL of <see cref="QueryPendingOutboxAsync"/> (internal for the EXPLAIN checks of the integration tests). Its
+    /// <c>outboxPending</c> and <c>outboxDeadLetter</c> predicates are the WHERE of <see cref="CouchbaseProvisioner.OutboxDueIndex"/>
+    /// (<see cref="CouchbaseSchema.OutboxDueCondition"/>), so that index serves it without an entry per dead letter.
+    /// </summary>
+    internal const string PendingOutboxStatement =
+        "SELECT META(r).id AS id, r AS doc FROM receipts AS r " +
+        "WHERE r.outboxPending = true AND r.committedAtUtc < $before " +
+        "AND IFMISSINGORNULL(r.outboxDeadLetter, false) = false " +
+        "AND (r.outboxNextAttemptAtUtc IS MISSING OR r.outboxNextAttemptAtUtc IS NULL OR r.outboxNextAttemptAtUtc <= $now) " +
+        "ORDER BY r.committedAtUtc LIMIT $limit";
+
     public async Task<IReadOnlyList<StoredDocument>> QueryPendingOutboxAsync(
         DateTimeOffset committedBefore,
         DateTimeOffset now,
@@ -200,11 +219,7 @@ public sealed class CouchbaseDocumentStore(CouchbaseConnection connection)
     {
         var scope = await connection.GetScopeAsync();
         var result = await scope.QueryAsync<PendingRow>(
-            "SELECT META(r).id AS id, r AS doc FROM receipts AS r " +
-            "WHERE r.outboxPending = true AND r.committedAtUtc < $before " +
-            "AND IFMISSINGORNULL(r.outboxDeadLetter, false) = false " +
-            "AND (r.outboxNextAttemptAtUtc IS MISSING OR r.outboxNextAttemptAtUtc IS NULL OR r.outboxNextAttemptAtUtc <= $now) " +
-            "ORDER BY r.committedAtUtc LIMIT $limit",
+            PendingOutboxStatement,
             new QueryOptions()
                 .Parameter("before", AggregateDocumentSerializer.FormatTime(committedBefore))
                 .Parameter("now", AggregateDocumentSerializer.FormatTime(now))
@@ -683,8 +698,31 @@ internal static class CouchbaseErrors
     public static bool IsSdkException(Exception exception) =>
         exception.GetType().Namespace?.StartsWith("Couchbase", StringComparison.Ordinal) == true;
 
+    /// <summary>
+    /// True for the SDK failures of a key-value read that pass on their own (SDK 3.10): a timeout
+    /// (<see cref="CbTimeout"/>, the base of <c>UnambiguousTimeoutException</c> and <c>AmbiguousTimeoutException</c>), a
+    /// <see cref="CbTemporaryFailure"/> (the server asked to retry later) and a <see cref="CbRequestCanceled"/> (the SDK gave the request
+    /// up, e.g. its connection closed). A timeout whose retry reasons name an unknown collection or scope is a provisioning fault
+    /// (<see cref="CouchbaseCollectionProbe.IsUnknownCollection"/>), not a transient one.
+    /// </summary>
+    public static bool IsTransient(Exception exception) =>
+        (exception is CbTimeout or CbTemporaryFailure or CbRequestCanceled) && !CouchbaseCollectionProbe.IsUnknownCollection(exception);
+
+    /// <summary>
+    /// <see cref="IsTransient"/> for a read the caller still waits for: when <paramref name="callerToken"/> is cancelled the failure is the
+    /// caller's own cancellation (a client that went away, the request timeout), whatever exception the SDK reports it with.
+    /// </summary>
+    public static bool IsTransientRead(Exception exception, CancellationToken callerToken) =>
+        !callerToken.IsCancellationRequested && IsTransient(exception);
+
+    /// <summary>True when <paramref name="exception"/> or an exception of its chain <see cref="IsTransient"/> (a failed transaction's cause).</summary>
+    public static bool ContainsTransient(Exception exception) => Any(exception, IsTransient);
+
     public static bool Contains<TException>(Exception exception)
-        where TException : Exception
+        where TException : Exception =>
+        Any(exception, current => current is TException);
+
+    private static bool Any(Exception exception, Func<Exception, bool> matches)
     {
         var seen = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<Exception>();
@@ -697,7 +735,7 @@ internal static class CouchbaseErrors
                 continue;
             }
 
-            if (current is TException)
+            if (matches(current))
             {
                 return true;
             }

@@ -61,7 +61,8 @@ internal static class ReceiptBuilder
             CorrelationId = inputs.CorrelationId == inputs.RequestId ? null : inputs.CorrelationId,
             Outbox = inputs.Outbox.ToList(),
 
-            // Every receipt, with or without entries, is finished by the relay, which sets its expiry (FR-004, research R1).
+            // Every receipt, with or without entries, is finished by the relay, which sets its expiry (FR-004, research R1): one with
+            // entries before its command answers, one without by the ReceiptFinisher's queue or, failing that, the sweeper.
             OutboxPending = true,
         };
     }

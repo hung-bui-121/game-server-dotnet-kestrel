@@ -191,7 +191,7 @@ public sealed class CouchbaseSettingsTests
         typeof(CouchbaseOptions).GetProperty(key)!.SetValue(options, string.Empty);
 
         Check(options).Errors.ShouldHaveSingleItem().ShouldContain($"Couchbase:{key} is not set. Fix: set");
-        Check(options).Errors.Single().ShouldContain($"Couchbase__{key}");
+        Check(options).Errors.Single().ShouldContain($"COUCHBASE_{key.ToUpperInvariant()}");
     }
 
     [Theory]
@@ -249,7 +249,7 @@ public sealed class CouchbaseSettingsTests
 
         var error = Check(options, environment).Errors.ShouldHaveSingleItem();
         error.ShouldContain($"Couchbase:Password is not set in '{environment}'");
-        error.ShouldContain("Couchbase__Password");
+        error.ShouldContain("COUCHBASE_PASSWORD");
     }
 
     [Fact]

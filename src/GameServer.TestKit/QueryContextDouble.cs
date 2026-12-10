@@ -14,8 +14,9 @@ public sealed record RecordedRead(string PlayerId, string AggregateId);
 
 /// <summary>
 /// <see cref="IQueryContext"/> for query handler unit tests without host, store or DI (slice 020, FR-050). Wraps the runner's own
-/// context, so the declared-reads rule, the target rule, the malformed-id rule and their messages are the runner's. Configure first;
-/// the first <see cref="IQueryContext"/> call freezes the configuration.
+/// context, so the declared-reads rule, the target rule, the malformed-id rule, the limit on other players per request
+/// (<see cref="QueryDescriptor.MaxOtherPlayers"/>: one more throws the runner's <c>BAD_REQUEST</c>) and their messages are the runner's.
+/// Configure first; the first <see cref="IQueryContext"/> call freezes the configuration.
 /// <para>
 /// Players: seed aggregates of any player with <see cref="Seed{TState}"/> (an aggregate not seeded reads as its default state) and
 /// break one with <see cref="Break"/>. Another player's state comes without the members its wire mapper declares hidden, as in a host

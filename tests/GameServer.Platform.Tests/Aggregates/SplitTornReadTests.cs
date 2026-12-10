@@ -142,16 +142,36 @@ public sealed class SplitTornReadTests : IDisposable
     }
 
     /// <summary>
-    /// Review r2 m1: a read-only transaction that fails or expires is a failed read (<see cref="TimeoutException"/>, the store's exception
-    /// inside), never a transaction outcome a caller could map as a command's conflict.
+    /// Review r2 m1: a read-only transaction that fails or expires is a failed read (the store's exception inside), never a transaction
+    /// outcome a caller could map as a command's conflict. A cause that passes on its own (out of time on conflicts, a failure the
+    /// store marked transient) is a <see cref="TransientStoreException"/>, as a plain read the store did not answer.
     /// </summary>
     [Theory]
-    [InlineData(typeof(TransactionConflictExpiredException))]
-    [InlineData(typeof(TransactionFailedException))]
-    public async Task A_failed_re_read_is_a_failed_read_not_a_transaction_outcome(Type failure)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_re_read_that_failed_for_a_passing_reason_is_a_transient_read_not_a_transaction_outcome(bool expired)
     {
         PutUncarriedSourceWrittenNow();
-        var cause = (Exception)Activator.CreateInstance(failure, "injected", null)!;
+        Exception cause = expired
+            ? new TransactionConflictExpiredException("injected")
+            : new TransactionFailedException("injected", new IOException("the store's timeout")) { IsTransient = true };
+        _spy.FailTransactions = cause;
+
+        var ex = await Should.ThrowAsync<TransientStoreException>(() => _reader.ReadAvailableAsync(SplitDocs.Player, [SplitProbe.Badges], CancellationToken.None));
+
+        ex.InnerException.ShouldBeSameAs(cause);
+        ex.Message.ShouldStartWith($"Reading split aggregates of player {SplitDocs.Player} again in a read-only transaction failed (sources pa_stats/p1; targets pa_badges/p1; bound 3 s): injected");
+    }
+
+    /// <summary>
+    /// A failure the store did not mark transient (permissions, an unknown collection) is not retryable: it stays the exception the
+    /// error middleware logs as an Error and answers <c>INTERNAL</c>, not the Warning and <c>REQUEST_TIMEOUT</c> of a transient read.
+    /// </summary>
+    [Fact]
+    public async Task A_re_read_that_failed_for_a_lasting_reason_is_not_a_transient_read()
+    {
+        PutUncarriedSourceWrittenNow();
+        var cause = new TransactionFailedException("injected", new UnauthorizedAccessException("no permission"));
         _spy.FailTransactions = cause;
 
         var ex = await Should.ThrowAsync<TimeoutException>(() => _reader.ReadAvailableAsync(SplitDocs.Player, [SplitProbe.Badges], CancellationToken.None));

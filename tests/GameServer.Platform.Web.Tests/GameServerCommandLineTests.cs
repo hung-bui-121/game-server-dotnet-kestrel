@@ -174,6 +174,24 @@ public sealed partial class GameServerCommandLineTests
         output.ShouldContain("provision: done: 0 created, 2 present, 1 unused");
     }
 
+    /// <summary>
+    /// Review r2 I1: an index an earlier version created is reported with its note (which names the runbook check to run before a
+    /// drop), without the collection line's advice about data.
+    /// </summary>
+    [Fact]
+    public async Task An_unused_index_is_its_own_line_with_its_note_and_no_advice_to_drop_it()
+    {
+        var provisioner = new FakeProvisioner(
+            new("index", "ix_new on receipts", ProvisioningOutcome.AlreadyPresent, TimeSpan.Zero),
+            new("index", "ix_old on receipts", ProvisioningOutcome.Unused, TimeSpan.Zero, "replaced by ix_new; check before dropping it"));
+
+        var (code, output, error) = await ProvisionAsync(provisioner);
+
+        code.ShouldBe(HostExitCodes.Ok, error);
+        output.ShouldContain("provision: index ix_old on receipts unused (replaced by ix_new; check before dropping it): left in place" + Environment.NewLine);
+        output.ShouldContain("provision: done: 0 created, 1 present, 1 unused");
+    }
+
     [Fact]
     public async Task A_provisioning_failure_exits_2_with_the_failed_item()
     {
