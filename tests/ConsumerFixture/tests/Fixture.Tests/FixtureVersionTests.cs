@@ -13,7 +13,7 @@ namespace Fixture.Tests;
 public sealed class FixtureVersionTests
 {
     /// <summary>The framework version this repository pins (a game keeps it equal to the tag of its framework submodule).</summary>
-    private const string PinnedFrameworkVersion = "0.8.1";
+    private const string PinnedFrameworkVersion = "0.9.0";
 
     private static readonly TimeSpan LogWait = TimeSpan.FromSeconds(10);
 

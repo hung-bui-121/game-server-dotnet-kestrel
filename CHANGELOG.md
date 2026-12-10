@@ -10,6 +10,12 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-10
+
+Full note: [`docs/releases/v0.9.0.md`](docs/releases/v0.9.0.md). The round after `v0.8.1`: fixes from the review of `v0.8.0` and
+`v0.8.1`, the environment-variable naming rule, and FG-065 and FG-068 of the zh-pvp friction log. No stored document changes
+shape; one Couchbase index is replaced (see Upgrade first).
+
 ### Upgrade first (read before deploying)
 
 - **Environment variables are renamed; nothing has to change on the day of the upgrade.** Every variable the framework reads is
@@ -46,6 +52,9 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
   has no new-style name: set it on the command line (`--Section:Key=value`) or in a file. Ids and job names made of letters and
   digits do have one (`DATAPROTECTION_PREVIOUSMASTERKEYS_K1`, `GAMESERVER_JOBS_SETTINGS_<JOB>_ENABLED`): both dictionaries match
   their keys ignoring case.
+- **Rebuild the host image on a .NET runtime of 10.0.16 or later (CVE-2026-128145).** The package fix of this release (see
+  Fixed) does not cover the runtime in the image: `templates/container/host.Dockerfile` takes `mcr.microsoft.com/dotnet/aspnet:10.0`,
+  so build with `--pull` and check `dotnet --list-runtimes` in the image. This holds for any framework version.
 - **Error-level alerts on request events no longer see 503 answers**: their request event is a Warning now (see Changed). Alert on
   the per-code metrics for `REQUEST_TIMEOUT`, `COMMIT_UNKNOWN_RETRY`, `STORE_UNAVAILABLE` and the other 503 codes.
 - **`DataProtection:MasterKeyId` that differs from an id of `DataProtection:PreviousMasterKeys` only by case now fails the start**
@@ -109,7 +118,7 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
   affected.
 - **Tests that compare startup lines naming an environment variable must be updated.** Every such line now names the new form,
   for example `Iap:Google:ServiceAccountEmail is not set. Fix: set the environment variable
-  IAP_GOOGLE_SERVICEACCOUNTEMAIL (IAP-01).` (before: `Iap__Google__ServiceAccountEmail`). The text around the name is unchanged (zh-pvp: two tests of the IAP-01 lines).
+  IAP_GOOGLE_SERVICEACCOUNTEMAIL (IAP-01).` (before: the same key with its segments joined by a double underscore). The text around the name is unchanged (zh-pvp: two tests of the IAP-01 lines).
 - **Forced at bump time: an IAP resolver that grants a `"ledger": false` resource.** A grant resolver (`UseGrantResolver`) that
   returns such a resource, or a self-granting resolver (`UseSelfGrantingResolver`) that reports one in its granted lines, now
   answers `INTERNAL` on that purchase with nothing committed (the claim stays free), as `iap.json` already refused the same grant
@@ -287,6 +296,12 @@ The framework version is declared once in `Directory.Build.props` (`GameServerFr
   `Fix: none in provision mode` and none is checked until the host starts. A provider whose
   constructor throws for its own reasons is now `[LinkConflictSummaryReadsCheck] the startup check failed: …` (was `could not be
   created`).
+- **Security: `Microsoft.Bcl.Cryptography` 10.0.2 → 10.0.16 (CVE-2026-128145, GHSA-jhxf-6qff-p2jg, high: crafted JSON or CBOR
+  input can use excessive CPU).** The package came in through `Microsoft.AspNetCore.Authentication.OpenIdConnect` (the GM module's
+  OIDC sign-in); the GM adapters project now references the fixed version directly. Since the advisory was published
+  (2026-12-10) a build that restores with NuGet audit and warnings as errors fails with NU1903 on every project that
+  references the GM module, `v0.8.1` included. The same advisory covers the .NET runtime itself (`System.Text.Json` of the shared
+  framework, 10.0.0 to 10.0.15, fixed in 10.0.16): see Upgrade first.
 
 ## [0.8.1] — 2026-12-06
 
