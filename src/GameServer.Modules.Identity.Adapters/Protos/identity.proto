@@ -110,7 +110,7 @@ message TakeOverLinkRequest {
 message TakeOverLinkResult {
   string provider = 1;
   bool already_linked = 2;
-  int64 former_holder_purge_after_utc_ms = 3;   // 0 when nothing moved or the former holder is kept (Identity:LinkTakeOver:FormerHolder = Keep)
+  int64 former_holder_purge_after_utc_ms = 3;   // 0 when nothing moved, the identity had no account (an orphan mapping), or the former holder is kept (Identity:LinkTakeOver:FormerHolder = Keep and it still has another identity; a Keep holder left without any identity gets the deletion request, so the date is set)
 }
 
 // POST /api/v1/identity/display-name  (Player command identity.set_display_name, PRF-01)

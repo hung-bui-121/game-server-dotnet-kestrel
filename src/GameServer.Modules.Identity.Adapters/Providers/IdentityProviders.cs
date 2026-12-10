@@ -44,7 +44,7 @@ public sealed class PlayGamesOptions
     /// <summary>OAuth web client id of the game's Play Games project.</summary>
     public string ClientId { get; set; } = string.Empty;
 
-    /// <summary>OAuth client secret; secret provider only (environment variable <c>Identity__Providers__PlayGames__ClientSecret</c>).</summary>
+    /// <summary>OAuth client secret; secret provider only (environment variable <c>IDENTITY_PROVIDERS_PLAYGAMES_CLIENTSECRET</c>).</summary>
     public string ClientSecret { get; set; } = string.Empty;
 
     public string TokenUri { get; set; } = "https://oauth2.googleapis.com/token";

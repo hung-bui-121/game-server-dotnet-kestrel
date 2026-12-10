@@ -169,6 +169,96 @@ public sealed class LinkTakeOverRulesTests
         seen.Now.ShouldBe(Now);
     }
 
+    /// <summary>
+    /// Round 2 I2: a mapping whose first login never created the account (the ticket carries epoch 0, no profile) moves without a holder
+    /// write; the caller's own checks still run and the game rules, which need a holder, do not.
+    /// </summary>
+    [Fact]
+    public void An_orphan_mapping_without_a_holder_profile_moves_to_the_caller_without_a_holder_write()
+    {
+        var spy = new Refuse(GameCode);
+        var deletedCaller = CallerProfile() with { Deleted = new DeletionInfo { RequestedAtUtc = Now, PurgeAfterUtc = Now.AddDays(1) } };
+
+        var moved = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), null, Ticket(epoch: 0), Now, Deletion, [spy]);
+        var kept = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), null, Ticket(epoch: 0), Now, Keep);
+        var expired = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), null, Ticket(epoch: 0, expires: Now), Now, Deletion);
+        var sameProvider = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile("pgs:another"), null, Ticket(epoch: 0), Now, Deletion);
+        var deleted = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, deletedCaller, null, Ticket(epoch: 0), Now, Deletion);
+
+        moved.Rejection.ShouldBeNull();
+        moved.AlreadyLinked.ShouldBeFalse();
+        moved.NewCaller!.Identities.ShouldBe(["guest:a", Key]);
+        moved.NewCaller.SessionEpoch.ShouldBe(9);
+        moved.NewHolder.ShouldBeNull("there is no holder profile to write");
+        moved.FormerHolderPurgeAfterUtc.ShouldBeNull();
+        spy.Seen.ShouldBeNull("a game rule needs a holder profile");
+        kept.Rejection.ShouldBeNull();
+        kept.NewHolder.ShouldBeNull();
+        expired.RejectionDetails![LinkTakeOverRules.StateDetail].ShouldBe("expired");
+        sameProvider.Rejection.ShouldNotBeNull().Name.ShouldBe("PROVIDER_ALREADY_LINKED");
+        deleted.Rejection.ShouldNotBeNull().Name.ShouldBe("ACCOUNT_DELETED");
+    }
+
+    [Fact]
+    public void A_missing_holder_profile_with_a_non_zero_ticket_epoch_is_still_purging()
+    {
+        var gone = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), null, Ticket(epoch: 1), Now, Deletion);
+        var purging = new DeletionInfo { RequestedAtUtc = Now.AddDays(-31), PurgeAfterUtc = Now.AddDays(-1), PurgeStartedAtUtc = Now };
+        var started = LinkTakeOverRules.Decide(
+            Caller, LinkClaimHolder.TicketHolder, CallerProfile(), HolderProfile(epoch: 0) with { Deleted = purging }, Ticket(epoch: 0), Now, Deletion);
+
+        gone.Rejection.ShouldNotBeNull().Name.ShouldBe("LINK_HOLDER_PURGING");
+        gone.NewCaller.ShouldBeNull();
+        started.Rejection.ShouldNotBeNull().Name.ShouldBe("LINK_HOLDER_PURGING", "a started purge refuses whatever the ticket epoch");
+    }
+
+    /// <summary>Round 2 I3: <c>Keep</c> would leave an account nobody can log in to; it gets the deletion request instead.</summary>
+    [Fact]
+    public void Keep_requests_the_deletion_of_a_holder_left_without_any_identity()
+    {
+        var only = HolderProfile() with { Identities = [Key] };
+        var earlier = new DeletionInfo { RequestedAtUtc = Now.AddDays(-3), PurgeAfterUtc = Now.AddDays(27) };
+
+        var requested = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), only, Ticket(), Now, Keep);
+        var pending = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), only with { Deleted = earlier }, Ticket(), Now, Keep);
+
+        requested.Rejection.ShouldBeNull();
+        requested.NewHolder!.Identities.ShouldBeEmpty();
+        requested.NewHolder.SessionEpoch.ShouldBe(5);
+        requested.NewHolder.Deleted.ShouldBe(new DeletionInfo { RequestedAtUtc = Now, PurgeAfterUtc = Now.AddDays(30) });
+        requested.FormerHolderPurgeAfterUtc.ShouldBe(Now.AddDays(30));
+        pending.NewHolder!.Deleted.ShouldBe(earlier, "an earlier request is kept");
+        pending.FormerHolderPurgeAfterUtc.ShouldBe(earlier.PurgeAfterUtc);
+    }
+
+    /// <summary>
+    /// Review r2 m1: a profile whose list never held the moved key (an incomplete list) is not "left without any identity" by this
+    /// move, so <c>Keep</c> keeps it off the deletion path.
+    /// </summary>
+    [Fact]
+    public void Keep_does_not_request_the_deletion_of_a_holder_whose_list_never_held_the_moved_identity()
+    {
+        var incomplete = HolderProfile() with { Identities = [] };
+
+        var decision = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), incomplete, Ticket(), Now, Keep);
+
+        decision.Rejection.ShouldBeNull();
+        decision.NewHolder!.Identities.ShouldBeEmpty();
+        decision.NewHolder.SessionEpoch.ShouldBe(5);
+        decision.NewHolder.Deleted.ShouldBeNull();
+        decision.FormerHolderPurgeAfterUtc.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Keep_leaves_a_holder_with_another_identity_untouched()
+    {
+        var decision = LinkTakeOverRules.Decide(Caller, LinkClaimHolder.TicketHolder, CallerProfile(), HolderProfile(), Ticket(), Now, Keep);
+
+        decision.NewHolder!.Identities.ShouldBe(["guest:b"]);
+        decision.NewHolder.Deleted.ShouldBeNull();
+        decision.FormerHolderPurgeAfterUtc.ShouldBeNull();
+    }
+
     [Fact]
     public void A_game_rule_answering_a_non_200_code_is_a_game_bug()
     {

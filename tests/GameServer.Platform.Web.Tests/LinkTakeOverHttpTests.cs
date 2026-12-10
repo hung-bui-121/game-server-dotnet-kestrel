@@ -242,6 +242,44 @@ public sealed class LinkTakeOverHttpTests
         response.Code.ShouldBe("OK");
     }
 
+    /// <summary>
+    /// Round 2 I2: a provider login that inserted the mapping and then failed to create the account leaves a mapping without a profile.
+    /// The identity is not held by a purging account: both calls answer OK and the move writes the claim and the caller only.
+    /// </summary>
+    [Fact]
+    public async Task Link_conflict_and_take_over_of_an_orphan_mapping_answer_OK()
+    {
+        await using var host = await TestHost.StartAsync();
+        var pgsId = NewPgsId();
+        var orphanId = SeedOrphanMapping(host, pgsId);
+        var caller = await GuestAsync(host);
+        var ticket = await ConflictTicketAsync(host, caller, pgsId);
+        Open(host, ticket, caller.PlayerId).HolderSessionEpoch.ShouldBe(0, "no profile: the ticket is sealed with epoch 0 (FR-021)");
+
+        var summary = await SummaryQueryAsync(host, caller, ticket);
+        var response = await TakeOverCommandAsync(host, caller, ticket);
+        await host.FlushAnalyticsAsync();
+
+        summary.Code.ShouldBe("OK");
+        var conflict = LinkConflictResult.Parser.ParseFrom(summary.Result);
+        conflict.PendingDeletionUntilUtcMs.ShouldBe(0);
+        conflict.Summary.IsEmpty.ShouldBeTrue();
+        response.Code.ShouldBe("OK");
+        var result = WireResult.Parser.ParseFrom(response.Result);
+        result.AlreadyLinked.ShouldBeFalse();
+        result.FormerHolderPurgeAfterUtcMs.ShouldBe(0);
+        Owner(host, pgsId).ShouldBe(caller.PlayerId);
+        Profile(host, caller.PlayerId)!.Identities.ShouldContain(KeyOf(pgsId));
+        Profile(host, orphanId).ShouldBeNull("a command never creates another player's data");
+        response.Updates.ShouldHaveSingleItem().Id.ShouldBe(IdentityAggregates.Profile);
+        var record = host.Analytics.OfEvent(TakeOverLinkHandler.IdentityLink.Name).ShouldHaveSingleItem();
+        record["role"]!.GetValue<string>().ShouldBe("receiver");
+        record["userID"]!.GetValue<string>().ShouldBe(caller.PlayerId);
+        (await TakeOverCommandAsync(host, caller, conflict.ConflictTicket)).Code.ShouldBe("OK", "the re-bound ticket is as good");
+        var login = await host.Client().PostProtobufAsync(IdentityModule.ProviderLoginRoute, new ProviderLoginRequest { Credential = Pgs(pgsId) });
+        (await login.ReadProtobufAsync<LoginResponse>()).PlayerId.ShouldBe(caller.PlayerId);
+    }
+
     [Fact]
     public async Task A_ticket_above_1024_characters_is_a_bad_request_before_any_work()
     {

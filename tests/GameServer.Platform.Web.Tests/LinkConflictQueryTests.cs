@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using static GameServer.Platform.Web.Tests.LinkTakeOverHttp;
 using ProfileState = GameServer.Modules.Identity.ProfileState;
+using WireTakeOver = GameServer.Modules.Identity.Protocol.V1.TakeOverLinkResult;
 
 namespace GameServer.Platform.Web.Tests;
 
@@ -72,6 +73,65 @@ public sealed class LinkConflictQueryTests
         await ((GameServer.Platform.Persistence.IKeyValueStore)host.Store).RemoveAsync(
             new GameServer.Platform.Persistence.DocumentKey(IdentityCollections.Identities, KeyOf(pgsId)), CancellationToken.None);
         (await StateOf(host, caller, ticket)).ShouldBe(("LINK_NOT_CONFLICTED", "unlinked"));
+    }
+
+    /// <summary>Round 2 I1: the summary checks the claim before the expiry, as the take-over does (FR-031).</summary>
+    [Fact]
+    public async Task A_summary_after_the_callers_take_over_answers_self_when_the_ticket_has_expired()
+    {
+        await using var host = await TestHost.StartAsync();
+        var (_, pgsId) = await HolderAsync(host);
+        var caller = await GuestAsync(host);
+        var ticket = await ConflictTicketAsync(host, caller, pgsId);
+        (await TakeOverCommandAsync(host, caller, ticket)).Code.ShouldBe("OK");
+        host.Clock.Advance(TimeSpan.FromSeconds(301));
+
+        (await StateOf(host, caller, ticket)).ShouldBe(("LINK_NOT_CONFLICTED", "self"));
+        WireTakeOver.Parser.ParseFrom((await TakeOverCommandAsync(host, caller, ticket)).Result).AlreadyLinked.ShouldBeTrue("the take-over agrees");
+    }
+
+    [Fact]
+    public async Task An_expired_ticket_of_an_identity_nobody_holds_answers_unlinked()
+    {
+        await using var host = await TestHost.StartAsync();
+        var (_, pgsId) = await HolderAsync(host);
+        var caller = await GuestAsync(host);
+        var ticket = await ConflictTicketAsync(host, caller, pgsId);
+        await ((GameServer.Platform.Persistence.IKeyValueStore)host.Store).RemoveAsync(
+            new GameServer.Platform.Persistence.DocumentKey(IdentityCollections.Identities, KeyOf(pgsId)), CancellationToken.None);
+        host.Clock.Advance(TimeSpan.FromSeconds(301));
+
+        (await StateOf(host, caller, ticket)).ShouldBe(("LINK_NOT_CONFLICTED", "unlinked"));
+        (await TakeOverCommandAsync(host, caller, ticket)).Details[LinkTakeOverRules.StateDetail].ShouldBe("unlinked", "the take-over agrees");
+    }
+
+    /// <summary>
+    /// Round 2 I2: the summary of an orphan mapping (its first login never created the account) is built over default states, with no
+    /// pending date and a ticket still bound to epoch 0.
+    /// </summary>
+    [Fact]
+    public async Task The_summary_of_an_orphan_mapping_is_built_over_default_states()
+    {
+        await using var host = await StartWithProviderAsync(new BankSummary());
+        var pgsId = NewPgsId();
+        var orphanId = SeedOrphanMapping(host, pgsId);
+        var caller = await GuestAsync(host);
+        var ticket = await ConflictTicketAsync(host, caller, pgsId);
+        var linkedExpiry = Open(host, ticket, caller.PlayerId).ExpiresAtUtc;
+
+        var response = await SummaryQueryAsync(host, caller, ticket);
+
+        response.Code.ShouldBe("OK");
+        var result = LinkConflictResult.Parser.ParseFrom(response.Result);
+        result.PendingDeletionUntilUtcMs.ShouldBe(0);
+        var summary = Struct.Parser.ParseFrom(result.Summary);
+        summary.Fields["bank"].NumberValue.ShouldBe(0);
+        summary.Fields["name"].StringValue.ShouldBeEmpty();
+        summary.Fields["pending"].BoolValue.ShouldBeFalse();
+        var fresh = Open(host, result.ConflictTicket, caller.PlayerId);
+        fresh.HolderId.ShouldBe(orphanId);
+        fresh.HolderSessionEpoch.ShouldBe(0);
+        fresh.ExpiresAtUtc.ShouldBe(linkedExpiry);
     }
 
     [Fact]

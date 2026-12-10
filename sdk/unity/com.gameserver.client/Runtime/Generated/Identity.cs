@@ -3740,7 +3740,7 @@ namespace GameServer.Modules.Identity.Protocol.V1 {
     public const int FormerHolderPurgeAfterUtcMsFieldNumber = 3;
     private long formerHolderPurgeAfterUtcMs_;
     /// <summary>
-    /// 0 when nothing moved or the former holder is kept (Identity:LinkTakeOver:FormerHolder = Keep)
+    /// 0 when nothing moved, the identity had no account (an orphan mapping), or the former holder is kept (Identity:LinkTakeOver:FormerHolder = Keep and it still has another identity; a Keep holder left without any identity gets the deletion request, so the date is set)
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]

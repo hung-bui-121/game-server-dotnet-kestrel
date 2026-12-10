@@ -12,7 +12,12 @@ public enum FormerHolderPolicy
     /// <summary>Request the deletion of the former holder (grace period of <c>Identity:Deletion:GraceDays</c>); an earlier request is kept.</summary>
     RequestDeletion,
 
-    /// <summary>Keep the former holder's account; it can still log in with its other identities (a guest credential).</summary>
+    /// <summary>
+    /// Keep the former holder's account; it can still log in with its other identities (a guest credential). A holder whose profile
+    /// listed the moved identity as its only one could never log in again, so it gets the deletion request of
+    /// <see cref="RequestDeletion"/> all the same. A profile that did not list the moved identity is kept as it is: its list is
+    /// incomplete, so an empty list proves nothing about its other identities.
+    /// </summary>
     Keep,
 }
 
@@ -54,7 +59,8 @@ public sealed record LinkTakeOverFacts(ProfileState Caller, ProfileState Holder,
 /// <summary>
 /// Optional game veto of a take-over (slice 028 FR-046), registered with <c>services.AddSingleton&lt;ILinkTakeOverRule, T&gt;()</c>. Runs
 /// inside the transaction after every framework check, on every attempt: pure, no I/O. Null allows the move; a code refuses it and must
-/// be a business code (HTTP 200) of the game's error-code set, else the command fails <c>INTERNAL</c>.
+/// be a business code (HTTP 200) of the game's error-code set, else the command fails <c>INTERNAL</c>. Not asked for an orphan mapping
+/// (<see cref="LinkTakeOverRules.IsOrphanMapping"/>): there is no holder profile to show.
 /// </summary>
 public interface ILinkTakeOverRule
 {
@@ -64,8 +70,10 @@ public interface ILinkTakeOverRule
 /// <summary>
 /// The decision of one take-over attempt. A <see cref="Rejection"/> writes nothing. Without one: <see cref="AlreadyLinked"/> = nothing to
 /// move (a non-null <see cref="NewCaller"/> only adds the mapping key the caller's profile lacked, the self-heal); otherwise the move writes
-/// <see cref="NewCaller"/> and <see cref="NewHolder"/> and <see cref="FormerHolderPurgeAfterUtc"/> is the holder's purge date under
-/// <see cref="FormerHolderPolicy.RequestDeletion"/>.
+/// <see cref="NewCaller"/> and <see cref="NewHolder"/> and <see cref="FormerHolderPurgeAfterUtc"/> is the holder's purge date when the
+/// move requested its deletion or kept an earlier request for that reason (<see cref="FormerHolderPolicy.RequestDeletion"/>, or
+/// <see cref="FormerHolderPolicy.Keep"/> with a holder left without any identity). A null <see cref="NewHolder"/> on a move is an orphan
+/// mapping (<see cref="LinkTakeOverRules.IsOrphanMapping"/>): there is no holder profile to write and no purge date.
 /// </summary>
 public sealed record LinkTakeOverDecision(
     ErrorCode? Rejection,
@@ -109,6 +117,16 @@ public static class LinkTakeOverRules
     /// <c>changed</c>; the holder has an active ban of any scope → <c>LINK_HOLDER_SUSPENDED</c>; the caller's own deletion was requested →
     /// <c>ACCOUNT_DELETED</c>; a game rule's code; else the move. Throws <see cref="InvalidOperationException"/> when a rule answers a code
     /// that is not HTTP 200 (a game bug: <c>INTERNAL</c>).
+    /// <para>
+    /// An orphan mapping (<see cref="IsOrphanMapping"/>: no holder profile and a ticket sealed with epoch 0) is not a purging holder: the
+    /// holder checks do not apply, the caller's own deletion is still checked, the game rules are skipped (they need a holder profile)
+    /// and the move writes no holder (<see cref="LinkTakeOverDecision.NewHolder"/> null, no purge date).
+    /// </para>
+    /// <para>
+    /// Under <see cref="FormerHolderPolicy.Keep"/> a holder whose profile listed the moved identity as its only one gets the deletion
+    /// request (an earlier one is kept) and the decision carries its purge date: nobody could log in to that account again. A profile
+    /// that did not list the moved identity is not put on the deletion path by an empty list.
+    /// </para>
     /// </summary>
     public static LinkTakeOverDecision Decide(
         string callerId,
@@ -154,6 +172,13 @@ public static class LinkTakeOverRules
             return LinkTakeOverDecision.Reject(IdentityErrors.ProviderAlreadyLinked);
         }
 
+        if (IsOrphanMapping(holder, ticket))
+        {
+            // Nothing of a holder to check or to write: only the caller's own state can refuse.
+            return CallerDeletion(caller)
+                ?? new LinkTakeOverDecision(null, null, AlreadyLinked: false, WithKeyOnce(caller, key), NewHolder: null, FormerHolderPurgeAfterUtc: null);
+        }
+
         if (IsHolderPurging(holder))
         {
             return LinkTakeOverDecision.Reject(IdentityErrors.LinkHolderPurging);
@@ -169,9 +194,9 @@ public static class LinkTakeOverRules
             return LinkTakeOverDecision.Reject(IdentityErrors.LinkHolderSuspended);
         }
 
-        if (caller.Deleted is { } deleted)
+        if (CallerDeletion(caller) is { } callerDeleted)
         {
-            return LinkTakeOverDecision.Reject(CoreErrorCodes.AccountDeleted, AccountChecks.DeletionDetails(deleted));
+            return callerDeleted;
         }
 
         if (GameRefusal(rules, new LinkTakeOverFacts(caller, holder, ticket.Provider, now)) is { } refusal)
@@ -179,21 +204,42 @@ public static class LinkTakeOverRules
             return LinkTakeOverDecision.Reject(refusal);
         }
 
-        var deletion = policy.FormerHolder == FormerHolderPolicy.RequestDeletion
+        List<string> remaining = [.. holder.Identities.Where(existing => !string.Equals(existing, key, StringComparison.Ordinal))];
+
+        // Keep cannot keep an account this move leaves without any identity: nobody could log in to it again, so it goes the deletion
+        // way. Only when the profile listed the moved key: a list that lacked it is incomplete and proves nothing (review r2 m1).
+        var lostItsLastIdentity = remaining.Count == 0 && remaining.Count < holder.Identities.Count;
+        var requestsDeletion = policy.FormerHolder == FormerHolderPolicy.RequestDeletion || lostItsLastIdentity;
+        var deletion = requestsDeletion
             ? holder.Deleted ?? new DeletionInfo { RequestedAtUtc = now, PurgeAfterUtc = now.AddDays(policy.GraceDays), PurgeStartedAtUtc = null }
             : holder.Deleted;
         var newHolder = holder with
         {
-            Identities = [.. holder.Identities.Where(existing => !string.Equals(existing, key, StringComparison.Ordinal))],
+            Identities = remaining,
             SessionEpoch = holder.SessionEpoch + 1,
             Deleted = deletion,
         };
-        var purgeAfter = policy.FormerHolder == FormerHolderPolicy.RequestDeletion ? deletion?.PurgeAfterUtc : null;
-        var newCaller = caller.Identities.Contains(key, StringComparer.Ordinal) ? caller : WithKey(caller, key);
-        return new LinkTakeOverDecision(null, null, AlreadyLinked: false, newCaller, newHolder, purgeAfter);
+        var purgeAfter = requestsDeletion ? deletion?.PurgeAfterUtc : null;
+        return new LinkTakeOverDecision(null, null, AlreadyLinked: false, WithKeyOnce(caller, key), newHolder, purgeAfter);
     }
 
-    /// <summary>The holder is being purged: its profile is gone (null) or its purge started. Shared by the summary and the take-over.</summary>
+    /// <summary>
+    /// The mapping of the ticket is an orphan: <paramref name="holder"/> has no profile and the ticket was sealed without one (session
+    /// epoch 0). That is a first login that inserted the mapping and never created its account; it is never a purge, which removes the
+    /// identity mappings before the profile. Only meaningful while the mapping still names the ticket's holder. Shared by the summary and
+    /// the take-over.
+    /// </summary>
+    public static bool IsOrphanMapping(ProfileState? holder, LinkConflictTicket ticket)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        return holder is null && ticket.HolderSessionEpoch == 0;
+    }
+
+    /// <summary>
+    /// The holder is being purged: its purge started, or its profile is gone (null) although the ticket was sealed on a profile. A null
+    /// holder of an orphan mapping (<see cref="IsOrphanMapping"/>) is not purging: check that first. Shared by the summary and the
+    /// take-over.
+    /// </summary>
     public static bool IsHolderPurging([NotNullWhen(false)] ProfileState? holder) =>
         holder is null || holder.Deleted?.PurgeStartedAtUtc is not null;
 
@@ -232,6 +278,12 @@ public static class LinkTakeOverRules
 
     private static LinkTakeOverDecision NotConflicted(string state) =>
         LinkTakeOverDecision.Reject(IdentityErrors.LinkNotConflicted, StateDetails(state));
+
+    private static LinkTakeOverDecision? CallerDeletion(ProfileState caller) =>
+        caller.Deleted is { } deleted ? LinkTakeOverDecision.Reject(CoreErrorCodes.AccountDeleted, AccountChecks.DeletionDetails(deleted)) : null;
+
+    private static ProfileState WithKeyOnce(ProfileState profile, string key) =>
+        profile.Identities.Contains(key, StringComparer.Ordinal) ? profile : WithKey(profile, key);
 
     private static ProfileState WithKey(ProfileState profile, string key) => profile with { Identities = [.. profile.Identities, key] };
 }

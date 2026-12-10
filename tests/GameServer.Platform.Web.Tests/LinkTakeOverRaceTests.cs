@@ -74,6 +74,94 @@ public sealed class LinkTakeOverRaceTests
         Profile(host, holder.PlayerId)!.Deleted.ShouldBeNull();
     }
 
+    /// <summary>
+    /// Round 2 I2 (FR-052): an orphan take-over writes no holder profile. From its claim read on it serializes with the orphan's first
+    /// login on the mapping document, which the account creation rewrites: whichever commits first keeps the identity; the other answers
+    /// on that result. A login that commits before the claim read is the next test.
+    /// </summary>
+    [Theory]
+    [InlineData("take-over first")]
+    [InlineData("login first")]
+    public async Task A_first_login_racing_an_orphan_take_over_ends_on_one_holder(string order)
+    {
+        CountingStore gate = null!;
+        await using var host = await TestHost.StartAsync(services: s => gate = CountingStore.Install(s));
+        var pgsId = NewPgsId();
+        var orphanId = SeedOrphanMapping(host, pgsId);
+        var caller = await GuestAsync(host);
+        var ticket = await ConflictTicketAsync(host, caller, pgsId);
+        CommandResponse? takeOver = null;
+        HttpResponseMessage? login = null;
+        Task<HttpResponseMessage> LoginAsync() =>
+            host.Client().PostProtobufAsync(IdentityModule.ProviderLoginRoute, new ProviderLoginRequest { Credential = Pgs(pgsId) });
+
+        if (order == "take-over first")
+        {
+            // The login read the mapping (the orphan player); the take-over commits before the login creates the account.
+            using (IdentityTestSeams.PauseAfterMappingRead(host.Services, async _ => takeOver = await TakeOverCommandAsync(host, caller, ticket)))
+            {
+                login = await LoginAsync();
+            }
+
+            takeOver.ShouldNotBeNull().Code.ShouldBe("OK");
+            login.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            (await login.ReadErrorAsync()).Code.ShouldBe("ACCOUNT_DELETED", "the creation anchor names another player now");
+            Owner(host, pgsId).ShouldBe(caller.PlayerId);
+            Profile(host, orphanId).ShouldBeNull("the login created nothing");
+            Profile(host, caller.PlayerId)!.Identities.ShouldContain(KeyOf(pgsId));
+        }
+        else
+        {
+            // The take-over read the mapping and no profile; the login creates the account before the take-over commits.
+            gate.BeforeNextCommit(async () => login = await LoginAsync());
+            takeOver = await TakeOverCommandAsync(host, caller, ticket);
+
+            login.ShouldNotBeNull().StatusCode.ShouldBe(HttpStatusCode.OK);
+            (await login.ReadProtobufAsync<LoginResponse>()).PlayerId.ShouldBe(orphanId);
+            takeOver.Code.ShouldBe("LINK_NOT_CONFLICTED");
+            takeOver.Details[LinkTakeOverRules.StateDetail].ShouldBe("changed", "the holder has a profile now and its epoch is not the ticket's");
+            Owner(host, pgsId).ShouldBe(orphanId);
+            Profile(host, orphanId)!.Identities.ShouldContain(KeyOf(pgsId));
+            Profile(host, caller.PlayerId)!.Identities.ShouldNotContain(KeyOf(pgsId));
+        }
+
+        var again = await LoginAsync();
+        (await again.ReadProtobufAsync<LoginResponse>()).PlayerId.ShouldBe(Owner(host, pgsId), "the next login enters the one holder");
+    }
+
+    /// <summary>
+    /// Review r2 C1: the orphan's first login commits after the take-over's bundle read (holder profile: missing) and before its claim
+    /// read, which then sees the mapping as the login rewrote it (same player, new version). Neither store validates a read at commit,
+    /// so the runner re-reads the missing holder profile after it staged the claim move and re-runs the attempt: the identity stays with
+    /// the account the login created.
+    /// </summary>
+    [Fact]
+    public async Task A_first_login_committing_between_the_bundle_read_and_the_claim_read_of_an_orphan_take_over_keeps_the_identity()
+    {
+        CountingStore gate = null!;
+        await using var host = await TestHost.StartAsync(services: s => gate = CountingStore.Install(s));
+        var pgsId = NewPgsId();
+        var orphanId = SeedOrphanMapping(host, pgsId);
+        var caller = await GuestAsync(host);
+        var ticket = await ConflictTicketAsync(host, caller, pgsId);
+        HttpResponseMessage? login = null;
+        Task<HttpResponseMessage> LoginAsync() =>
+            host.Client().PostProtobufAsync(IdentityModule.ProviderLoginRoute, new ProviderLoginRequest { Credential = Pgs(pgsId) });
+        gate.BeforeNextTransactionalReadOf(IdentityCollections.Identities, async () => login = await LoginAsync());
+
+        var takeOver = await TakeOverCommandAsync(host, caller, ticket);
+
+        login.ShouldNotBeNull().StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await login.ReadProtobufAsync<LoginResponse>()).PlayerId.ShouldBe(orphanId);
+        takeOver.Code.ShouldBe("LINK_NOT_CONFLICTED");
+        takeOver.Details[LinkTakeOverRules.StateDetail].ShouldBe("changed", "the re-run attempt read the profile the login created");
+        Owner(host, pgsId).ShouldBe(orphanId, "never a live account that lists the identity while its mapping names another player");
+        Profile(host, orphanId)!.Identities.ShouldContain(KeyOf(pgsId));
+        Profile(host, caller.PlayerId)!.Identities.ShouldNotContain(KeyOf(pgsId));
+        var again = await LoginAsync();
+        (await again.ReadProtobufAsync<LoginResponse>()).PlayerId.ShouldBe(orphanId, "the next login enters the one holder");
+    }
+
     [Fact]
     public async Task Two_callers_taking_over_from_the_same_holder_state_move_the_identity_once()
     {

@@ -9,7 +9,10 @@ public sealed record TakeOverLinkCommand(LinkConflictTicket? Ticket);
 
 /// <param name="Provider">Provider of the identity.</param>
 /// <param name="AlreadyLinked">The caller held the identity already (a resend after a lost answer, or another link).</param>
-/// <param name="FormerHolderPurgeAfterUtc">When the former holder is purged; null when nothing moved or the holder is kept.</param>
+/// <param name="FormerHolderPurgeAfterUtc">
+/// When the former holder is purged; null when nothing moved, the holder is kept, or the identity had no account behind it (an orphan
+/// mapping).
+/// </param>
 public sealed record TakeOverLinkResult(string Provider, bool AlreadyLinked, DateTimeOffset? FormerHolderPurgeAfterUtc);
 
 /// <summary>The counterparty of a take-over: the holder the ticket names (none without a readable ticket).</summary>
@@ -31,7 +34,15 @@ public sealed record IdentityLinkFields(string Action, string Role, string Provi
 /// profile loses it with its session epoch + 1 and, by policy, a deletion request — with one <c>identity_link</c> analytics event per
 /// player, committed with the receipt. Every attempt decides with <see cref="LinkTakeOverRules.Decide"/> on what it read. Invariant
 /// (FR-052): a move always writes the former holder's profile, so a concurrent login, purge, ban or take-over of that player conflicts
-/// with it and one of them re-runs on the other's result.
+/// with it and one of them re-runs on the other's result. The one exception is an orphan mapping
+/// (<see cref="LinkTakeOverRules.IsOrphanMapping"/>): the holder has no profile, a command never creates another player's data, so the
+/// move writes the claim and the caller only, with the receiver's analytics event alone. The mapping document, which the account
+/// creation rewrites and this move replaces, serializes it with that player's first login only from the claim read on: a first login
+/// that commits between this attempt's bundle read (no holder profile) and its claim read leaves the mapping as the claim read sees
+/// it. The runner closes that window for every command that moves a claim (review r2 C1): after it staged the move it re-reads the
+/// counterparty documents the bundle read found missing and re-runs the attempt when one exists now, so the re-run decides on the
+/// profile the login created (<c>changed</c>). The order argument for both stores is on <c>CommandRunner</c>'s
+/// <c>EnsureMissingCounterpartyDocumentsAsync</c>.
 /// </summary>
 public sealed class TakeOverLinkHandler(LinkTakeOverPolicy policy, IEnumerable<ILinkTakeOverRule> rules)
     : ICommandHandler<TakeOverLinkCommand, TakeOverLinkResult>
@@ -96,10 +107,14 @@ public sealed class TakeOverLinkHandler(LinkTakeOverPolicy policy, IEnumerable<I
         }
 
         context.Set(IdentityAggregates.Profile, decision.NewCaller!);
-        context.SetCounterparty(IdentityAggregates.Profile, decision.NewHolder!);
         var linkChangeId = context.NewId(Operation);
         context.AddAnalyticsEvent(IdentityLink, new IdentityLinkFields(TakeOverAction, ReceiverRole, provider, linkChangeId));
-        context.AddAnalyticsEvent(IdentityLink, new IdentityLinkFields(TakeOverAction, GiverRole, provider, linkChangeId), ticket.HolderId);
+        if (decision.NewHolder is { } newHolder)
+        {
+            context.SetCounterparty(IdentityAggregates.Profile, newHolder);
+            context.AddAnalyticsEvent(IdentityLink, new IdentityLinkFields(TakeOverAction, GiverRole, provider, linkChangeId), ticket.HolderId);
+        }
+
         return CommandOutcome<TakeOverLinkResult>.Ok(new TakeOverLinkResult(provider, AlreadyLinked: false, decision.FormerHolderPurgeAfterUtc));
     }
 }

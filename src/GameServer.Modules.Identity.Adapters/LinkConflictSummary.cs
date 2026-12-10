@@ -69,8 +69,10 @@ internal sealed record LinkConflictAnswer(
 
 /// <summary>
 /// Reads <c>identity.link_conflict</c> (slice 028 FR-030..FR-034, decision D-D) outside any transaction: opens the ticket, reads the claim
-/// and the holder fresh, decides in the order of FR-031 and, on OK, re-binds the ticket to the holder's current session epoch keeping its
-/// expiry (review r1 M1). A dedicated reader, not a 020 query: a query sees no player pending deletion and its handler may not reach the
+/// and the holder fresh, decides in the order of FR-031 (the claim before the expiry, as the take-over: <c>unlinked</c> and <c>self</c>
+/// are answered for an expired ticket too) and, on OK, re-binds the ticket to the holder's current session epoch keeping its expiry
+/// (review r1 M1). An orphan mapping (<see cref="LinkTakeOverRules.IsOrphanMapping"/>) answers OK with the summary over default states,
+/// no pending date and the ticket still at epoch 0. A dedicated reader, not a 020 query: a query sees no player pending deletion and its handler may not reach the
 /// store (FR-034 verified).
 /// Writes nothing.
 /// </summary>
@@ -96,12 +98,6 @@ internal sealed class LinkConflictReader(
             return NotConflicted(LinkTakeOverRules.StateChanged);
         }
 
-        var now = clock.UtcNow;
-        if (now >= ticket.ExpiresAtUtc)
-        {
-            return NotConflicted(LinkTakeOverRules.StateExpired);
-        }
-
         var mapping = await mappings.GetAsync(ticket.MappingKey, cancellationToken);
         if (mapping is null)
         {
@@ -111,6 +107,12 @@ internal sealed class LinkConflictReader(
         if (string.Equals(mapping.PlayerId, callerId, StringComparison.Ordinal))
         {
             return NotConflicted(LinkTakeOverRules.StateSelf);
+        }
+
+        var now = clock.UtcNow;
+        if (now >= ticket.ExpiresAtUtc)
+        {
+            return NotConflicted(LinkTakeOverRules.StateExpired);
         }
 
         if (!string.Equals(mapping.PlayerId, ticket.HolderId, StringComparison.Ordinal))
@@ -123,20 +125,28 @@ internal sealed class LinkConflictReader(
             .ToDictionary(a => a.Descriptor.AggregateId, StringComparer.Ordinal);
         var profileDocument = loaded[IdentityAggregates.Profile];
         var holder = profileDocument.Exists ? (ProfileState)profileDocument.State : null;
-        if (LinkTakeOverRules.IsHolderPurging(holder))
+        DateTimeOffset? pendingUntil = null;
+        long holderEpoch = 0;
+        if (!LinkTakeOverRules.IsOrphanMapping(holder, ticket))
         {
-            return new LinkConflictAnswer(IdentityErrors.LinkHolderPurging, NoDetails);
+            if (LinkTakeOverRules.IsHolderPurging(holder))
+            {
+                return new LinkConflictAnswer(IdentityErrors.LinkHolderPurging, NoDetails);
+            }
+
+            if (LinkTakeOverRules.IsHolderSuspended(holder, now))
+            {
+                return new LinkConflictAnswer(IdentityErrors.LinkHolderSuspended, NoDetails);
+            }
+
+            pendingUntil = holder.Deleted?.PurgeAfterUtc;
+            holderEpoch = holder.SessionEpoch;
         }
 
-        if (LinkTakeOverRules.IsHolderSuspended(holder, now))
-        {
-            return new LinkConflictAnswer(IdentityErrors.LinkHolderSuspended, NoDetails);
-        }
-
-        var pendingUntil = holder.Deleted?.PurgeAfterUtc;
+        // An orphan mapping has no document at all: every declared aggregate is its default state.
         var declared = reads.Distinct(StringComparer.Ordinal).ToDictionary(id => id, id => states.StateOf(loaded[id]), StringComparer.Ordinal);
         var summary = Summarize(new LinkConflictHolder(pendingUntil, declared));
-        var fresh = tickets.Refresh(ticket, holder.SessionEpoch);
+        var fresh = tickets.Refresh(ticket, holderEpoch);
         return new LinkConflictAnswer(CoreErrorCodes.Ok, NoDetails, pendingUntil, summary, fresh);
     }
 

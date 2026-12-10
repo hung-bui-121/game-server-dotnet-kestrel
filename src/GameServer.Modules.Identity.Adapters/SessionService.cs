@@ -46,7 +46,11 @@ public sealed record SessionValidation(SessionStatus Status, SessionRecord? Sess
 /// <c>{playerId}.{random}</c> learns nothing about the player's session (review r1 M3, r2 M1). The MAC keys are derived from the
 /// Data Protection master keys (<see cref="TokenKeyPurpose"/>): signed with the current one, verified against the previous ones
 /// too. A <c>previousTokenHash</c> written by a review r1 build is ignored. Sliding 30-day and absolute 90-day expiry, lazy
-/// touch, per-instance cache ≤ 60 s keyed by token hash. Tokens and keys are never logged; tokens are never stored in clear.
+/// touch, per-instance cache ≤ 60 s keyed by token hash. A token whose MAC verifies and that the store answered as replaced or
+/// unknown (no session, logged out, expired) is remembered for the same time: every login mints a new token, so such a token can
+/// never become valid again and a client that keeps sending it costs one store read per cache window, not one per request. A token
+/// whose MAC does not verify is never remembered (its hash would be a client-chosen cache key) and keeps one store read per request.
+/// Tokens and keys are never logged; tokens are never stored in clear.
 /// <c>playerId</c> stays in the content: the account purge finds <c>sessions</c> documents by that field (Remove treatment),
 /// which also covers the pre-019 documents keyed by token hash until they expire.
 /// </summary>
@@ -70,6 +74,9 @@ public sealed class SessionService
     private readonly IClock _clock;
     private readonly IdentityOptions _options;
     private readonly ExpiringCache<string, SessionRecord> _cache;
+
+    /// <summary>Token hash → Replaced or Unknown, only for tokens this deployment issued (see the class summary).</summary>
+    private readonly ExpiringCache<string, SessionValidation> _rejected;
     private readonly PurposeKeys _tokenKeys;
 
     public SessionService(
@@ -83,6 +90,7 @@ public sealed class SessionService
         _clock = clock;
         _options = options.Value;
         _cache = new ExpiringCache<string, SessionRecord>(clock, TimeSpan.FromSeconds(_options.CacheSeconds));
+        _rejected = new ExpiringCache<string, SessionValidation>(clock, TimeSpan.FromSeconds(_options.CacheSeconds));
         _tokenKeys = dataProtection.DerivePurposeKeys(TokenKeyPurpose, gameServer);
     }
 
@@ -135,7 +143,8 @@ public sealed class SessionService
     /// <summary>
     /// <see cref="SessionStatus.Valid"/> with the session when the token is the player's current one and has not expired (sliding
     /// or absolute); <see cref="SessionStatus.Replaced"/> when the player has a session that holds another token and this one's MAC
-    /// verifies (constant-time compares); otherwise Unknown.
+    /// verifies (constant-time compares); otherwise Unknown. A Replaced or Unknown answer of the store for a token whose MAC verifies
+    /// is answered from memory for <c>Identity:CacheSeconds</c>; a failed store read remembers nothing.
     /// </summary>
     public async Task<SessionValidation> ValidateAsync(string token, CancellationToken cancellationToken)
     {
@@ -147,16 +156,21 @@ public sealed class SessionService
         var tokenHash = SessionTokens.HashOf(token);
         if (!_cache.TryGet(tokenHash, out var record))
         {
+            if (_rejected.TryGet(tokenHash, out var rejected))
+            {
+                return rejected;
+            }
+
             var document = await _store.GetAsync(KeyOf(playerId), cancellationToken);
             if (document is null || HashAt(document.Content, TokenHashField) is not { } storedHash)
             {
                 // No session, or a document without a readable hash (a fresh login overwrites it).
-                return SessionValidation.Unknown;
+                return Reject(token, tokenHash, sessionHoldsAnotherToken: false);
             }
 
             if (!SessionTokens.HashesEqual(storedHash, tokenHash))
             {
-                return SessionTokens.IsIssuedWith(token, _tokenKeys.VerificationKeys) ? SessionValidation.Replaced : SessionValidation.Unknown;
+                return Reject(token, tokenHash, sessionHoldsAnotherToken: true);
             }
 
             record = new SessionRecord(
@@ -216,6 +230,23 @@ public sealed class SessionService
         }
 
         throw new InvalidOperationException($"Session of player {playerId} changed concurrently {MaxWriteAttempts} times during logout; nothing was removed.");
+    }
+
+    /// <summary>
+    /// The answer for a token the store does not hold: Replaced when the player's session holds another token and this deployment
+    /// issued this one, else Unknown. Remembered only for an issued token: such a token is never stored again, and remembering only
+    /// verified tokens keeps the cache keys from being chosen by a client.
+    /// </summary>
+    private SessionValidation Reject(string token, string tokenHash, bool sessionHoldsAnotherToken)
+    {
+        var issued = SessionTokens.IsIssuedWith(token, _tokenKeys.VerificationKeys);
+        var validation = issued && sessionHoldsAnotherToken ? SessionValidation.Replaced : SessionValidation.Unknown;
+        if (issued)
+        {
+            _rejected.Set(tokenHash, validation);
+        }
+
+        return validation;
     }
 
     /// <summary>The string at <paramref name="field"/>, or null when it is missing or not a string.</summary>

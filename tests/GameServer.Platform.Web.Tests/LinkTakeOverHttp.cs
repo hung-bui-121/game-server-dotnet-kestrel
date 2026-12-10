@@ -93,6 +93,24 @@ internal static class LinkTakeOverHttp
             },
             new TransactionRunOptions(TimeSpan.FromSeconds(10)));
 
+    /// <summary>
+    /// Seeds the mapping a first provider login inserts before it creates the account, and nothing else: the orphan a login leaves when
+    /// its profile write failed. Returns the player id the mapping names.
+    /// </summary>
+    public static string SeedOrphanMapping(TestHost host, string pgsId)
+    {
+        var playerId = PlayerIds.New();
+        host.Store.Seed(
+            new DocumentKey(IdentityCollections.Identities, KeyOf(pgsId)),
+            new System.Text.Json.Nodes.JsonObject
+            {
+                ["playerId"] = playerId,
+                ["linkedAtUtc"] = GameServer.Platform.Aggregates.AggregateDocumentSerializer.FormatTime(host.Clock.UtcNow),
+                ["attributes"] = new System.Text.Json.Nodes.JsonObject(),
+            });
+        return playerId;
+    }
+
     public static int Receipts(TestHost host) => host.Store.All(GameServer.Platform.Commands.ReceiptDocument.Collection).Count;
 
     public static LinkConflictTicket Open(TestHost host, string ticket, string callerId) =>

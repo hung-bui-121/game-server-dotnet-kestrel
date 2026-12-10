@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
@@ -77,7 +78,11 @@ public static class SessionTokens
         }
 
         Span<byte> secret = stackalloc byte[SecretBytes];
-        if (!Base64Url.TryDecodeFromChars(token.AsSpan(PlayerIds.Length + 1), secret, out var written) || written != SecretBytes)
+
+        // The status form: TryDecodeFromChars throws FormatException for characters of the alphabet that are not a valid encoding
+        // (a last character with bits a 32-byte value cannot have), which a client can send.
+        var status = Base64Url.DecodeFromChars(token.AsSpan(PlayerIds.Length + 1), secret, out _, out var written);
+        if (status != OperationStatus.Done || written != SecretBytes)
         {
             return false;
         }

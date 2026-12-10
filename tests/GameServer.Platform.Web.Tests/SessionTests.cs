@@ -3,6 +3,7 @@ using GameServer.Modules.Identity;
 using GameServer.Platform.Persistence;
 using GameServer.Protocol.Core.V1;
 using GameServer.Tests.Shared;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 
 namespace GameServer.Platform.Web.Tests;
@@ -12,6 +13,8 @@ public sealed class SessionTests
 {
     private static Task<HttpResponseMessage> SnapshotAsync(TestHost host, string token) =>
         host.BearerClient(token).PostProtobufAsync("/api/v1/player/snapshot", new SnapshotRequest());
+
+    private static void Cache60(Dictionary<string, string?> settings) => settings["Identity:CacheSeconds"] = "60";
 
     private static async Task ShouldBeRejectedWith(HttpResponseMessage response, HttpStatusCode status, string code)
     {
@@ -56,6 +59,128 @@ public sealed class SessionTests
         clock.Advance(TimeSpan.FromSeconds(61));
         await ShouldBeRejectedWith(await SnapshotAsync(instanceA, deviceA.SessionToken), HttpStatusCode.Unauthorized, "SESSION_REPLACED");
         (await SnapshotAsync(instanceA, deviceB.SessionToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    /// <summary>
+    /// Round 2 I4: a token this deployment issued and the player's session no longer holds can never become valid again (every login
+    /// mints a new one), so its answer is remembered for <c>Identity:CacheSeconds</c> instead of costing a store read per request.
+    /// </summary>
+    [Fact]
+    public async Task A_replaced_token_is_answered_from_memory_after_its_first_store_read()
+    {
+        CountingStore counts = null!;
+        await using var host = await SampleTestHost.StartAsync(settings: Cache60, services: s => counts = CountingStore.Install(s));
+        var localId = IdentityHttp.NewLocalId();
+        var secret = IdentityHttp.NewSecret();
+        var first = await host.Client().LoginAsync(localId, secret);
+        await host.Client().LoginAsync(localId, secret);
+        counts.Reset();
+
+        await ShouldBeRejectedWith(await SnapshotAsync(host, first.SessionToken), HttpStatusCode.Unauthorized, "SESSION_REPLACED");
+        var firstRequest = counts.Reads;
+        for (var i = 0; i < 5; i++)
+        {
+            await ShouldBeRejectedWith(await SnapshotAsync(host, first.SessionToken), HttpStatusCode.Unauthorized, "SESSION_REPLACED");
+        }
+
+        firstRequest.ShouldBe(1, "the session document");
+        counts.Reads.ShouldBe(1, "five more requests with the replaced token read nothing");
+        host.Clock.Advance(TimeSpan.FromSeconds(61));
+        counts.Reset();
+        var later = await host.Services.GetRequiredService<SessionService>().ValidateAsync(first.SessionToken, CancellationToken.None);
+        later.Status.ShouldBe(SessionStatus.Replaced);
+        counts.Reads.ShouldBe(1, "after Identity:CacheSeconds the store is asked again");
+    }
+
+    [Fact]
+    public async Task An_ended_session_token_is_answered_from_memory_after_its_first_store_read()
+    {
+        CountingStore counts = null!;
+        await using var host = await SampleTestHost.StartAsync(settings: Cache60, services: s => counts = CountingStore.Install(s));
+        var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        (await host.Services.GetRequiredService<SessionService>().RemoveAsync(login.PlayerId, SessionTokens.HashOf(login.SessionToken), CancellationToken.None))
+            .ShouldBeTrue();
+        counts.Reset();
+
+        for (var i = 0; i < 5; i++)
+        {
+            await ShouldBeRejectedWith(await SnapshotAsync(host, login.SessionToken), HttpStatusCode.Unauthorized, "UNAUTHENTICATED");
+        }
+
+        counts.Reads.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// A secret of 43 base64url characters whose last one carries bits a 32-byte value cannot have is not a decodable secret: the token
+    /// is forged, not a server error (it answered 500 <c>INTERNAL</c> for a player with a session).
+    /// </summary>
+    [Fact]
+    public async Task A_forged_token_with_an_undecodable_secret_is_unauthenticated()
+    {
+        await using var host = await SampleTestHost.StartAsync();
+        var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        var undecodable = login.PlayerId + "." + new string('B', SessionTokens.SecretLength);
+
+        await ShouldBeRejectedWith(await SnapshotAsync(host, undecodable), HttpStatusCode.Unauthorized, "UNAUTHENTICATED");
+        SessionTokens.IsIssuedWith(undecodable, [new byte[32]]).ShouldBeFalse();
+    }
+
+    /// <summary>Decision D4: a token whose MAC does not verify keeps one store read per request and is never a cache key.</summary>
+    [Fact]
+    public async Task A_forged_token_is_never_remembered()
+    {
+        CountingStore counts = null!;
+        await using var host = await SampleTestHost.StartAsync(settings: Cache60, services: s => counts = CountingStore.Install(s));
+        var login = await host.Client().LoginAsync(IdentityHttp.NewLocalId(), IdentityHttp.NewSecret());
+        var forged = login.PlayerId + "." + new string('A', SessionTokens.SecretLength);
+        var stranger = PlayerIds.New() + "." + new string('B', SessionTokens.SecretLength);
+        counts.Reset();
+
+        for (var i = 0; i < 3; i++)
+        {
+            await ShouldBeRejectedWith(await SnapshotAsync(host, forged), HttpStatusCode.Unauthorized, "UNAUTHENTICATED");
+            await ShouldBeRejectedWith(await SnapshotAsync(host, stranger), HttpStatusCode.Unauthorized, "UNAUTHENTICATED");
+        }
+
+        counts.Reads.ShouldBe(6, "one session read per request: a forged token with or without a session behind its player id");
+        (await SnapshotAsync(host, login.SessionToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_transient_store_failure_is_not_remembered()
+    {
+        await using var host = await SampleTestHost.StartAsync(settings: Cache60);
+        var localId = IdentityHttp.NewLocalId();
+        var secret = IdentityHttp.NewSecret();
+        var first = await host.Client().LoginAsync(localId, secret);
+        var second = await host.Client().LoginAsync(localId, secret);
+
+        host.Store.Faults.TransientReads = true;
+        var current = await SnapshotAsync(host, second.SessionToken);
+        var replaced = await SnapshotAsync(host, first.SessionToken);
+        host.Store.Faults.TransientReads = false;
+
+        current.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        replaced.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await SnapshotAsync(host, second.SessionToken)).StatusCode.ShouldBe(HttpStatusCode.OK, "the failed read left nothing behind");
+        await ShouldBeRejectedWith(await SnapshotAsync(host, first.SessionToken), HttpStatusCode.Unauthorized, "SESSION_REPLACED");
+    }
+
+    [Fact]
+    public async Task A_remembered_replaced_token_does_not_hide_the_players_current_session()
+    {
+        await using var host = await SampleTestHost.StartAsync(settings: Cache60);
+        var localId = IdentityHttp.NewLocalId();
+        var secret = IdentityHttp.NewSecret();
+        var first = await host.Client().LoginAsync(localId, secret);
+        var second = await host.Client().LoginAsync(localId, secret);
+
+        await ShouldBeRejectedWith(await SnapshotAsync(host, first.SessionToken), HttpStatusCode.Unauthorized, "SESSION_REPLACED");
+        (await SnapshotAsync(host, second.SessionToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        var third = await host.Client().LoginAsync(localId, secret);
+
+        (await SnapshotAsync(host, third.SessionToken)).StatusCode.ShouldBe(HttpStatusCode.OK, "a login after the remembered answer is not affected");
+        await ShouldBeRejectedWith(await SnapshotAsync(host, first.SessionToken), HttpStatusCode.Unauthorized, "SESSION_REPLACED");
     }
 
     [Fact]

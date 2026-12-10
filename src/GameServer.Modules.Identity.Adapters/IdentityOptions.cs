@@ -86,7 +86,7 @@ internal sealed class IdentityOptionsValidator(GameServerOptions gameServer) : I
         var errors = new List<string>();
         if (string.IsNullOrEmpty(options.GuestPepper) && !gameServer.AllowsDevelopmentTools)
         {
-            errors.Add("[module identity] Identity:GuestPepper is not set. Fix: provide it through the secret provider (environment variable Identity__GuestPepper) (OPS-08).");
+            errors.Add("[module identity] Identity:GuestPepper is not set. Fix: provide it through the secret provider (environment variable IDENTITY_GUESTPEPPER) (OPS-08).");
         }
 
         if (options.CacheSeconds is < 0 or > 60)

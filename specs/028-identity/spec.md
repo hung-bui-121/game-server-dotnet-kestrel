@@ -236,9 +236,11 @@ Every refusal writes nothing and has no receipt; none of them is a core `ACCOUNT
 - **FR-030** Route `POST /api/v1/identity/link-conflict`, `RouteDeclaration.Query`, Player, query `identity.link_conflict`; request
   `LinkConflictRequest { string conflict_ticket = 1; }`, result `LinkConflictResult { int64 pending_deletion_until_utc_ms = 1; bytes
   summary = 2; string conflict_ticket = 3; }`. No receipt, no request id requirement (020 query rules).
-- **FR-031** Order: ticket unreadable / other caller → `LINK_NOT_CONFLICTED` `state=changed`; expired → `state=expired`; claim missing →
-  `unlinked`; claim is the caller's → `self`; claim holder ≠ ticket holder → `changed`; holder profile missing or purge started →
-  `LINK_HOLDER_PURGING`; holder active ban (any scope) → `LINK_HOLDER_SUSPENDED`; else OK. Business codes are HTTP 200 in
+- **FR-031** Order (the claim before the expiry, as the take-over, FR-042): ticket unreadable / other caller → `LINK_NOT_CONFLICTED`
+  `state=changed`; claim missing → `unlinked`; claim is the caller's → `self`; expired → `state=expired`; claim holder ≠ ticket holder →
+  `changed`; orphan mapping (holder profile missing and the ticket sealed with epoch 0: a first login that never created its account) →
+  OK with the summary over default states, no pending date and the ticket still at epoch 0; holder profile missing otherwise or purge
+  started → `LINK_HOLDER_PURGING`; holder active ban (any scope) → `LINK_HOLDER_SUSPENDED`; else OK. Business codes are HTTP 200 in
   `QueryResponse` (020). The holder's id, name and ban never reach the client.
 - **FR-032** OK carries a re-bound ticket (same caller, key, holder; the holder's **current** epoch; the **same** `expiresAtUtc` as the
   ticket sent — review r1 M1): the take-over then refuses only changes after what the player saw, and the proof of the credential lasts
@@ -256,12 +258,16 @@ Every refusal writes nothing and has no receipt; none of them is a core `ACCOUNT
 - **FR-040** Route `POST /api/v1/identity/link-take-over`, `RouteDeclaration.Command`, Player command `identity.take_over_link`,
   descriptor `touches: [profile]`, `counterpartyTouches: [profile]`, `maxClaimMarkers: 1`, `.WithCounterparty<TakeOverCounterparty>()`
   (holder from the opened ticket). Request `TakeOverLinkRequest { string conflict_ticket = 1; }`, result `TakeOverLinkResult { string
-  provider = 1; bool already_linked = 2; int64 former_holder_purge_after_utc_ms = 3; }` (0 when nothing was moved or policy `Keep`).
+  provider = 1; bool already_linked = 2; int64 former_holder_purge_after_utc_ms = 3; }` (0 when nothing was moved, for an orphan mapping,
+  or under policy `Keep` unless the holder was left without any identity, FR-045).
 - **FR-041** The mapper opens the ticket (no outbound I/O, no credential, no IP / link rate counter) and builds
   `TakeOverLinkCommand(Ticket?)`; an unreadable ticket → `Ticket = null` (the handler answers `changed`), > 1024 characters → 400. Replay of
   a committed request id runs before the mapper (endpoint order unchanged).
 - **FR-042** Handler order = US2 (claim A's → already linked; unlinked; expired / changed ticket; holder ≠ ticket holder; same provider;
-  holder purging; holder epoch; holder banned; caller deleted; game rule; move). Codes: new identity codes `LINK_NOT_CONFLICTED` 14007
+  holder purging; holder epoch; holder banned; caller deleted; game rule; move). An orphan mapping (claim on the ticket holder, no holder
+  profile, ticket epoch 0) is not a purging holder: after "same provider" only "caller deleted" is checked, the game rules are skipped
+  (they need a holder profile) and the move writes the claim and A's profile only, with the receiver's `identity_link` event alone. A
+  missing holder profile with a non-zero ticket epoch stays `LINK_HOLDER_PURGING`. Codes: new identity codes `LINK_NOT_CONFLICTED` 14007
   (200, details `state` ∈ `unlinked`, `self`, `changed`, `expired`), `LINK_HOLDER_SUSPENDED` 14008 (200), `LINK_HOLDER_PURGING` 14009 (200);
   existing `PROVIDER_ALREADY_LINKED`, `ACCOUNT_DELETED` (caller only). Expiry uses `context.Now`.
 - **FR-043** The decision is a public pure function `LinkTakeOverRules.Decide(...)` (identity module) over the claim owner, both profiles,
@@ -269,8 +275,10 @@ Every refusal writes nothing and has no receipt; none of them is a core `ACCOUNT
 - **FR-044** Move = `ReassignClaimAsync(identities, G, holder, caller)` + `Set(profile)` of A (G added) + `SetCounterparty(profile)` of B
   (G removed, `SessionEpoch + 1`, `Deleted` per policy). `already_linked` with A missing G → only A's profile written (self-heal).
 - **FR-045** Policy `Identity:LinkTakeOver:FormerHolder` = `RequestDeletion` (default) | `Keep` **[DEFAULT]**: `RequestDeletion` sets
-  `Deleted { RequestedAtUtc = now, PurgeAfterUtc = now + GraceDays }` unless B already has one (kept); `Keep` leaves `Deleted` unchanged.
-  Both raise B's epoch.
+  `Deleted { RequestedAtUtc = now, PurgeAfterUtc = now + GraceDays }` unless B already has one (kept); `Keep` leaves `Deleted` unchanged, except when the move
+  leaves B without any identity: nobody could log in to B again, so B gets the same deletion request (an earlier one is kept) and
+  `former_holder_purge_after_utc_ms` carries its purge date. That exception applies only when B's profile listed G (G was its last
+  listed identity); a profile whose list lacked G is incomplete and is kept as `Keep` says. Both raise B's epoch.
 - **FR-046** Optional game veto `ILinkTakeOverRule { ErrorCode? Check(LinkTakeOverFacts facts); }` (pure; facts = caller and holder
   profiles, provider, now); a returned code must be a registered HTTP 200 business code (else `INTERNAL`) **[DEFAULT]**.
 - **FR-047** Analytics: event type `identity_link` v1, time field `activeTime`, fields `{action = "take_over", role, provider,
@@ -290,7 +298,17 @@ Every refusal writes nothing and has no receipt; none of them is a core `ACCOUNT
 - **FR-051** `LoginCompletion` maps it to `CONCURRENT_UPDATE` (retryable, `RetryAfterMs` 200) with details `reason=identity_moved`
   **[DEFAULT]**; metric `login{result="identity_moved"}`. The returning-login read keys of a guest login are unchanged (golden, T002).
 - **FR-052** Serialization relies on the take-over writing B's profile in every move (FR-044): documented in PCR identity as an
-  invariant of the take-over ("a move always writes the former holder's profile").
+  invariant of the take-over ("a move always writes the former holder's profile"). Exception: an orphan mapping has no holder profile
+  to write. The mapping document, which the account creation rewrites (010 R9) and the take-over replaces, orders that move and the
+  orphan's first login only from the take-over's claim read on: a first login that commits between the attempt's bundle read (no
+  holder profile) and its claim read leaves the mapping as the claim read sees it, and neither store validates a read at commit.
+  So the runner, for every commit that moves a claim, re-reads after staging the move the counterparty documents its bundle read
+  found missing and re-runs the command when one exists now (review r2 C1; the order argument for the local stores and Couchbase is
+  on `CommandRunner.EnsureMissingCounterpartyDocumentsAsync`; the Couchbase part rests on the transactions protocol — a staged
+  write blocks other transactions, a transactional read returns the content of a committed attempt before it is unstaged — and was
+  not run on a cluster). Outcomes: the take-over commits first → a first login in flight answers `ACCOUNT_DELETED` (its creation
+  anchor names another player) and the next login enters the new holder; the login commits first → the take-over re-runs, reads a
+  profile whose epoch is not the ticket's and answers `changed`.
 - **FR-053** PCR identity states (FG-047 h): the purge removes identity mappings by their `playerId`; a moved claim names its new
   owner and survives the former holder's purge.
 
